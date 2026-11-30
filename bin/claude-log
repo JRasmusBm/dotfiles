@@ -46,13 +46,28 @@ pick() {
         | fzf --with-nth=2.. --delimiter='\t' --query="${1:-}" \
         | cut -f1 ;;
     *)
+      echo "$1" >"$sidf"
       { ls -t "$projects"/*/"$1"*.jsonl "$projects"/*/"$1"*.jsonl.gz \
           2>/dev/null || :; } | sed -n 1p ;;
   esac
 }
 
-file=$(pick "$@")
-[[ -n $file ]] || { echo "claude-log: no session found" >&2; exit 1; }
+sidf=$(mktemp -t claude-log-sid)
+trap 'rm -f "$sidf"' EXIT
+file=$(pick "$@" || true)
+if [[ -z $file ]]; then
+  # A fresh chat (claude-fresh) has no .jsonl until its first prompt:
+  # show the brief it started from instead.
+  sid=$(cat "$sidf")
+  brief=${LOCAL_CONFIG:-$HOME/.config}/briefs/$sid.md
+  if [[ -n $sid && -f $brief ]] && ((print != 2)); then
+    echo "claude-log: chat $sid has no messages yet; its brief:" >&2
+    if ((print)); then cat "$brief"; else nvim -R "$brief"; fi
+    exit
+  fi
+  echo "claude-log: no session found${sid:+ for chat $sid}" >&2
+  exit 1
+fi
 ((print == 2)) && { echo "$file"; exit; }
 
 render() {
