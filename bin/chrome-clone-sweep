@@ -25,7 +25,7 @@ find "$_tmp" -mindepth 1 -maxdepth 1 -type d -name 'chrome-devtools-mcp.*' \
   -mmin +"${CHROME_PROFILE_MIN_AGE:-120}" |
   while read -r _p; do
     case $_live in *"${_p##*/}"*) continue ;; esac
-    lsof +D "$_p" >/dev/null 2>&1 && continue
+    [ -n "$(lsof -t +D "$_p" 2>/dev/null)" ] && continue
     _line="### $(date '+%F %T') chrome-clone-sweep orphan profile $_p"
     if [ -n "$_dry" ]; then
       echo "$_line"
