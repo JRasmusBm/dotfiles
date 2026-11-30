@@ -86,10 +86,16 @@ _w8s="$LOCAL_CONFIG/wt-w8-stamp"
 _now="$(date +%FT%H:%M)"
 _w8_last="$(cat "$_w8s" 2>/dev/null)"
 test -n "$_w8_last" || echo "$_now" > "$_w8s"
-_w8_all="$(awk -F '\t' -v a="$_w8_last" -v b="$_now" -v repos="$_repos" \
-    -v t="$(date +%s)" -v lead="$(flow-lead waiting)" '
+# Multi-line values (the lead during a freeze, the repo list) go
+# through the environment: BSD awk refuses a newline in -v. The lead's
+# newlines become spaces, as a queue line is one tell.
+_w8_files="$(ls "$_boards"/*.waiting 2>/dev/null)"
+_w8_all="$(test -z "$_w8_files" || W8_REPOS="$_repos" \
+  W8_LEAD="$(flow-lead waiting)" awk -F '\t' -v a="$_w8_last" \
+    -v b="$_now" -v t="$(date +%s)" '
     BEGIN {
-      n = split(repos, r, /[ \n]+/)
+      lead = ENVIRON["W8_LEAD"]; gsub(/\n/, " ", lead)
+      n = split(ENVIRON["W8_REPOS"], r, /[ \n]+/)
       for (i = 1; i <= n; i++) { k = r[i]; sub(/.*\//, "", k); main[k] = r[i] }
     }
     FNR == 1 { f = FILENAME; sub(/.*\//, "", f); sub(/\.waiting$/, "", f) }
@@ -103,7 +109,7 @@ _w8_all="$(awk -F '\t' -v a="$_w8_last" -v b="$_now" -v repos="$_repos" \
         "(wt ip). If not, find out why, then wt w8 a new estimate, or " \
         "tell me what blocks it.\t%s\n", (a != "" && $3 > a), m, $1, $1,
         $5, $1, $4, dl, lead, $4, dl, t
-    }' "$_boards"/*.waiting 2>/dev/null)"
+    }' "$_boards"/*.waiting)"
 # First column: 1 = fresh. The queue line is the rest.
 printf '%s\n' "$_w8_all" | cut -f2- | while IFS= read -r _l; do
   test -n "$_l" || continue

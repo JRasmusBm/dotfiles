@@ -96,6 +96,18 @@ check 'old told on the first run too' 'test "$(queued old)" = 1'
 check 'no wt-cold --overdue' '! cold'
 check 'stamp written' 'test -s "$LOCAL_CONFIG/wt-w8-stamp"'
 
+echo '# two-line lead (a freeze notice): still told, one queue line'
+: > "$_ub"
+printf '#!/bin/sh\nprintf "Lead one.\\nFREEZE two.\\n"\n' \
+  > "$FAKE/bin/flow-lead"
+chmod +x "$FAKE/bin/flow-lead"
+sync
+rm "$FAKE/bin/flow-lead"
+check 'old told' 'test "$(queued old)" = 1'
+check 'both lead lines, joined on that one line' \
+  'grep -q "	Lead one\. FREEZE two\. Your wt w8" "$_ub"'
+check 'no stray line' '! grep -qv "	w8:" "$_ub"'
+
 echo '# wt-tell: a told w8 key whose row lingers'
 _r="$_t/r/ice/.worktrees/old"
 printf '%s\tw8:old:100\n' "$_r" > "$LOCAL_CONFIG/wt-told"
