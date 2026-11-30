@@ -48,7 +48,9 @@ def log(what):
 data = {}
 if q.lstrip().startswith('mutation'):
     if 'issueCreate' in q:
-        log('create %s %s' % (var['in']['teamId'], var['in']['title']))
+        log('create %s %s' % (var['in']['teamId'], var['in']['title'])
+            + (' project %s' % var['in']['projectId']
+               if 'projectId' in var['in'] else ''))
         data['issueCreate'] = {'issue': {'identifier': 'ABC-900'}}
     elif 'issueAddLabel' in q:
         log('label %s %s' % (var['i'], var['l']))
