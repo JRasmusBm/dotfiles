@@ -121,10 +121,14 @@ cat > "$_t/linear.json" <<'X'
  "new": []}
 X
 printf 'Three\n  - ABC-20 is a hint\n' >> "$_f"
+printf '# team<TAB>project\nABC\tproj-abc\n' > "$_t/team-project"
+export LINEAR_TEAM_PROJECT="$_t/team-project"
 "$_bin/prio" sync
 until_ 'grep -q "	linked	" "$_f.links" 2>/dev/null'
-check "link: a parent created in the team, assigned to me" \
-  'grep -q "^create team-ABC Three, done$" "$_t/linear.json.calls"'
+check "link: a parent created in the team, assigned to me, in the \
+team's project" \
+  'grep -q "^create team-ABC Three, done project proj-abc$" \
+     "$_t/linear.json.calls"'
 check "link: adopts only my open tickets with no parent" \
   'test "$(grep -c "^update" "$_t/linear.json.calls")" = 1 \
    && grep -q "^update id-ABC-20 {\"parentId\": \"id-ABC-900\"}" \

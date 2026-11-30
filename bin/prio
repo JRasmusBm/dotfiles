@@ -78,7 +78,8 @@ Side files, next to it:
 Env: LINEAR_API_KEY (else ~/.config/linear.env), PRIO_LINEAR_CMD
 (tests: reads the request JSON on stdin, prints the answer),
 PRIO_CLAUDE (claude), PRIO_LINK_BUDGET (0.40), PRIO_GUESS_BUDGET
-(0.10).
+(0.10), LINEAR_TEAM_PROJECT (~/.config/linear-team-project: a parent
+created in a team listed there lands in its project).
 """
 import json
 import os
@@ -1098,16 +1099,32 @@ def _join(tid, ref):
         'id: $i, input: $in) { success } }', {'i': i['id'], 'in': inp})
 
 
+def team_project(*teams):
+    """The project an issue created in one of teams (key, name or id)
+    lands in, None when none is listed."""
+    want = {t.casefold() for t in teams}
+    for ln in read(os.environ.get('LINEAR_TEAM_PROJECT') or
+                   os.path.expanduser('~/.config/linear-team-project')
+                   ).split('\n'):
+        f = ln.split('\t')
+        if not ln.startswith('#') and len(f) > 1 \
+                and f[0].casefold() in want:
+            return f[1].strip()
+    return None
+
+
 def create_parent(team, title, outcome):
     t = gql('query($k: String!) { teams(filter: {key: {eq: $k}}) { nodes'
             ' { id } } }', {'k': team})['teams']['nodes']
     if not t:
         raise RuntimeError(f'no team {team}')
     me = gql('{ viewer { id } }')['viewer']['id']
+    inp = {'teamId': t[0]['id'], 'title': title, 'assigneeId': me}
+    pr = team_project(team, t[0]['id'])
+    if pr:
+        inp['projectId'] = pr
     d = gql('mutation($in: IssueCreateInput!) { issueCreate(input: $in)'
-            ' { issue { identifier } } }',
-            {'in': {'teamId': t[0]['id'], 'title': title,
-                    'assigneeId': me}})
+            ' { issue { identifier } } }', {'in': inp})
     tid = d['issueCreate']['issue']['identifier']
     changed('link', 'created', tid, '', outcome)
     return tid

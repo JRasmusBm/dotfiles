@@ -160,6 +160,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*[Ll]inear.*__save_issue",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/linear-team-project.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionEnd": [
