@@ -121,6 +121,20 @@ check 'a "! " line beats the "?" rule' \
 : > "$_inbox"
 say 'Done! Shipped it.'
 check 'a "!" mid-sentence stays fyi' 'test "$(rows blocked)" = 0'
+say 'Changed the guard:
+```sh
+! git has-change "$@" && exit 0
+echo dirty
+```'
+check 'a "! " line in a quoted script stays fyi' 'test "$(rows blocked)" = 0'
+say '! make
+!'
+check 'a lone "!" keeps the command before it' \
+  'test "$(cut -f4 "$_inbox")" = "asks: run: ! make"'
+: > "$_inbox"
+say "$(printf '! a\tb')"
+check 'a tab in the line keeps the row whole' \
+  'test "$(cut -f4 "$_inbox")" = "asks: run: ! a b"'
 
 echo '# merge once per head sha'
 : > "$_inbox"
