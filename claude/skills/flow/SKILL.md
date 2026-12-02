@@ -93,6 +93,8 @@ can't be public. Read it with the node when it exists.
 - Picking up a ticket → `nodes/picking-up.md`
 - Starting new work or a follow-up, briefing an agent →
   `nodes/starting-new-work.md`
+- One branch for many small fixes, shown to a designer → the
+  `head-branch` skill
 - Handing off, or another agent should know something →
   `nodes/telling-another-agent.md`
 - Writing the code, or briefing who writes it →

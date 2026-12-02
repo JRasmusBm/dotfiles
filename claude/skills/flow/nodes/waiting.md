@@ -34,3 +34,7 @@ nobody ends: which one did I set?
   in the thread exactly what I need from him so he can unblock me quickly
   and effectively? A direction or testing check: can he do it in two
   minutes from a local page (artifacts node)?
+- Does my question stop any work? What would I do next if he never
+  answered: is there a reversible path that needs no one (fixing
+  rather than declining), that I can start this same turn and let
+  his answer stop or redirect?

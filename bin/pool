@@ -69,7 +69,8 @@ browser) belongs to a tmux session and lasts POOL_IDLE seconds (600)
 from the session's last devtools call or localhost Bash call; then it
 expires: the stack goes down and the browser quits. Nothing extends a
 lease but use. A stack lease whose stack is gone after POOL_GRACE
-(180) is dropped. jrb's own stacks (CLAUDECODE unset) take their
+(180) is dropped. Gone means tmux said so: a caller that can't reach
+the tmux server (another socket dir, no tmux on PATH) drops nothing. jrb's own stacks (CLAUDECODE unset) take their
 units at once, never queue and never expire: `dev down` or the end of
 the session frees them.
 
@@ -195,18 +196,29 @@ def pid_alive(p):
         return False
 
 
-def session_alive(s):
-    if s.startswith('pid-'):
-        return pid_alive(s[4:])
-    return subprocess.run(['tmux', 'has-session', '-t', f'={s}'],
-                          capture_output=True).returncode == 0
+def tmux(*a):
+    """tmux's stdout, or None when it could not answer: no server
+    reachable from this caller, an error or a timeout."""
+    try:
+        r = subprocess.run(['tmux', *a], capture_output=True, text=True,
+                           timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
 
 
-def stack_running(s):
+def session_gone(s):
     if s.startswith('pid-'):
-        return True
-    out = sh('tmux', 'list-panes', '-s', '-t', f'={s}', '-F', '#{@dev}')
-    return any(ln.strip() for ln in out.splitlines())
+        return not pid_alive(s[4:])
+    names = tmux('list-sessions', '-F', '#{session_name}')
+    return bool(names) and s not in names.splitlines()
+
+
+def stack_gone(s):
+    if s.startswith('pid-'):
+        return False
+    out = tmux('list-panes', '-s', '-t', f'={s}', '-F', '#{@dev}')
+    return out is not None and not any(ln.strip() for ln in out.splitlines())
 
 
 def tree(pid):
@@ -253,9 +265,9 @@ def adopt():
             o = open(f).read().split('\t')[0].strip()
         except OSError:
             continue
-        if o and o not in agents and session_alive(o):
+        if o and o not in agents and not session_gone(o):
             agents.add(o)
-            add('stack' if stack_running(o) else 'browser', o)
+            add('browser' if stack_gone(o) else 'stack', o)
     for f in glob.glob(os.path.join(CONF, 'heavy-slots', '*', 'until')):
         try:
             u, tag = open(f).read().split(None, 1)
@@ -264,7 +276,7 @@ def adopt():
             continue
         o = tag.strip().removeprefix('dev:')
         if (tag.startswith('dev:') and u > now() and o not in agents
-                and session_alive(o) and stack_running(o)):
+                and not session_gone(o) and not stack_gone(o)):
             agents.add(o)
             add('stack', o, human=True)
     for f in glob.glob(os.path.join(CONF, 'heavy-slots', '*', 'pid')):
@@ -368,7 +380,7 @@ class Pool:
                           f'{STALL}s', file=sys.stderr)
                 continue
             if not h.get('human') and t - h['seen'] > IDLE:
-                if not session_alive(h['owner']):
+                if session_gone(h['owner']):
                     self.drop(h, 'release', 'session gone')
                     continue
                 self.drop(h, 'expire', f'idle {t - h["seen"]}s')
@@ -376,10 +388,10 @@ class Pool:
                                   expired(o, k))
             elif not full:
                 continue
-            elif not session_alive(h['owner']):
+            elif session_gone(h['owner']):
                 self.drop(h, 'release', 'session gone')
             elif (h['kind'] == 'stack' and t - h['since'] > GRACE
-                  and not stack_running(h['owner'])):
+                  and stack_gone(h['owner'])):
                 self.drop(h, 'release', 'stack gone')
         for q in list(self.queue):
             # A heavy entry also goes when the job it queues for died.
@@ -1288,6 +1300,50 @@ def cmd_test():
         h7 = f.read()
     check('history: logs behind, leave',
           '\tbehind\t' in h7 and '\tleave\t' in h7)
+
+    # A caller that can't reach tmux drops no lease; tmux saying no does.
+    fk = tempfile.mkdtemp(prefix='pool-test.')
+    with open(os.path.join(fk, 'tmux'), 'w') as f:
+        f.write('#!/bin/sh\n'
+                'case "$1" in\n'
+                '  list-sessions) cat "$FAKE_SESSIONS" 2>/dev/null ||'
+                ' { echo "no server running" >&2; exit 1; } ;;\n'
+                '  list-panes) cat "$FAKE_PANES" 2>/dev/null ||'
+                ' { echo "error connecting" >&2; exit 1; } ;;\n'
+                'esac\n')
+    os.chmod(os.path.join(fk, 'tmux'), 0o755)
+    t3 = dict(LOCAL_CONFIG=tempfile.mkdtemp(prefix='pool-test.'),
+              PATH=f'{fk}:{os.environ["PATH"]}', POOL_GRACE='0',
+              FAKE_SESSIONS=os.path.join(fk, 'sessions'),
+              FAKE_PANES=os.path.join(fk, 'panes'))
+
+    def t3s():
+        run('x', 'ls', **t3)
+        with open(os.path.join(t3['LOCAL_CONFIG'], 'pool',
+                               'state.json')) as f:
+            return [h['owner'] for h in json.load(f)['holders']]
+
+    def fake(name, text):
+        with open(t3[name], 'w') as f:
+            f.write(text)
+
+    run('s1', 'wait', 'stack', **t3)
+    time.sleep(1.1)
+    check('tmux unreachable: lease kept', t3s() == ['s1'])
+    fake('FAKE_SESSIONS', 's1\n')
+    check('tmux unreachable for list-panes: lease kept', t3s() == ['s1'])
+    fake('FAKE_PANES', 'be\n')
+    check('tmux sees the stack: lease kept', t3s() == ['s1'])
+    fake('FAKE_SESSIONS', '')
+    check('tmux lists no session (wrong server): lease kept',
+          t3s() == ['s1'])
+    fake('FAKE_SESSIONS', 'other\n')
+    check('tmux says the session is gone: lease dropped', t3s() == [])
+    fake('FAKE_SESSIONS', 's1\n')
+    run('s1', 'wait', 'stack', **t3)
+    time.sleep(1.1)
+    fake('FAKE_PANES', '\n')
+    check('tmux says the stack is gone: lease dropped', t3s() == [])
 
     # Cutover: a first run counts what test-slot and heavy-slot hold.
     old = tempfile.mkdtemp(prefix='pool-test.')

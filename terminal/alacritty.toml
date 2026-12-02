@@ -1,3 +1,10 @@
+# Ctrl+Enter as CSI u, so TUIs (Claude Code send-now) can tell it from
+# Enter.
+[[keyboard.bindings]]
+chars = "\u001B[13;5u"
+key = "Return"
+mods = "Control"
+
 
 [[keyboard.bindings]]
 chars = "\u001Ba"

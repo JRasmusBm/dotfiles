@@ -534,9 +534,10 @@ _wt_pick() {
   # --exact: each space-separated term is a literal substring
   # (so `pause rel` hits dev-stack-pause-release), not a
   # char-by-char fuzzy match across the whole branch name.
+  # -i: case-insensitive even when the query has capitals.
   # Only the labelled line shows and is searched; the repo root and
   # bare line ride along for the preview and the pick.
-  _sel="$(printf '%s' "$_list" | fzf --reverse --exact \
+  _sel="$(printf '%s' "$_list" | fzf --reverse --exact -i \
     --delimiter="$(printf '\t')" --with-nth=3 \
     --preview 'wt-preview {1} {2}' \
     --bind 'alt-w:execute(cd {1} && wt doc {2})' \

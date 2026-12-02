@@ -369,14 +369,21 @@ _notif_jump() {
   esac
   if test -n "$_j_home" && test -d "$_j_home"; then
     _j_sess="$(tmux-session-name-from-path "$_j_home")"
+    _j_new=""
     if ! tmux has-session -t "=$_j_sess" 2>/dev/null; then
+      _j_new=sticky
       ( cd "$_j_home" \
         && INITIATED_EXTERNALLY=true default_tmux_session ) \
         >/dev/null 2>&1 || true
     fi
     if tmux switch-client -t "=$_j_sess" 2>/dev/null \
       || tmux-attach-to-session "$_j_sess" 2>/dev/null; then
-      _notif_rekey "$_j_key" "$_j_sess" sticky
+      # Sticky only for a session started for the rows (it showed
+      # me nothing yet); landing on a live one is the visit, so a
+      # pane-less report (path ~) can't pin itself to home.
+      _notif_rekey "$_j_key" "$_j_sess" "$_j_new"
+      test -n "$_j_new" \
+        || _notif_drop "$(tmux display-message -p '#{pane_id}')" arrive
       return 0
     fi
     _j_stuck=1

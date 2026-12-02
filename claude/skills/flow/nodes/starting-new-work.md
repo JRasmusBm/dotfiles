@@ -19,7 +19,9 @@
   once it merges).
 - What does the agent need that the ticket lacks: what was decided
   and rejected, and why, in whose words? Prior PRs or branches to
-  port? Where to look?
+  port? Where to look? Will it name colleagues? Then `colleagues`
+  goes among its skills: pronouns live there, and none means
+  they/them.
 - Am I giving it the goal and why, and letting it pick the how? A
   file list, steps, "every X" or a rule ("never ask", "no dev
   servers") get followed literally, over the flow it would follow.

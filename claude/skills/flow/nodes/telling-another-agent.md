@@ -5,7 +5,14 @@ already runs.
 
 - Is anyone already on it? `ListAgents` and the worktree's tmux
   panes say who runs where; a start command may have launched one.
-  Two agents on one change is the thing to catch.
+  Two agents on one change is the thing to catch (a coordinator's
+  own fix lane beside a lane's: 3 duplicate CI fixes in 2 days).
+- Coordinating many lanes? Brief them and trust flow: a nudge
+  their own nodes (CI red, review in, merged, live) already cover,
+  a sweep, or my own screenshot/prod check re-reads my long context
+  for nothing (~390M tokens, ~30 tickets). Act only on what no lane
+  owns: a shared break gets one owner, told to the others. No
+  polling. ~5 lanes at once, so later ones start from merged code.
 - Is its session live? A live one gets the message now, queued if
   it's busy. A closed chat needs reviving first (`wt-tell`). A busy
   answer is not a no: is there a way that queues instead of a retry?
