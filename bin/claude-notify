@@ -148,10 +148,27 @@ case "$TYPE" in
     ;;
 esac
 
-# The question in the last paragraph: its last sentence ending in
-# "?", a recommendation after it or not (RAS-72). A "?" inside a
-# code span asks nothing.
+# A line starting "! " anywhere in the reply hands me a command to
+# run: always an ask (RAS-133). In a code block it counts only when
+# every line there is one: a quoted script's `! test …` asks
+# nothing. Else the question in the last paragraph: its last
+# sentence ending in "?", a recommendation after it or not
+# (RAS-72). A "?" inside a code span asks nothing.
 _q="$(_last_text | perl -0777 -ne '
+  my @r;
+  for (split /^[ \t]*(```.*?^[ \t]*```)[ \t]*$/ms) {
+    my @l = /^(![ \t]+\S.*?)[ \t\r]*$/mg;
+    if (/\A```/) {
+      my @b = split /\n/;
+      @b = grep { /\S/ } @b[1 .. $#b - 1];
+      next unless @b && @b == grep { /^![ \t]+\S/ } @b;
+    }
+    push @r, @l;
+  }
+  my $r = $r[-1] // "";
+  $r =~ tr/\t/ /;
+  print "run: $r" if $r' 2>/dev/null | cut -c1-80)"
+[ -n "$_q" ] || _q="$(_last_text | perl -0777 -ne '
   my @p = grep { /\S/ } split /\n[ \t]*\n/;
   my $p = $p[-1] // "";
   $p =~ s{(`+)(.+?)\1}{ my $c = $&; $c =~ tr/.!?/\x01\x02\x03/; $c }gse;
