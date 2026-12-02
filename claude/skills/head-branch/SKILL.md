@@ -68,4 +68,6 @@ The wt skill covers the details. Ship through the repo's own path.
   base, PR, ship.
 - A ship branch never names the parent: ship hooks move the ticket
   the branch names.
-- Merged: `wt done` that worktree, mark the row merged.
+- After the merge, the row follows its worktree, not a "merged" catch-all:
+  `shipped` (merged, on its way out), `check live` (`wt rp`),
+  `announce` (`wt ra`), then `wt done` and the row goes.
