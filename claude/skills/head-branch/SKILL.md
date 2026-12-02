@@ -7,8 +7,21 @@ description: "Start and run a head branch: one long-lived branch holding everyth
 
 One long-lived branch holds all work in flight; one stack runs it.
 Each fix is its own child ticket and ships on its own PR off base.
-Head stays small and reviewable. Mechanics: wt skill. Ship path:
-the repo's (overlay CLAUDE.md), e.g. `/shipp`.
+Mechanics: wt skill. Ship path: the repo's (overlay CLAUDE.md).
+
+## Why
+
+- Many small fixes in one area, tried together: one stack shows
+  them all to him and a designer, instead of a stack per branch
+  (RAM) or waiting for each to merge before seeing the next.
+- Yet each ships alone: small PRs review fast, roll back alone, and
+  one stuck fix never holds the others back.
+- One place says what waits on whom: the ledger, read in his
+  editor, instead of asking across sessions.
+- The head session stays responsive: it answers him and
+  coordinates while agents build, check and ship.
+- Design questions get settled while trying it, not in review
+  after the code is written.
 
 ## Start
 
