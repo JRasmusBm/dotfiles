@@ -781,6 +781,42 @@ _wt_open() {
 # Linear URL (or description), create the worktree, then open
 # it and kick off Claude on the issue. The prefix and the
 # kickoff prompt both come from the command name.
+# Head branches (head-branch skill): `wt head` marks this worktree a
+# head ($LOCAL_CONFIG/worktrees/<repo>.heads, one slug per line; `wt
+# head off` unmarks it, children too). A `wt fix|feat` run in a
+# head's worktree records the new one as its child (<repo>.children:
+# child<TAB>head), and `notify` and `wt-cold` route the child's pings
+# to the head's agent instead of my inbox (RAS-142).
+_heads_file() {
+  echo "$LOCAL_CONFIG/worktrees/$(_repo_name).heads"
+}
+
+_wt_head() {
+  _require_worktree
+  _hs="$(basename "$(git rev-parse --show-toplevel)")"
+  _hf="$(_heads_file)"
+  _ensure_order_dir
+  touch "$_hf"
+  awk -v s="$_hs" '$0 != s' "$_hf" | sponge "$_hf"
+  case "${1:-}" in
+    off) _cf="$LOCAL_CONFIG/worktrees/$(_repo_name).children"
+      test ! -f "$_cf" || awk -F '\t' -v s="$_hs" '$2 != s' "$_cf" \
+        | sponge "$_cf"
+      echo "wt: $_hs is no head; its children ping you again" ;;
+    "") echo "$_hs" >> "$_hf"
+      echo "wt: $_hs is a head; children started here ping its agent" ;;
+    *) echo "Usage: wt head [off]" >&2; exit 1 ;;
+  esac
+}
+
+# The head this worktree is (its slug), when it is one.
+_this_head() {
+  _th="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
+  case "$_th" in */.worktrees/*) ;; *) return 0 ;; esac
+  _th="$(basename "$_th")"
+  ! $_grep -qxF "$_th" "$(_heads_file)" 2>/dev/null || echo "$_th"
+}
+
 _wt_typed() {
   _type="$1"
   shift
@@ -792,7 +828,12 @@ _wt_typed() {
 
   _branch="$(_branch_from "$_type" "$_arg")"
   prio warn "$_branch" || true
+  _head="$(_this_head)"
   _wt_add "$_branch"
+  if test -n "$_head"; then
+    printf '%s\t%s\n' "$(basename "$_branch")" "$_head" \
+      >> "$LOCAL_CONFIG/worktrees/$(_repo_name).children"
+  fi
 
   # Only Linear URLs get a Claude kickoff prompt; free text
   # just opens the worktree session.
@@ -812,6 +853,10 @@ images, and see it through to live."
 overview, documents, milestones and issues."
       ;;
   esac
+  if test -n "$_prompt" && test -n "$_head"; then
+    _prompt="$_prompt Head branch $_head started you: your pings reach \
+its agent, not Rasmus, so ask it what you would ask him."
+  fi
 
   _root="$(_main_root)"
   _wt_open_with_claude "${_root}/.worktrees/$(basename "$_branch")" \
@@ -1931,7 +1976,7 @@ _wt_clean() {
 }
 
 _usage() {
-  echo "Usage: wt [.|:|open|add|fix|feat|review|id|doc|pin|unpin|rb|fx|sz|w8|night|wake|ip|rt|rd|rp|rm|done|cancel|clean|resume|forget|dedup|move|e]" >&2
+  echo "Usage: wt [.|:|open|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|night|wake|ip|rt|rd|rp|rm|done|cancel|clean|resume|forget|dedup|move|e]" >&2
 }
 
 # Snoozed worktrees whose date has come wake up on any wt run.
@@ -1964,6 +2009,7 @@ case "${1:-}" in
   review) shift; _wt_review "$@" ;;
   id) _wt_id ;;
   doc) shift; _wt_doc "$@" ;;
+  head) shift; _wt_head "$@" ;;
   pin) shift; _wt_pin "$@" ;;
   unpin) shift; _wt_unpin "$@" ;;
   rb) shift; _wt_block "$@" ;;
