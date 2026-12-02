@@ -17,7 +17,14 @@
 # worktree that is gone (or WT_TELL_NO_REVIVE set): pings me (check)
 # with <ping> once instead. A busy Claude gets it as a
 # Claude Code message, queued till its next turn (claude-msg); exit 1
-# only when nothing took it. Only the agent
+# only when nothing took it. Taken is not told: the tell stays pending
+# (w8, wt-told, inbox row) in $LOCAL_CONFIG/wt-tell-sent until the
+# chat's transcript shows it read, and `wt-tell --settle` (wt-sync,
+# each minute) ends it then. A Remote Control "isn't connected" dialog
+# holds a chat's queue (12-02: 34 h), so it is closed (Esc) before the
+# tell and on each settle; unread 10 minutes in a chat that isn't busy
+# pings me "tell stuck in %N" once. A chat that stops running unread
+# drops the row, so the next call tells it again. Only the agent
 # knows whether a tell is what its `wt w8` waits on, so any other tell
 # leaves the w8 open and ends with what it waits on, until when (or
 # that it is overdue), and to `wt w8 done` if this was it. A w8:* tell
@@ -25,17 +32,16 @@
 # overdue inbox row: its agent checks now, sets a new w8 or pings me if
 # it needs me.
 
-_root="$1" _key="$2" _msg="$3" _prompt="$4"
-test -n "$_root" && test -n "$_key" && test -n "$_prompt" \
-  || { sed -n '3,6s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 _told="${LOCAL_CONFIG:?}/wt-told"
-# Ours alone: a tmux server `wt open` starts must not hand it on.
-_pending="${RUN_SLOT_PENDING:-}"
-unset RUN_SLOT_PENDING
-_slug="$(basename "$_root")" _repo="$(basename "${_root%%/.worktrees/*}")"
-_wf="$LOCAL_CONFIG/worktrees/$_repo.waiting"
-_start=""
-case "$_key" in w8:*) _start="${_key##*:}" ;; esac
+# Sent, not yet read: worktree, key, chat, msg id, epoch, pinged (0/1).
+_sent="$LOCAL_CONFIG/wt-tell-sent"
+_ctx() {
+  _root="$1" _key="$2"
+  _slug="$(basename "$_root")" _repo="$(basename "${_root%%/.worktrees/*}")"
+  _wf="$LOCAL_CONFIG/worktrees/$_repo.waiting"
+  _start=""
+  case "$_key" in w8:*) _start="${_key##*:}" ;; esac
+}
 # A w8:<slug>:<start> tell ends that w8 and its overdue inbox row; any
 # other tell leaves the w8 to its agent.
 _w8_done() {
@@ -60,6 +66,69 @@ _w8_open() {
     }' "$_wf" 2>/dev/null
 }
 _told_k() { grep -qxF "$_root	$1" "$_told" 2>/dev/null; }
+_sent_k() {
+  awk -F '\t' -v r="$_root" -v k="$_key" '$1 == r && $2 == k { f = 1 }
+    END { exit !f }' "$_sent" 2>/dev/null
+}
+# Chat $1's transcript holds message id $2: the chat read it.
+_read() {
+  _tr="$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -mindepth 2 \
+    -maxdepth 2 -name "$1.jsonl" 2>/dev/null | head -1)"
+  test -n "$_tr" && grep -qF "\"msg_id\":\"$2\"" "$_tr"
+}
+_rc_close() {
+  claude-rc-dialog "$1" 2>/dev/null || return 0
+  tmux send-keys -t "$1" Escape
+  sleep 1
+}
+# One wt-tell-sent row: read, it is told; else it is printed back,
+# pending, unless its chat runs nowhere or it is 3 days old.
+_settle() {
+  _ctx "$1" "$2"
+  _p="$(claude-pane "$3" 2>/dev/null)" || _p=""
+  if _read "$3" "$4"; then
+    echo "$_root	$_key" >> "$_told"
+    _w8_done
+    test -z "$_p" || notif seen "$_p" all >/dev/null 2>&1 || true
+    return 0
+  fi
+  test -n "$_p" || return 0
+  test "$(( $(date +%s) - $5 ))" -lt 259200 || return 0
+  _rc_close "$_p"
+  _s="$6"
+  if test "$_s" = 0 && test "$(( $(date +%s) - $5 ))" -ge 600 \
+    && ! jq -e --arg s "$3" 'select(.sessionId == $s and .status == "busy")' \
+      "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/sessions/*.json >/dev/null 2>&1
+  then
+    _s=1
+    ( { cd "$_root" 2>/dev/null || cd "${_root%%/.worktrees/*}"; } \
+      && TMUX_PANE="$_p" NOTIFY_CLASS=check notify "$_slug" \
+        "tell stuck in $_p: $_key" ) >/dev/null 2>&1 || true
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$_s"
+}
+if test "${1:-}" = --settle; then
+  test -s "$_sent" || exit 0
+  # Rows appended while it runs are kept.
+  _n="$(wc -l < "$_sent" | tr -d ' ')"
+  _tmp="$(mktemp)"
+  head -n "$_n" "$_sent" | while IFS="$(printf '\t')" read -r _a _b _c _d _e _f
+  do
+    test -n "$_d" || continue
+    _settle "$_a" "$_b" "$_c" "$_d" "$_e" "${_f:-0}"
+  done > "$_tmp"
+  tail -n "+$((_n + 1))" "$_sent" >> "$_tmp"
+  mv "$_tmp" "$_sent"
+  exit 0
+fi
+
+_ctx "$1" "$2"
+_msg="$3" _prompt="$4"
+test -n "$_root" && test -n "$_key" && test -n "$_prompt" \
+  || { sed -n '3,6s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+# Ours alone: a tmux server `wt open` starts must not hand it on.
+_pending="${RUN_SLOT_PENDING:-}"
+unset RUN_SLOT_PENDING
 case "$_key" in
   w8:*)
     # Moot once that w8 ended (`wt w8 done`, `ip`, `rm`, its delivered
@@ -81,6 +150,8 @@ case "$_key" in
       "$LOCAL_CONFIG/run-slots/pending" 2>/dev/null || exit 0 ;;
   *) ! _told_k "$_key" || exit 0 ;;
 esac
+# Sent and not read yet: --settle has it.
+! _sent_k || exit 0
 # $1: a run-slot id, revive per worktree (two tells, one revive) or
 # tell per key. A pumped rerun keeps WT_TELL_NO_REVIVE.
 _rerun() {
@@ -186,8 +257,8 @@ then
     exit 0
   }
 fi
-claude-msg "$_chat" "$_prompt$(_w8_open)" || exit 1
-echo "$_root	$_key" >> "$_told"
-_w8_done
-notif seen "$_pane" all >/dev/null 2>&1 || true
-echo "told $_slug (queued in its chat if busy)"
+_rc_close "$_pane"
+_mid="$(claude-msg "$_chat" "$_prompt$(_w8_open)")" || exit 1
+printf '%s\t%s\t%s\t%s\t%s\t0\n' "$_root" "$_key" "$_chat" "$_mid" \
+  "$(date +%s)" >> "$_sent"
+echo "sent $_slug: told once its chat reads it (wt-tell --settle)"
