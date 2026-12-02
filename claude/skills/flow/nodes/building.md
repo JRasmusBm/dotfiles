@@ -13,3 +13,5 @@
 - A big feature: many small builders, each in its own worktree,
   rebased onto the feature branch and tested before it lands? Each
   landing stays reviewable and this thread stays free.
+- Does it change something shared (a query, a helper)? Who else
+  calls it, and are their tests in the builder's done-when?

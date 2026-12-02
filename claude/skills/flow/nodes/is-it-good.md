@@ -4,6 +4,8 @@ Before asking Rasmus "is it good?", consider the following.
 
 - Can I find out (and thus make the change) safely without asking Rasmus? Include him if sensitive!
 - Does it work? (does-it-work node)
+- Did CI finish on this head, or did a later push cancel it?
+  Cancelled is unknown, not green.
 - Does it fix a message (an error, a refusal, a log line)? Which
   other code produces that text: the message grepped, its
   formatter's callers, sibling tools? Does the failure's alert or
