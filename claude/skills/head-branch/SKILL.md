@@ -15,11 +15,32 @@ the repo's (overlay CLAUDE.md), e.g. `/shipp`.
 - Parent ticket + `wt feat` worktree for head. Rebase onto base
   before building.
 - Ledger = head's `.jrb/doc.md` (M-w, `wt doc`), never another
-  file. Order: title, Now line (what waits on whom), fix table,
-  numbered notes, Try it, Decisions.
-- Table: `# | ticket | what | state`, under 72 chars wide so it reads
-  in his editor. "What" is a short human summary, never a PR number.
-  Commits, PRs and open questions go in the numbered notes below.
+  file. Every line at most 72 chars, so it reads in his editor
+  without wrapping. Shape:
+
+  ```
+  # ABC-100: <area> head, small fixes, each shipped on its own
+  Now: waiting on jrb: <what>; building <what>
+
+  ## In flight (git log --oneline origin/<base>..HEAD)
+
+  | #  | Ticket  | What                        | State        |
+  |----|---------|-----------------------------|--------------|
+  | 1  | ABC-101 | <short human summary>       | needs jrb OK |
+
+  1. <one or two lines: what it does>. <head commit>
+     Open: <question for him, if any>
+
+  ## Try it
+  #1: <where to click> → <what you should see>
+
+  ## Decisions
+  - <decision> | <why>
+  ```
+
+- Table "What" is a short human summary, never a PR number. State
+  is a few words: building, needs jrb try/OK, shipping, merged,
+  canceled. Commits, PRs and open questions go in the notes.
 - In flight = `git log origin/<base>..HEAD`.
 
 ## Each fix
