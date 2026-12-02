@@ -31,6 +31,10 @@ helps or hurts.
   only code that loads, and rebase only when no one is trying it.
 - Answer his questions with your own view. Change course only on a
   decision.
+- His inbox is not for children. Their pings (done, stalled, an ask,
+  a red check) come to you as tells. Handle them: brief or answer the
+  child's agent, ship it, keep its row's State true. Bring him only
+  what needs him, on the Now line, and end your turn asking.
 
 ## Ledger
 
@@ -61,7 +65,8 @@ Now: waiting on jrb: <what>; building <what>
 
 The wt skill covers the details. Ship through the repo's own path.
 
-- Start: a parent ticket and `wt feat` for head.
+- Start: a parent ticket and `wt feat` for head, then `wt head` in
+  it, so the children you start there ping you, not him.
 - Each change: a child ticket under the parent, and one commit on
   head with a test.
 - Ship: `WT_NO_ATTACH=1 wt fix <child ticket url>`, cherry-pick onto
