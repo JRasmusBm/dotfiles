@@ -5,12 +5,14 @@
 # the last week; a failed grouping keeps what it had; a failed read
 # says so in ls), snapshots the log when the open tickets change, sends
 # an unlinked priority to the linking agent (once an hour), and asks
-# the guessing agent about my new tickets in no grouping: a guess is an
-# inbox row whose popup (`prio guess`) joins the ticket in Linear or
-# rejects it, and clears the row. A ticket with no project joins what
-# its parent chain sits in, or (no parent) what all its related tickets
-# sit in, without asking; one still in none with a board row gets a
-# `P?` row, once. Real notify/notif on a temp
+# the guessing agent about my new tickets in no grouping: a sure guess
+# joins the ticket in Linear with a tell-only row; an unsure one is an
+# inbox row whose popup (`prio guess`) joins the ticket or rejects it,
+# and clears the row. A ticket with no project joins what its parent
+# chain sits in, or (no parent) what all its related tickets sit in,
+# without asking; one still in none with a board row gets a `P?` row,
+# once. An asked ticket placed since is settled; `guess-new --reask`
+# guesses every asked one again. Real notify/notif on a temp
 # LOCAL_CONFIG; tmux, osascript and afplay log; Linear is
 # tests/prio-linear-fake and claude a fake answering from a file. BIN
 # defaults to this checkout's bin/.
@@ -36,6 +38,7 @@ while test \$# -gt 0; do
     -p) p="\$2"; shift ;;
     --model) m="\$2"; shift ;;
     --allowedTools) tools="\$2"; shift ;;
+    --max-budget-usd) echo "budget \$2" > "$_t/budget"; shift ;;
   esac
   shift
 done
@@ -83,7 +86,7 @@ check "log: a linear snapshot of the change" \
      | tr "\t\n" ":,")" = "1:ABC-1,2:ABC-11 ABC-12 ABC-1,"'
 check "guesses: first run sets the cursor, asks nothing" \
   'grep -q "^-	cursor" "$_f.guesses" \
-   && ! grep -qs "claude haiku" "$_t/calls"'
+   && ! grep -qs "^claude sonnet $" "$_t/calls"'
 "$_bin/prio" sync
 check "log: nothing changed, no snapshot" \
   'test "$(awk -F "\t" "\$2 == \"linear\"" "$_f.log" | wc -l)" -eq 2'
@@ -158,29 +161,42 @@ check "link: not retried within the hour" \
   'test "$(grep -c "claude sonnet" "$_t/calls")" = 2'
 
 # Guessing: my new tickets in no grouping.
-sed -i '' 's/"new": \[\]/"new": ["ABC-30 started me new one", "ABC-31 started me new two", "ABC-20 started me in three"]/' \
+sed -i '' 's/"new": \[\]/"new": ["ABC-30 started me new one", "ABC-31 started me new two", "ABC-32 started me new three", "ABC-20 started me in three"]/' \
   "$_t/linear.json"
 python3 - "$_t/linear.json" <<'X'
 import json, sys
 d = json.load(open(sys.argv[1]))
-for t in ('ABC-30', 'ABC-31'):
+for t in ('ABC-30', 'ABC-31', 'ABC-32'):
     d['issues'][t] = {'assignee': {'isMe': True}, 'parent': None}
 json.dump(d, open(sys.argv[1], 'w'))
 X
-printf '{"guesses": [{"ticket": "ABC-30", "rank": 2}, {"ticket": "ABC-31", "rank": 0}]}' \
-  > "$_t/haiku.json"
+g() { printf '{"ticket": "%s", "rank": %s, "confidence": "%s", "reason": "%s"}' \
+  "$@"; }
+printf '{"guesses": [%s, %s, %s]}' "$(g ABC-30 2 unsure thin)" \
+  "$(g ABC-31 0 unsure none)" "$(g ABC-32 2 sure "a step of two")" \
+  > "$_t/sonnet.json"
 "$_bin/prio" sync
-until_ 'grep -q "^ABC-31	none" "$_f.guesses" 2>/dev/null'
-until_ 'test -n "$(refs)"'
+until_ 'grep -q "^ABC-32	joined" "$_f.guesses" 2>/dev/null'
+until_ 'grep -qs "ABC-32" "$_inbox.recent"'
 check "guess: only tickets in no grouping are asked about" \
   'grep -q "^ABC-30	asked	2" "$_f.guesses" \
    && grep -q "^ABC-31	none	0" "$_f.guesses" \
    && ! grep -q "^ABC-20" "$_f.guesses"'
-check "guess: one inbox row, for the confident guess" \
+check "guess: sonnet, no tools, the raised budget" \
+  'grep -q "^claude sonnet $" "$_t/calls" \
+   && grep -q "^budget 1.00$" "$_t/budget"'
+check "guess: a sure guess joins its priority's first grouping" \
+  'grep -q "^update id-ABC-32 {\"parentId\": \"id-ABC-10\"}" \
+     "$_t/linear.json.calls" && grep -q "^ABC-32	joined	2" "$_f.guesses" \
+   && grep -q "	guess	joined	ABC-32	ABC-10	Two$" "$_f.changes"'
+check "guess: a sure join is a tell-only row with its reason" \
+  'grep -q "ABC-32 new three -> #2 Two (a step of two)	.*	fyi	" \
+     "$_inbox.recent"'
+check "guess: one inbox row, for the unsure guess" \
   'test "$(refs)" = "prio:two:abc-30 "'
 "$_bin/prio" sync
 check "guess: asked once" \
-  'test "$(grep -c "claude haiku" "$_t/calls")" = 1 \
+  'test "$(grep -c "^claude sonnet $" "$_t/calls")" = 1 \
    && test "$(refs)" = "prio:two:abc-30 "'
 printf '\n' | "$_bin/prio" guess ABC-30 >/dev/null
 check "guess: Enter leaves it for later" \
@@ -239,8 +255,8 @@ d['issues'].update({
     'ABC-31': {'title': 'new two', 'relations': rel(loose)}})
 json.dump(d, open(sys.argv[1], 'w'))
 X
-printf '{"guesses": [{"ticket": "ABC-45", "rank": 0}, {"ticket": "ABC-46", "rank": 0}]}' \
-  > "$_t/haiku.json"
+printf '{"guesses": [%s, %s]}' "$(g ABC-45 0 unsure split)" \
+  "$(g ABC-46 0 unsure none)" > "$_t/sonnet.json"
 printf 'TODO:\nfeat/abc-46-on-a-board\n' > "$LOCAL_CONFIG/worktrees/repo"
 "$_bin/prio" sync
 until_ 'grep -q "^ABC-46	asked" "$_f.guesses" 2>/dev/null'
@@ -258,13 +274,17 @@ check "changes: the inherited joins say so" \
   'test "$(grep -c "	inherit	joined	ABC-4[049]	" "$_f.changes")" = 3'
 check "a ticket closed by the time it is placed is left alone" \
   'grep -q "^ABC-50	closed" "$_f.guesses" \
-   && ! grep -q "ABC-50" "$_t/haiku.prompt"'
+   && ! grep -q "ABC-50" "$_t/sonnet.prompt"'
 check "inherit: related tickets split over two priorities go to the guess" \
   'grep -q "^ABC-45	none	0" "$_f.guesses" \
    && ! grep -q "id-ABC-45" "$_t/linear.json.calls"'
 check "guess: sees the description and the linked tickets' places" \
-  'grep -q "^  Line one / Line two | related ABC-41 in Onb; related ABC-47 in no project$" \
-     "$_t/haiku.prompt" && ! grep -q "ABC-40" "$_t/haiku.prompt"'
+  'grep -A2 "^ABC-45 split$" "$_t/sonnet.prompt" | tr "\n" "|" \
+     | grep -qx "ABC-45 split|  Line one / Line two|  related ABC-41 (in Onb)|" \
+   && ! grep -q "^ABC-40" "$_t/sonnet.prompt"'
+check "guess: sees each priority's groupings and tickets" \
+  'grep -q "^   in ABC-10$" "$_t/sonnet.prompt" \
+   && grep -q "^   ticket ABC-20 adopted$" "$_t/sonnet.prompt"'
 check "inherit: related tickets in another team don't count" \
   '! grep -q "^update id-ABC-46" "$_t/linear.json.calls"'
 check "guess: none on a ticket with a board row asks which, once" \
@@ -277,7 +297,7 @@ check "ask: a digit joins it there and clears the row" \
   'grep -q "^update id-ABC-46 {\"projectId\": \"proj-aaa111aaa111\"}" \
      "$_t/linear.json.calls" && test -z "$(refs)"'
 
-printf '{"guesses": [{"ticket": "ABC-31", "rank": 0}]}' > "$_t/haiku.json"
+printf '{"guesses": [%s]}' "$(g ABC-31 0 unsure none)" > "$_t/sonnet.json"
 printf 'TODO:\nfeat/abc-31-new-two\nfeat/abc-24-placed\n' \
   > "$LOCAL_CONFIG/worktrees/repo"
 printf 'ABC-24\tnone\t0\t1\n' >> "$_f.guesses"
@@ -287,11 +307,45 @@ sed -i '' 's/"label:one": \[\]/"label:one": ["ABC-24 started me placed by hand"]
 until_ 'grep -q "^ABC-31	asked" "$_f.guesses" 2>/dev/null'
 check "recheck: an old none that got a board row is asked, title read" \
   'grep -q "^ABC-31	asked	0" "$_f.guesses" \
-   && grep -q "^ABC-31 new two$" "$_t/haiku.prompt"'
+   && grep -q "^ABC-31 new two$" "$_t/sonnet.prompt"'
 "$_bin/prio" sync
 check "recheck: not a none since placed by hand" \
   '! grep -q "^ABC-24	pending" "$_f.guesses"'
 check "recheck: once" \
   'test "$(grep -c "^ABC-31	" "$_f.guesses")" = 4'
+
+# Re-asking: an asked ticket placed by hand since is settled by sync;
+# --reask guesses the rest again and joins the sure ones.
+printf 'ABC-24\tasked\t0\t1\nABC-61\tasked\t0\t1\nABC-62\tasked\t0\t1\n' \
+  >> "$_f.guesses"
+python3 - "$_t/linear.json" <<'Y'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d['new'] = []
+d['issues'].update({'ABC-61': {'title': 'loose end'},
+                    'ABC-62': {'title': 'unclear'}})
+json.dump(d, open(sys.argv[1], 'w'))
+Y
+for t in 24 61 62; do
+  NOTIFY_CLASS=step NOTIFY_CTX=prio::abc-$t NOTIFY_REF=prio::abc-$t \
+    NOTIFY_MODE=sticky notify "P?" "ABC-$t" >/dev/null 2>&1
+done
+printf 'TODO:\nfeat/abc-62-unclear\n' > "$LOCAL_CONFIG/worktrees/repo"
+"$_bin/prio" sync
+check "settle: an asked ticket placed since leaves the inbox" \
+  'grep -q "^ABC-24	placed" "$_f.guesses" \
+   && test "$(refs)" = "prio::abc-31 prio::abc-61 prio::abc-62 "'
+printf '{"guesses": [%s, %s]}' "$(g ABC-61 1 sure "like ABC-1")" \
+  "$(g ABC-62 0 unsure thin)" > "$_t/sonnet.json"
+"$_bin/prio" guess-new --reask >/dev/null
+check "reask: guesses only the tickets still asked" \
+  'grep -q "^ABC-61 loose end$" "$_t/sonnet.prompt" \
+   && test "$(grep -c "^ABC-" "$_t/sonnet.prompt")" = 3'
+check "reask: a sure one joins and its row goes" \
+  'grep -q "^label id-ABC-61 label-one" "$_t/linear.json.calls" \
+   && grep -q "^ABC-61	joined	1" "$_f.guesses"'
+check "reask: an unsure one on a board row is asked again, one row" \
+  'test "$(grep -c "^ABC-62	asked	0" "$_f.guesses")" = 2 \
+   && test "$(refs)" = "prio::abc-62 "'
 
 exit "$_fail"
