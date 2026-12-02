@@ -37,8 +37,16 @@ esac
 EOF
 cat > "$FAKE/claude-msg" <<'EOF'
 #!/bin/sh
+echo claude-msg >> "$FAKE/order"
+test "${FAKE_MSG_RC:-0}" = 0 || exit "$FAKE_MSG_RC"
 printf '%s|%s\n' "$1" "$2" >> "$FAKE/msg"
-exit "${FAKE_MSG_RC:-0}"
+echo "mid-$(grep -c . "$FAKE/msg")"
+EOF
+# FAKE_DIALOG=1: the pane shows the Remote Control dialog.
+cat > "$FAKE/claude-rc-dialog" <<'EOF'
+#!/bin/sh
+echo "dialog $1" >> "$FAKE/order"
+test -n "${FAKE_DIALOG:-}"
 EOF
 cat > "$FAKE/run-slot" <<'EOF'
 #!/bin/sh
@@ -49,6 +57,7 @@ EOF
 printf '#!/bin/sh\n' > "$FAKE/notif"
 printf '#!/bin/sh\necho "$*" >> "$FAKE/pinged"\n' > "$FAKE/notify"
 chmod +x "$FAKE/claude-pane" "$FAKE/claude-msg" "$FAKE/run-slot" \
+  "$FAKE/claude-rc-dialog" \
   "$FAKE/notif" "$FAKE/notify"
 
 # A pane whose command reads as `claude`: a tiny binary of that name
@@ -74,8 +83,8 @@ status() {
     > "$CLAUDE_CONFIG_DIR/sessions/4242.json"
 }
 fresh() {
-  rm -f "$LOCAL_CONFIG/wt-told" "$FAKE/msg" "$FAKE/slot" "$FAKE/pinged" \
-    "$FAKE/pane"
+  rm -f "$LOCAL_CONFIG/wt-told" "$LOCAL_CONFIG/wt-tell-sent" "$FAKE/msg" \
+    "$FAKE/slot" "$FAKE/pinged" "$FAKE/pane" "$FAKE/order"
 }
 # tell KEY [PROMPT]: runs wt-tell, sets _rc and _out.
 tell() {
@@ -83,6 +92,7 @@ tell() {
   _rc=$?
 }
 told() { grep -qxF "$_w	$1" "$LOCAL_CONFIG/wt-told" 2>/dev/null; }
+sent() { grep -q "^$_w	$1	" "$LOCAL_CONFIG/wt-tell-sent" 2>/dev/null; }
 gated() { grep -q '^gate tell ' "$FAKE/slot" 2>/dev/null; }
 
 echo "== 1. busy chat"
@@ -91,16 +101,17 @@ check "exits 0" 'test "$_rc" = 0'
 check "claude-msg got the sid and the prompt" \
   'test "$(cat "$FAKE/msg")" = "$_sid|hello k1"'
 check "run-slot gate not called" '! gated'
-check "told recorded" 'told k1'
-check "stdout says told" \
-  'case "$_out" in "told w"*) true ;; *) false ;; esac'
+check "sent, pending its read" 'sent k1'
+check "not told yet" '! told k1'
+check "stdout says sent" \
+  'case "$_out" in "sent w"*) true ;; *) false ;; esac'
 
 echo "== 2. idle chat, room"
 fresh; status idle; FAKE_GATE_RC=0; export FAKE_GATE_RC; tell k2
 check "exits 0" 'test "$_rc" = 0'
 check "gated as a tell" 'grep -q "^gate tell tell:w:k2 -- " "$FAKE/slot"'
 check "claude-msg called" 'test "$(cat "$FAKE/msg")" = "$_sid|hello k2"'
-check "told recorded" 'told k2'
+check "sent recorded" 'sent k2'
 
 echo "== 3. idle chat, no room"
 fresh; status idle; FAKE_GATE_RC=75; tell k3
@@ -119,8 +130,8 @@ FAKE_MSG_RC=0
 echo "== 5. once per key"
 fresh; status busy; tell k5; tell k5
 check "second call exits 0" 'test "$_rc" = 0'
-check "only one message sent" 'test "$(grep -c . "$FAKE/msg")" = 1'
-check "told once" 'test "$(grep -c "	k5$" "$LOCAL_CONFIG/wt-told")" = 1'
+check "only one message sent, while unread" \
+  'test "$(grep -c . "$FAKE/msg")" = 1'
 
 echo "== 6. open w8 rides along"
 fresh; status busy
@@ -178,7 +189,8 @@ fresh; status busy; export WT_TELL_SID="$_old" FAKE_PANE="$_pn"; tell k11
 check "exits 0" 'test "$_rc" = 0'
 check "claude-msg got the running chat, not the old sid" \
   'test "$(cat "$FAKE/msg")" = "$_sid|hello k11"'
-check "told recorded" 'told k11'
+check "sent to the running chat" \
+  'grep -q "^$_w	k11	$_sid	" "$LOCAL_CONFIG/wt-tell-sent"'
 
 echo "== 12. pending run, gate refuses (75)"
 fresh; status idle; export RUN_SLOT_PENDING=1 FAKE_GATE_RC=75; tell k12
@@ -187,5 +199,62 @@ check "claude-msg not called" 'test ! -s "$FAKE/msg"'
 check "wt-told not written" 'test ! -s "$LOCAL_CONFIG/wt-told"'
 unset WT_TELL_SID RUN_SLOT_PENDING FAKE_PANE
 FAKE_GATE_RC=0
+
+# RAS-140: taken by the socket is not read. The chat's transcript
+# names the msg id once it reads it; --settle tells it then.
+_tr="$CLAUDE_CONFIG_DIR/projects/p/$_sid.jsonl"
+mkdir -p "$(dirname "$_tr")"
+readit() {
+  printf '{"type":"user","origin":{"kind":"peer","msg_id":"%s"}}\n' "$1" \
+    >> "$_tr"
+}
+settle() { wt-tell --settle; }
+age() { # the sent rows, $1 seconds older
+  awk -F '\t' -v d="$1" 'BEGIN { OFS = "\t" } { $5 -= d; print }' \
+    "$LOCAL_CONFIG/wt-tell-sent" > "$_t/aged"
+  mv "$_t/aged" "$LOCAL_CONFIG/wt-tell-sent"
+}
+export FAKE_PANE="$_pn"
+
+echo "== 13. read: settle tells it, ends its w8"
+fresh; rm -f "$_tr"; status busy
+printf 'w\tb/w\t2000-01-01T00:00\tCI\t100\n' \
+  > "$LOCAL_CONFIG/worktrees/repo.waiting"
+tell w8:w:100
+check "sent" 'sent w8:w:100'
+check "w8 still open" 'test -s "$LOCAL_CONFIG/worktrees/repo.waiting"'
+settle
+check "unread: still pending" 'sent w8:w:100 && ! told w8:w:100'
+readit mid-1; settle
+check "read: told" 'told w8:w:100'
+check "row gone" '! sent w8:w:100'
+check "w8 ended" 'test ! -s "$LOCAL_CONFIG/worktrees/repo.waiting"'
+tell w8:w:100
+check "no second message" 'test "$(grep -c . "$FAKE/msg")" = 1'
+rm -f "$LOCAL_CONFIG/worktrees/repo.waiting"
+
+echo "== 14. unread 10 min in a waiting chat: one stuck ping"
+fresh; rm -f "$_tr"; status waiting; tell k14; age 700; settle
+check "pinged tell stuck" 'grep -q "tell stuck in $_pn: k14" "$FAKE/pinged"'
+check "still pending" 'sent k14'
+settle
+check "once" 'test "$(grep -c . "$FAKE/pinged")" = 1'
+
+echo "== 15. unread 10 min in a busy chat: no ping"
+fresh; rm -f "$_tr"; status busy; tell k15; age 700; settle
+check "not pinged" 'test ! -s "$FAKE/pinged"'
+check "still pending" 'sent k15'
+
+echo "== 16. chat runs nowhere unread: row dropped, told again"
+fresh; rm -f "$_tr"; status busy; tell k16; FAKE_PANE=""; settle
+check "row dropped" '! sent k16'
+FAKE_PANE="$_pn"; tell k16
+check "sent again" 'test "$(grep -c . "$FAKE/msg")" = 2 && sent k16'
+
+echo "== 17. Remote Control dialog: checked before the tell"
+fresh; rm -f "$_tr"; status busy; export FAKE_DIALOG=1; tell k17
+check "dialog checked, then claude-msg" \
+  'test "$(head -2 "$FAKE/order" | tr "\n" " ")" = "dialog $_pn claude-msg "'
+unset FAKE_DIALOG FAKE_PANE
 
 exit "$_fail"

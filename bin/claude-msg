@@ -3,8 +3,10 @@
 <sid> as a Claude Code message: its messaging socket queues it, busy
 or not, and the agent reads it at its next turn (SendMessage's path
 between local sessions, the peer protocol of Claude Code 2.1.3xx).
-Exit 0 once its socket took it; 1 when <sid> runs nowhere or its
-socket refused.
+Exit 0 once its socket took it, printing the message's id; 1 when
+<sid> runs nowhere or its socket refused. Taken is not read: the chat
+writes that id (origin.msg_id) to its transcript once it reads it
+(wt-tell --settle checks).
 
 The message goes out as a <cross-session-message from="wt-tell">, the
 envelope Claude Code labels as from another agent: input, not
@@ -58,8 +60,9 @@ def main():
         pass  # macOS takes it without; send it when there is one
     who = os.environ.get('CLAUDE_MSG_FROM') or 'wt-tell'
     body = text.replace(END, '')
+    mid = str(uuid.uuid4())
     lines.append({
-        'msgV': 1, 'msg_id': str(uuid.uuid4()), 'type': 'user',
+        'msgV': 1, 'msg_id': mid, 'type': 'user',
         'message': {'role': 'user', 'content':
                     '<cross-session-message from="%s">\n%s\n%s'
                     % (who, body, END)},
@@ -74,6 +77,7 @@ def main():
         s.close()
     except OSError:
         return 1
+    print(mid)
     return 0
 
 
