@@ -35,6 +35,8 @@ _stale_panes() {
   | while read -r _p; do
       claude-rc-dialog "$_p" && { echo "$_p"; continue; }
       claude-pane-idle "$_p" || continue
+      grep -qxF "$_p" "$_state/cswap-rc-continued" 2>/dev/null \
+        && { echo "$_p"; continue; }
       tmux capture-pane -p -t "$_p" -S -80 | LC_ALL=C awk '
         /^⏺ Remote Control disconnected/ { d = NR }
         /^  \/remote-control is active/ { a = NR }
@@ -107,11 +109,23 @@ _failed_rm() {
   grep -vxF "$1" "$_failed" 2>/dev/null > "$_failed.tmp"
   mv "$_failed.tmp" "$_failed"
 }
+# Panes past the dialog's Continue that went busy before
+# /remote-control: still owed it (no new "disconnected" line to find).
+_cont="$_state/cswap-rc-continued"
+_cont_rm() {
+  grep -vxF "$1" "$_cont" 2>/dev/null > "$_cont.tmp"
+  mv "$_cont.tmp" "$_cont"
+}
 
 # Close what it left open (a dialog holds the chat's queued tells),
 # log it, and tell me once per pane until it reconnects.
 _fail() {
-  _last "$1" | grep -q 'Esc to ' && tmux send-keys -t "$1" Escape
+  # Only Remote Control's own dialogs: Esc on a permission prompt or a
+  # question would reject it.
+  if claude-rc-dialog "$1" \
+    || _last "$1" | grep -q 'Enter to select · Esc to continue'; then
+    tmux send-keys -t "$1" Escape
+  fi
   echo "$(date +%H:%M:%S)  RC failed in $1"
   grep -qxF "$1" "$_failed" 2>/dev/null && return 0
   echo "$1" >> "$_failed"
@@ -133,7 +147,7 @@ _reconnect() {
   [ -n "$_panes" ] || return 0
   # The dialog says: choose Continue, wait about 10 s for Remote
   # Control to turn off, then /remote-control. One wait for them all.
-  _go="" _cont=""
+  _go="" _settle=""
   for _p in $_panes; do
     _tried "$_p" && continue
     _same || return 0
@@ -141,13 +155,21 @@ _reconnect() {
     if claude-rc-dialog "$_p" && tmux capture-pane -p -t "$_p" \
       | grep -q '^  ❯ Continue'; then
       tmux send-keys -t "$_p" Enter
-      _cont=1
+      _settle=1
     fi
     _go="$_go $_p"
   done
-  [ -z "$_cont" ] || sleep "${CSWAP_RC_SETTLE:-10}"
+  [ -z "$_settle" ] || sleep "${CSWAP_RC_SETTLE:-10}"
   for _p in $_go; do
     _same || return 0
+    # Past the dialog, the chat often starts on the tells it held: not
+    # a failure. It stays on the list till it is idle again.
+    if ! claude-pane-idle "$_p" && ! claude-rc-dialog "$_p"; then
+      grep -qxF "$_p" "$_cont" 2>/dev/null || echo "$_p" >> "$_cont"
+      echo "$(date +%H:%M:%S)  $_p busy past the dialog, later"
+      continue
+    fi
+    _cont_rm "$_p"
     if claude-pane-idle "$_p"; then
       tmux send-keys -t "$_p" -l '/remote-control'
       sleep 0.5

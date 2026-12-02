@@ -92,7 +92,10 @@ _settle() {
     test -z "$_p" || notif seen "$_p" all >/dev/null 2>&1 || true
     return 0
   fi
-  test -n "$_p" || return 0
+  # Runs nowhere, or handed on (claude-fresh) with it unread: the old
+  # chat's queue is gone, so the row goes and the next call tells it.
+  test -n "$_p" && test "$(claude-pane of "$_p" 2>/dev/null)" = "$3" \
+    || return 0
   test "$(( $(date +%s) - $5 ))" -lt 259200 || return 0
   _rc_close "$_p"
   _s="$6"
@@ -107,18 +110,27 @@ _settle() {
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$_s"
 }
+# wt-tell-sent is rewritten by --settle and appended to by each tell:
+# one at a time. A lock older than 2 minutes is a dead run's.
+_lock() {
+  until mkdir "$_sent.lock" 2>/dev/null; do
+    test -z "$(find "$_sent.lock" -maxdepth 0 -mmin +2 2>/dev/null)" \
+      || rmdir "$_sent.lock" 2>/dev/null
+    sleep 0.2
+  done
+}
+_unlock() { rmdir "$_sent.lock" 2>/dev/null || true; }
 if test "${1:-}" = --settle; then
   test -s "$_sent" || exit 0
-  # Rows appended while it runs are kept.
-  _n="$(wc -l < "$_sent" | tr -d ' ')"
+  _lock
   _tmp="$(mktemp)"
-  head -n "$_n" "$_sent" | while IFS="$(printf '\t')" read -r _a _b _c _d _e _f
-  do
+  while IFS="$(printf '\t')" read -r _a _b _c _d _e _f; do
+    case "$_e" in ''|*[!0-9]*) continue ;; esac
     test -n "$_d" || continue
-    _settle "$_a" "$_b" "$_c" "$_d" "$_e" "${_f:-0}"
-  done > "$_tmp"
-  tail -n "+$((_n + 1))" "$_sent" >> "$_tmp"
+    _settle "$_a" "$_b" "$_c" "$_d" "$_e" "${_f:-0}" < /dev/null
+  done < "$_sent" > "$_tmp"
   mv "$_tmp" "$_sent"
+  _unlock
   exit 0
 fi
 
@@ -259,6 +271,8 @@ then
 fi
 _rc_close "$_pane"
 _mid="$(claude-msg "$_chat" "$_prompt$(_w8_open)")" || exit 1
+_lock
 printf '%s\t%s\t%s\t%s\t%s\t0\n' "$_root" "$_key" "$_chat" "$_mid" \
   "$(date +%s)" >> "$_sent"
+_unlock
 echo "sent $_slug: told once its chat reads it (wt-tell --settle)"
