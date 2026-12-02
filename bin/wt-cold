@@ -76,7 +76,10 @@ key cold:<prod|bg>:<when the row entered PROD REVIEW | the background
 work started>): check and move the ticket on, or `wt w8`. I get one
 row only when the tell failed (wt-tell exit != 0) or the row is still
 stalled a workday after it; cleared, it doesn't come back for that
-state.
+state. Any other stall of a head's child (`wt head`), while the head's
+worktree is on disk, is the head's agent's: it is told instead, once
+per stall and reason (key cold:child:<since>:<why hash>), and I get a
+row only when that tell failed.
 
 State between runs: $LOCAL_CONFIG/wt-cold-state (JSON). Each --ping /
 --sync run appends its counts to $LOCAL_CONFIG/stalled.log: epoch,
@@ -117,6 +120,10 @@ ASKS = {
            'hour with no output, and nothing else is waited on. Check '
            'it: carry on with its result, stop it, or wt w8 what you '
            'wait on, until when.'),
+    'child': ('', 'Your head-branch child {slug} stalled: {why}. It is '
+              'yours to move, not Rasmus\'s (head-branch skill): brief '
+              'its agent, ship it or mark its ledger row, and bring him '
+              'only what needs him.'),
 }
 DAY = 86400
 # Sections where a merged PR or a missing worktree means the row is
@@ -930,21 +937,40 @@ def save_state():
     os.replace(STATE + '.tmp', STATE)
 
 
-def tell(it, ref, pending):
+def head_of(b, slug):
+    """The head worktree child <slug> was started from (`wt head`,
+    $LOCAL_CONFIG/worktrees/<repo>.children), while it is on disk."""
+    try:
+        with open(os.path.join(CONF, 'worktrees', b.repo + '.children')) as f:
+            hs = [r[1] for r in (ln.rstrip('\n').split('\t') for ln in f)
+                  if len(r) > 1 and r[0] == slug and r[1]]
+    except OSError:
+        return None
+    p = hs and os.path.join(b.root, '.worktrees', hs[-1])
+    return p if p and os.path.isdir(p) else None
+
+
+def tell(it, ref, pending, head=None):
     """A state only the row's agent can move ('verify in prod', an
     overdue background agent): tell that agent once per state
-    (wt-tell, key cold:<kind>:<since>). Returns the row's message for
-    me when the tell failed or the row is still stalled a workday
-    after it, once; None while the agent has it."""
-    kind, since = it['tell']
+    (wt-tell, key cold:<kind>:<since>). A head's child: tell the
+    head's agent instead, once per stall and reason, with no workday
+    fallback (the head brings me what needs me). Returns the row's
+    message for me when the tell failed or the row is still stalled a
+    workday after it, once; None while the agent has it."""
+    kind, since = ('child', it.get('since') or 0) if head else it['tell']
     key = f'cold:{kind}:{int(since)}'
+    if head:
+        key += ':' + hashlib.md5(it['why'].encode()).hexdigest()[:8]
     t = it['st'].get('told')
     if not t or t.get('key') != key:
         node, ask = ASKS[kind]
+        ask = ask.format(slug=it['slug'], why=it['why'])
         msg = f"{sh('flow-lead', node).strip()} {ask}"
         try:
             rc = subprocess.run(
-                ['wt-tell', it['path'], key, f"{it['slug']}: {it['why']}",
+                ['wt-tell', head or it['path'], key,
+                 f"{it['slug']}: {it['why']}",
                  msg], env=dict(os.environ, LOCAL_CONFIG=CONF),
                 capture_output=True, timeout=120).returncode
         except subprocess.TimeoutExpired:
@@ -952,7 +978,7 @@ def tell(it, ref, pending):
         t = it['st']['told'] = dict(key=key, at=NOW, ok=rc == 0)
         if t['ok']:
             return None
-    elif t['ok'] and wk(t['at']) < DAY:
+    elif t['ok'] and (head or wk(t['at']) < DAY):
         return None
     if t.get('pinged') and ref not in pending:
         return None
@@ -1007,8 +1033,9 @@ def ping(nd, inbox, boards, batches, overdue=False):
                 continue
             ref = f"{b.repo}/{it['slug']}"
             why = it['why']
-            if it.get('tell') and it['path']:
-                why = tell(it, ref, pending)
+            head = not it.get('tell') and head_of(b, it['slug'])
+            if it.get('tell') and it['path'] or head:
+                why = tell(it, ref, pending, head)
                 if why is None:
                     continue
             want[ref] = (it['path'] or b.root, it['slug'], it['slug'], why)

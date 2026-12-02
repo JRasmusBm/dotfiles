@@ -121,6 +121,41 @@ told, pinged = run(item('n', 'prod', T0, {}, path=None))
 check('no worktree: plain row, no tell', told == []
       and pinged == ['r/n|verify in prod'])
 
+# RAS-142: a head's child stalls to the head's agent, not to me.
+def child(slug, st, why='#9 CI failing: fix'):
+    return dict(slug=slug, path=F, state='STALLED', st=st,
+                since=w.NOW - 7200, why=why)
+
+
+os.makedirs(os.path.join(w.CONF, 'worktrees'), exist_ok=True)
+hp = os.path.join(F, '.worktrees', 'h')
+with open(os.path.join(w.CONF, 'worktrees', 'r.children'), 'w') as f:
+    f.write('c\th\n')
+c = {}
+told, pinged = run(child('c', c))
+check('child, head gone: plain row for me', told == []
+      and pinged == ['r/c|#9 CI failing: fix'])
+os.makedirs(hp)
+told, pinged = run(child('c', c))
+check('child: its head is told, no row for me', len(told) == 1
+      and told[0].startswith(hp + '|cold:child:')
+      and 'head-branch child c stalled: #9 CI failing: fix' in told[0]
+      and pinged == [])
+c['told']['at'] = w.NOW - 5 * w.DAY
+told, pinged = run(child('c', c))
+check('child a workday on: still the head\'s', told == [] and pinged == [])
+told, pinged = run(child('c', c, why='#9 conflicting: rebase'))
+check('child, new reason: head told again', len(told) == 1
+      and pinged == [])
+os.environ['FAKE_TELL_RC'] = '1'
+told, pinged = run(child('c', {}))
+check('child, tell fails: one row for me', len(told) == 1
+      and pinged == ['r/c|#9 CI failing: fix: telling its agent failed'])
+del os.environ['FAKE_TELL_RC']
+told, pinged = run(child('o', {}))
+check('not a child: plain row', told == []
+      and pinged == ['r/o|#9 CI failing: fix'])
+
 src = open(path).read()
 check('overdue text carries no age',
       "why='background agent overdue: investigate'" in src)
