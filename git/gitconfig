@@ -6,7 +6,7 @@
   pager = "diff-so-fancy" | less -RFX
   whitespace = blank-at-eol,tab-in-indent
   excludesfile = "~/.ignore"
-  hooksPath = "~/.config/git/global_hooks"
+	hooksPath = /Users/jrasmusbm/.hq/git-hooks
   preloadindex = true
   mergeoptions = --no-edit
 [init]
@@ -58,3 +58,7 @@
 [credential "https://gist.github.com"]
 	helper = 
 	helper = !/opt/homebrew/bin/gh auth git-credential
+[hq "secretScan"]
+	previousHooksPath = /Users/jrasmusbm/.config/git/global_hooks
+[hq "hooks"]
+	fingerprint = true
