@@ -64,8 +64,26 @@ and bring him only what needs him."
   ;;
 esac
 
+# The place to jump back to: the calling tmux pane (id +
+# session:window.pane), else the cwd basename.
+if [ -n "$TMUX_PANE" ]; then
+  _ctx="$(tmux display-message -p -t "$TMUX_PANE" '#S:#W.#P' \
+    2>/dev/null)"
+  _path="$(tmux display-message -p -t "$TMUX_PANE" \
+    '#{pane_current_path}' 2>/dev/null)"
+else
+  _ctx="${NOTIFY_CTX:-$(basename "$PWD")}"
+  _path="$PWD"
+fi
+
+# The toast goes through Hammerspoon (Toast.spoon), so clicking it
+# jumps to that place like `notif go`; plain osascript (no click
+# action) when Hammerspoon isn't up.
 case "$_class" in fyi|stalled|step) ;; *)
-osascript -e "display notification \"$_msg\" with title \"$_title\""
+hs -q -t 2 -c 'spoon.Toast.show(_cli.args)' -- "$_title" "$_msg" \
+  "${TMUX_PANE:-}" "$_ctx" "$_path" "${NOTIFY_SID:-}" "$_cfg" \
+  >/dev/null 2>&1 \
+  || osascript -e "display notification \"$_msg\" with title \"$_title\""
 afplay "$_sound" &
 ;; esac
 
@@ -81,22 +99,12 @@ fi
 # Append to the persistent notification inbox (`notif`). This
 # is the one chokepoint every notifier funnels through
 # (claude-notify, git-w8, bw8, ...), so they all land here for
-# free. Capture the place to jump back to: the calling tmux
-# pane (id + session:window.pane), else the cwd basename.
+# free, with the place captured above.
 # NOTIFY_MODE=sticky keeps the row past a visit (see `notif`).
 # Plain `>>` of one short line is atomic, so concurrent
 # notifiers don't clobber each other; dedup happens at view
 # time in `notif`.
 _inbox="$_cfg/notifications"
-if [ -n "$TMUX_PANE" ]; then
-  _ctx="$(tmux display-message -p -t "$TMUX_PANE" '#S:#W.#P' \
-    2>/dev/null)"
-  _path="$(tmux display-message -p -t "$TMUX_PANE" \
-    '#{pane_current_path}' 2>/dev/null)"
-else
-  _ctx="${NOTIFY_CTX:-$(basename "$PWD")}"
-  _path="$PWD"
-fi
 mkdir -p "$(dirname "$_inbox")"
 # One row per notification: newlines and tabs in the title or
 # message would split it into junk rows (RAS-47), so they become a
