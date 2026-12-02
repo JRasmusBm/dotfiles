@@ -11,6 +11,23 @@ hs.hotkey.bind({ "cmd", "shift" }, "5", function()
   hs.application.launchOrFocus "screenshot"
 end)
 
+-- Clipboard image into Preview with the Markup toolbar open, for
+-- quick annotations; ⌘A ⌘C copies the result back out.
+hs.hotkey.bind({ "cmd", "shift" }, "4", function()
+  local app = hs.application.open("com.apple.Preview", 2, true)
+  if not app then return end
+  app:activate()
+  hs.timer.doAfter(0.2, function()
+    if not app:selectMenuItem { "File", "New from Clipboard" } then
+      hs.alert.show "Preview: nothing on the clipboard"
+      return
+    end
+    hs.timer.doAfter(0.3, function()
+      app:selectMenuItem { "View", "Show Markup Toolbar" }
+    end)
+  end)
+end)
+
 
 local function isScreenshot(path)
   local name = path:match "[^/]+$" or ""
