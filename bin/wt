@@ -75,8 +75,9 @@ _block_drop() {
   awk -F '\t' -v s="$1" '$1 != s' "$_bf" | sponge "$_bf"
 }
 
-# Worktrees parked by `wt fx`: slug<TAB>branch<TAB>what I must do,
-# one row each. notif ranks their pings last, wt-preview shows it.
+# Worktrees parked by `wt fx`: slug<TAB>branch<TAB>what I must do
+# <TAB>head<TAB>frozen|open (what it was written under), one row each.
+# notif ranks their pings last, wt-preview shows it.
 _nf_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).needsfocus"
 }
@@ -1343,7 +1344,10 @@ _wt_focus() {
   _block_drop "$_self"
   _snooze_drop "$_self"
   _ensure_order_dir
-  printf '%s\t%s\t%s\n' "$_self" "$_branch" "${1:-}" >> "$(_nf_file)"
+  _fz=open
+  ! freeze active >/dev/null 2>&1 || _fz=frozen
+  printf '%s\t%s\t%s\t%s\t%s\n' "$_self" "$_branch" "${1:-}" \
+    "$(git rev-parse HEAD)" "$_fz" >> "$(_nf_file)"
   _board_move "$_branch" "$_self" 'NEEDS FOCUS'
   _linear 'Owner review' "$_branch" || true
 }

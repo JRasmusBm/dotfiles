@@ -12,6 +12,11 @@
 #                          PROD REVIEW, not READY TO DEPLOY)
 #   nodeploy <pr>          exit 0 when a merged PR needs no deploy
 #   merged-hint <pr>       a sentence added to the merge tell
+#   next <slug> <pr> <state> <head> <updatedAt> <checksAt>
+#                          the PR's next move, one line (wt-cold's
+#                          why; <checksAt> the newest check/status
+#                          time); called every tick, so it answers
+#                          from a cache and refreshes in the background
 #   sync                   wt-sync's per-repo tick (deploy/ship tells)
 #   pushed <pr> <sha>      <sha> was just pushed to open PR <pr>
 #                          (pr-push-check, detached): unstick its
@@ -23,7 +28,7 @@
 
 _dir="$1" _event="$2"
 test -n "$_dir" && test -n "$_event" \
-  || { sed -n '3,23s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+  || { sed -n '3,27s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 shift 2
 _common="$(git -C "$_dir" rev-parse --path-format=absolute \
   --git-common-dir 2>/dev/null)" || exit 1

@@ -45,7 +45,13 @@ Each item is in exactly one state, checked in this order:
              on you: <its message>",
              or for a bare "done" the agent's last question, else its
              section and PR state
-             else the one touch it needs, read from PR, disk and section
+             else the one touch it needs, read from PR, disk and section:
+             for an open PR, or a merged one READY TO DEPLOY, the
+             repo's own line (`jrb-hook next`) when it has one; a
+             NEEDS FOCUS row's text only while the worktree's head and
+             the freeze (`freeze active`) are what `wt fx` wrote it
+             under and its PR's checks haven't moved since the row was
+             first seen (a row without them: the computed why)
 Weekends don't count toward any elapsed time.
 
 Pinging: one `stalled` row (`notify`, ranked after merge and blocked)
@@ -77,6 +83,7 @@ State between runs: $LOCAL_CONFIG/wt-cold-state (JSON). Each --ping /
 stalled, waiting, active, snoozed, inbox pending.
 """
 import argparse
+import functools
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -219,7 +226,8 @@ def prs(root):
              cwd=root)
     opn = sh('gh', 'pr', 'list', '--author', '@me', '--state', 'open',
              '--limit', '100', '--json',
-             'number,headRefName,isDraft,mergeStateStatus,statusCheckRollup',
+             'number,headRefName,isDraft,mergeStateStatus,statusCheckRollup,'
+             'headRefOid,updatedAt',
              cwd=root)
     try:
         allp, opn = json.loads(out), json.loads(opn)
@@ -257,6 +265,33 @@ def ci(pr):
             fail = True
     return ('failing' if fail else 'running' if run else 'green'), \
         min(starts) if starts else None
+
+
+@functools.lru_cache(maxsize=None)
+def frozen():
+    """Whether a ship freeze (`freeze active`) holds this run."""
+    try:
+        return subprocess.run([os.path.join(HERE, 'freeze'), 'active'],
+                              capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def checks_at(pr):
+    """The newest start or finish among the PR head's checks and
+    statuses: they move without bumping the PR's updatedAt."""
+    return max((t for c in (pr or {}).get('statusCheckRollup') or []
+                for t in (c.get('startedAt'), c.get('completedAt')) if t),
+               default='')
+
+
+def hook_next(b, it, pr):
+    """The repo's own next move for this PR (`jrb-hook next`), or ''."""
+    where = it['path'] or b.root
+    return sh('jrb-hook', where, 'next', it['slug'], str(pr['number']),
+              pr['state'], pr.get('headRefOid', ''),
+              pr.get('updatedAt', ''), checks_at(pr), cwd=where,
+              timeout=15).strip()
 
 
 def disk(path):
@@ -615,13 +650,16 @@ def judge(b, it, st, seen=()):
     agent = 'agent idle' if it['panes'] else 'no agent'
     if pr and pr['state'] == 'OPEN':
         n, ms = pr['number'], pr.get('mergeStateStatus', '')
-        if ms in ('', 'UNKNOWN') and not pr.get('isDraft'):
+        line = hook_next(b, it, pr)
+        if not line and ms in ('', 'UNKNOWN') and not pr.get('isDraft'):
             # `pr list` leaves it UNKNOWN until something computes it.
             ms = sh('gh', 'pr', 'view', str(n), '--json',
                     'mergeStateStatus', '-q', '.mergeStateStatus',
                     cwd=b.root).strip()
         c, _ = ci(pr)
-        if pr.get('isDraft'):
+        if line:
+            why = f'#{n} {line}'
+        elif pr.get('isDraft'):
             why = f'#{n} draft, {agent}: brief or drop'
         elif ms == 'DIRTY':
             why = f'#{n} conflicting: rebase'
@@ -644,15 +682,26 @@ def judge(b, it, st, seen=()):
         why = 'verify in prod'
         it['tell'] = ('prod', s['prod_at'])
     elif sec == 'READY TO DEPLOY':
-        why = 'merged: ship it' if closed else 'ready to deploy: ship?'
+        why = closed and hook_next(b, it, pr) \
+            or ('merged: ship it' if closed else 'ready to deploy: ship?')
     elif dirty or ahead:
         why = f'{dirty} dirty files, {ahead} commits, no PR, {agent}: ' \
               'brief or drop'
     else:
         why = f'nothing on disk, {agent}: brief, snooze or drop'
     if sec == 'NEEDS FOCUS':
-        f = b.focus.get(slug)
-        why = f'needs focus: {(f[2] if f and len(f) > 2 else why)[:70]}'
+        f = b.focus.get(slug) or []
+        text, written = (f[2] if len(f) > 2 else ''), f[3:5]
+        ck = checks_at(pr) if b.prs is not None else None
+        kept = s.get('focus') or []
+        if kept[:-1] != [text] + written or kept[-1] is None:
+            kept = s['focus'] = [text] + written + [ck]
+        head = it['path'] and sh('git', '-C', it['path'], 'rev-parse',
+                                 'HEAD').strip()
+        if text and written == [head, 'frozen' if frozen() else 'open'] \
+                and ck in (None, kept[-1]):
+            why = text
+        why = f'needs focus: {why[:70]}'
     elif sec == 'PAUSED':
         why = f'paused, {why}'
     it.update(state='STALLED', why=why,
