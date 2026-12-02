@@ -70,9 +70,10 @@ done
 X
 # msg.py SOCK PID: PID's messaging socket, up once .ready exists, for
 # as long as PID lives; logs each claude-msg message's body as a typed
-# line.
+# line and reads it at once: its transcript gets the message's id
+# (origin.msg_id), as Claude Code writes it.
 cat > "$FAKE/msg.py" <<'X'
-import json, os, socket, sys, time
+import glob, json, os, socket, sys, time
 sp, pid = sys.argv[1], int(sys.argv[2])
 while not os.path.exists('.ready'):
     time.sleep(0.2)
@@ -100,6 +101,17 @@ while True:
         if m.get('type') == 'user':
             body = m['message']['content'].split('\n')[1:-1]
             open('.got', 'a').write('said %s\n' % ' '.join(body))
+            sid = m['session_id']
+            cd = os.environ['CLAUDE_CONFIG_DIR'] + '/projects'
+            tr = (glob.glob('%s/*/%s.jsonl' % (cd, sid))
+                  or ['%s/p/%s.jsonl' % (cd, sid)])[0]
+            at = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime())
+            open(tr, 'a').write(json.dumps({
+                'type': 'user', 'message': m['message'], 'isMeta': True,
+                'timestamp': at, 'sessionId': sid,
+                'origin': {'kind': 'peer', 'msg_id': m['msg_id'],
+                           'body': '\n'.join(body)}},
+                separators=(',', ':')) + '\n')
             sys.stdout.write('\n\u276f \n-- INSERT --\n')
             sys.stdout.flush()
     c.close()
@@ -200,6 +212,7 @@ _check "close: a pending tell keeps it open past the start grace" \
     | grep -q "^keep	pla	tell on its way (tell:pla:deployed"'
 run-slot pump >/dev/null
 _wait 'test "$(_said pla "PR 9073 is on production")" = 1'
+wt-tell --settle  # wt-sync, each minute: the chat read it
 _check "tell: delivered once Claude is ready, recorded as told" \
   'test "$(_said pla "PR 9073 is on production")" = 1 \
     && grep -qx "$_t/w/.worktrees/pla	deployed:production:9073" \
@@ -314,6 +327,7 @@ that event, run wt w8 done; else it stays open." "$_t/w/.worktrees/wai/.got"'
 wt-tell "$_t/w/.worktrees/wai" w8:wai:17 "Overdue: wai" \
   "Your wt w8 deadline passed." >/dev/null
 _wait 'test "$(_said wai "Your wt w8 deadline passed.")" = 1'
+wt-tell --settle
 _check "w8: the deadline tell is told as is, no reminder" \
   'test "$(grep -c "deadline passed.*w8 done" "$_t/w/.worktrees/wai/.got")" = 0'
 _check "w8: the deadline tell ends the w8" \
