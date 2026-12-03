@@ -73,8 +73,9 @@ it stands. Is it current now, before I act, hand off or wait?
   direction; keep it true as the design moves.
 - Did the brief or spec leave a call open? Something he can try
   says more than a thousand words of text: build it, show him, and
-  go on while he looks. Only a call that needs a big architectural
-  change to try properly waits for his answer first. A call goes in
+  go on while he looks. One that needs a big architectural change
+  to do properly: a quick proof of concept he can try, the real
+  build after his answer. A call goes in
   Decisions, one line with the reason, once he confirms it; drop
   one once a later call of his replaces it. Alone, no reviewer:
   write it and mark it unconfirmed.
