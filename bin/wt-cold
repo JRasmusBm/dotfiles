@@ -232,23 +232,23 @@ def prs(root):
              'number,headRefName,state,isDraft,createdAt,mergedAt,closedAt',
              cwd=root)
     opn = sh('gh', 'pr', 'list', '--author', '@me', '--state', 'open',
-             '--limit', '100', '--json',
+             '--limit', '1000', '--json',
              'number,headRefName,isDraft,mergeStateStatus,statusCheckRollup,'
-             'headRefOid,updatedAt',
+             'headRefOid,updatedAt,createdAt',
              cwd=root)
     try:
         allp, opn = json.loads(out), json.loads(opn)
     except ValueError:
         return None, None
+    byn = {p['number']: p for p in allp}
+    for p in opn:
+        byn.setdefault(p['number'], {}).update(p, state='OPEN')
     best = {}
-    for p in allp:
+    for p in byn.values():
         cur = best.get(p['headRefName'])
         rank = (p['state'] == 'OPEN', p['createdAt'])
         if not cur or rank > (cur['state'] == 'OPEN', cur['createdAt']):
             best[p['headRefName']] = p
-    detail = {p['number']: p for p in opn}
-    for p in best.values():
-        p.update(detail.get(p['number'], {}))
     return best, opn
 
 
