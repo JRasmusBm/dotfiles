@@ -830,7 +830,17 @@ _wt_typed() {
   _branch="$(_branch_from "$_type" "$_arg")"
   prio warn "$_branch" || true
   _head="$(_this_head)"
-  _wt_add "$_branch"
+  # A head's child ships alone off base, so it never starts from
+  # head's own commits (head-branch skill).
+  if test -n "$_head"; then
+    git -C "$(_main_root)" fetch -q origin "$(_default_branch)"
+    _wt_add "$_branch" "origin/$(_default_branch)"
+    # Starting from origin/<base> sets base as its upstream.
+    git -C "$(_main_root)" branch --unset-upstream "$_branch" \
+      2>/dev/null || true
+  else
+    _wt_add "$_branch"
+  fi
   if test -n "$_head"; then
     printf '%s\t%s\n' "$(basename "$_branch")" "$_head" \
       >> "$LOCAL_CONFIG/worktrees/$(_repo_name).children"
