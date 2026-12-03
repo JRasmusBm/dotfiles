@@ -8,8 +8,9 @@
   comment: is it real, and would a user notice the difference?
 - A finding: will this PR cause issues without the fix, or is the
   PR incomplete without it? Then fix it here, whatever the bot's
-  label. Otherwise a follow-up ticket: reply on the thread that it's
-  deferred and why, then resolve it.
+  label. Otherwise defer it, which still gets it fixed: a follow-up
+  ticket and its agent started now (`wt fix`), the thread replied
+  to with the ticket and why, then resolved.
 - Whose call is that? Mine, never Rasmus's: do I wait for him to
   defer or resolve? No.
 - Who writes the fix: does it need what I hold in context, or a
