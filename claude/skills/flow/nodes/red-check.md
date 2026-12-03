@@ -6,12 +6,12 @@
 - What does it tell me about the change? Does it lower my
   confidence (is-it-good node), or only block the merge? A review
   comment: is it real, and would a user notice the difference?
-- Is the bot's finding a Major, a real defect? Then it's fixed in
-  this PR, never deferred, however big the fix.
-- A Minor: whose call is it? Mine, never Rasmus's. Fix it, or, if
-  I'm confident it's minor, is a follow-up ticket enough: reply on
-  the thread that it's deferred and why, then resolve it. Do I
-  wait for him to defer or resolve? No.
+- A finding: will this PR cause issues without the fix, or is the
+  PR incomplete without it? Then fix it here, whatever the bot's
+  label. Otherwise a follow-up ticket: reply on the thread that it's
+  deferred and why, then resolve it.
+- Whose call is that? Mine, never Rasmus's: do I wait for him to
+  defer or resolve? No.
 - Who writes the fix: does it need what I hold in context, or a
   fresh agent briefed with the finding (the repo's rule on who
   writes code)?
