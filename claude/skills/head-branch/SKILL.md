@@ -29,10 +29,10 @@ helps or hurts.
   ship one first.
 - Head runs the stack he tries things on, so don't break it: commit
   only code that loads, and rebase only when no one is trying it.
-- A design call (his complaint, an open choice): propose it in a
-  line and start building it in the same turn, without waiting for
-  his answer. It lands on head; he judges it there, a reply only
-  steers. You route what he OKs to the right child PR.
+- A design call: a picture says more than a thousand words. If it
+  builds quickly, propose it and build it on head without blocking
+  on his answer, so he judges the direction by trying it. You route
+  what he OKs to the right child PR.
 - Answer his questions with your own view. Change course only on a
   decision.
 - His inbox is not for children. Their pings (done, stalled, an ask,
