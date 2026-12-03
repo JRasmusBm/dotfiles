@@ -38,6 +38,9 @@ Each item is in exactly one state, checked in this order:
   STALLED  everything else, waiting on me included:
              w8 deadline passed: "overdue: <what> (expected HH:MM)"
              BLOCKED on a worktree: that worktree's state
+             BLOCKED on a PR (#N): its branch's row's state, else
+             WAITING while gh says it is open, gone once merged or
+             closed
              BLOCKED on a ticket (ABC-123 in the reason): WAITING while
              it is started in Linear and changed in the last workday
              BLOCKED on free text: make it a ticket or snooze it
@@ -431,6 +434,13 @@ def branch_ticket(branch):
     return m.group(0).upper() if m else None
 
 
+def pr_number(ref):
+    """N for a `wt rb` PR blocker (#N or its URL), else None."""
+    m = re.fullmatch(r'#(\d+)|https://github\.com/\S+/pull/(\d+)/?',
+                     ref or '')
+    return m and int(m.group(1) or m.group(2))
+
+
 def load_state():
     try:
         return json.load(open(STATE))
@@ -467,6 +477,11 @@ class Board:
     def find(self, ref):
         if ref in self.items:
             return ref
+        n = pr_number(ref)
+        if n:
+            return next((self.slug_of.get(h)
+                         for h, p in (self.prs or {}).items()
+                         if p['number'] == n), None)
         return self.slug_of.get(ref) or next(
             (s for s in self.items if ref and ref.rsplit('/', 1)[-1] == s),
             None)
@@ -606,6 +621,20 @@ def judge(b, it, st, seen=()):
                               f"{dep['state'].lower()} {dep['why']}")
                 if dep['state'] != 'SNOOZED':
                     s['moved'] = NOW
+            return
+        n = pr_number(blk[2])
+        if n:
+            state = sh('gh', 'pr', 'view', str(n), '--json', 'state', '-q',
+                       '.state', cwd=b.root).strip()
+            if state == 'OPEN':
+                it.update(state='WAITING', why=f'on #{n}, open')
+                s['moved'] = NOW
+            elif state in ('MERGED', 'CLOSED'):
+                it.update(state='STALLED', now=True,
+                          why=f'blocker #{n} {state.lower()}: wt ip')
+            else:
+                it.update(state='STALLED', now=True,
+                          why=f"couldn't read #{n}")
             return
         if blk[2] and not ref:
             it.update(state='STALLED', now=True,
