@@ -71,11 +71,13 @@ it stands. Is it current now, before I act, hand off or wait?
 - Could he test it from Try it alone, without asking me? Write it
   once I know what I'm building, while he can still catch a wrong
   direction; keep it true as the design moves.
-- Did the brief or spec leave a call open? Propose it to Rasmus,
-  wait for his OK, and only then write one line in Decisions with
-  the reason. Don't move on to the next point until he answers.
-  Only his confirmed calls go in; drop one once a later call of his
-  replaces it. Alone, no reviewer: write it and mark it unconfirmed.
+- Did the brief or spec leave a call open? Something he can try
+  says more than a thousand words of text: build it, show him, and
+  go on while he looks. Only a call that needs a big architectural
+  change to try properly waits for his answer first. A call goes in
+  Decisions, one line with the reason, once he confirms it; drop
+  one once a later call of his replaces it. Alone, no reviewer:
+  write it and mark it unconfirmed.
 - It is the only copy: the review page (its rendering, artifacts
   node) and the PR body draw from it. Something they need that it
   lacks goes into it first.
