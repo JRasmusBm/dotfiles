@@ -69,8 +69,13 @@ The wt skill covers the details. Ship through the repo's own path.
 
 - Start: a parent ticket and `wt feat` for head, then `wt head` in
   it, so the children you start there ping you, not him.
-- Each change: a child ticket under the parent, and one commit on
-  head with a test.
+- Each change: a child ticket under the parent before its commit
+  lands on head, one commit with a test, its subject naming that
+  child. A head commit naming only the parent has no ship path:
+  it looks shipped to anyone trying head, and never reaches prod.
+- Each ledger update: every `git cherry origin/<base> HEAD` commit
+  maps to a row whose ship branch carries it; one that maps nowhere
+  gets a ticket that turn.
 - Ship: `WT_NO_ATTACH=1 wt fix <child ticket url>`, cherry-pick onto
   base, PR, ship.
 - A ship branch never names the parent: ship hooks move the ticket
