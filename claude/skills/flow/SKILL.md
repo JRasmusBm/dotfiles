@@ -72,8 +72,8 @@ it stands. Is it current now, before I act, hand off or wait?
   once I know what I'm building, while he can still catch a wrong
   direction; keep it true as the design moves.
 - Did the brief or spec leave a call open? Could I build something
-  he can try that validates the idea, a proof of concept if doing
-  it properly takes a big change? Something he tries says more than
+  he can try that validates the idea, or a proof of concept if
+  doing it properly takes a big change? Something he tries says more than
   a thousand words of text: show him and go on while he looks. A
   call goes in Decisions, one line with the reason, once he
   confirms it; drop one once a later call of his replaces it.
