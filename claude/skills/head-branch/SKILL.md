@@ -31,27 +31,22 @@ helps or hurts.
   only code that loads, and rebase only when no one is trying it.
 - A design call: build it on head so he tries it (flow skill, the
   doc), and route what he OKs to the right child PR.
-- His OK on head, or on the rule a child carries, is the go for
-  every child PR carrying it. A ship-ready child whose diff matches
-  the head commit he tried ships that turn: `gh pr ready`, then the
-  repo's ship path. Don't ask him "Ship #N?".
+- Children ship only on his explicit word. That's the point of head:
+  testing stays cheap because each child gets ship-ready in parallel
+  (green, reviewed, threads resolved or deferred with
+  `defer-threads`) while he tries it on head, then he evaluates it
+  and says ship. An OK on a design call is not that word.
 - Answer his questions with your own view. Change course only on a
   decision.
 - His inbox is not for children. Their pings (done, stalled, an ask,
   a red check) come to you as tells. Handle them: brief or answer the
-  child's agent, ship it, keep its row's State true. Bring him only
-  what needs him, on the Now line, and end the turn asking only for
-  a call he hasn't made.
-- The Now line never asks him to ship or to resolve threads: resolve
-  answered threads and defer the rest (`defer-threads`) yourself. A
-  merge only he can run goes as one batch of `! ` lines.
+  child's agent, get it ship-ready, keep its row's State true. Bring
+  him only what needs him, on the Now line, and end your turn asking.
 
 ## Ledger
 
 Head's `.jrb/doc.md` (M-w) says what is where and what waits on him.
-Lines are at most 72 chars, so it reads in his editor. State
-`needs jrb OK` only for a call he hasn't made: a row his OK already
-covers reads its ship state instead.
+Lines are at most 72 chars, so it reads in his editor.
 
 ```
 # ABC-100: <area> head, small fixes, each shipped on its own
