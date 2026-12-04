@@ -210,8 +210,10 @@ else
   _pane="$(tmux display-message -p -t "=$(basename "$_root"):cli" \
     '#{pane_id}' 2>/dev/null)" || _pane=""
 fi
-_cmd="$(tmux display-message -p -t "$_pane" '#{pane_current_command}' \
-  2>/dev/null)" || _cmd=""
+# No pane, no lookup: `-t ""` is the caller's own pane (inside tmux).
+_cmd=""
+test -z "$_pane" || _cmd="$(tmux display-message -p -t "$_pane" \
+  '#{pane_current_command}' 2>/dev/null)" || _cmd=""
 case "$_cmd" in zsh|bash|sh|fish) _shell=1 ;; *) _shell="" ;; esac
 # A wrapper script (cr) shows as bash while Claude runs under it.
 test -z "$_shell" || ! claude-pane runs "$_pane" "$_cmd" || _shell=""
