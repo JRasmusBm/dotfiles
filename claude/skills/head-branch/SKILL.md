@@ -42,6 +42,10 @@ helps or hurts.
   a red check) come to you as tells. Handle them: brief or answer the
   child's agent, get it ship-ready, keep its row's State true. Bring
   him only what needs him, on the Now line, and end your turn asking.
+- When you bring him the ship asks, give the ready list: one line per
+  child that is green and on head, `#PR (TICKET), what it does: what
+  his try needs`. A child still building is left off until it is
+  green and picked again.
 
 ## Ledger
 
