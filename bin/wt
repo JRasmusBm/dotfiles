@@ -1996,6 +1996,20 @@ _usage() {
   echo "Usage: wt [.|:|open|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|night|wake|ip|rt|rd|rp|rm|done|cancel|clean|resume|forget|dedup|move|e]" >&2
 }
 
+# An agent's `wt add|fix|feat <free text>` makes a worktree with no
+# ticket, no kickoff and no agent: an orphan I have to ask about. $2:
+# what names its ticket in the argument (empty: refused).
+_wt_no_orphan() {
+  test -n "${CLAUDECODE:-}" && test -z "${WT_ALLOW_ADD:-}" \
+    && test -z "$2" || return 0
+  echo "wt: agents don't run 'wt $1' with free text. New work is" \
+    "a ticket: claim-work, then 'WT_NO_ATTACH=1 wt fix|feat <url>'" \
+    "with WT_PROMPT_EXTRA (wt skill). A shared" \
+    "blocker (red dev CI): check 'gh pr list' for a fix in" \
+    "flight first and wait on it ('wt rb')." >&2
+  exit 1
+}
+
 # Snoozed worktrees whose date has come wake up on any wt run.
 case "${1:-}" in
   wake|"") : ;;
@@ -2009,20 +2023,12 @@ case "${1:-}" in
   e|edit) shift; _wt_edit "$@" ;;
   open) shift; _wt_open "$@" ;;
   add) shift
-    # An agent's `wt add <free text>` makes a worktree with no ticket,
-    # no kickoff and no agent: an orphan I have to ask about.
-    if test -n "${CLAUDECODE:-}" && test -z "${WT_ALLOW_ADD:-}" \
-      && ! echo "${1:-}" | $_grep -Eiq '[a-z]+-[0-9]+'; then
-      echo "wt: agents don't run 'wt add' with free text. New work is" \
-        "a ticket: claim-work, then 'WT_NO_ATTACH=1 wt fix|feat <url>'" \
-        "with WT_PROMPT_EXTRA (wt skill). A shared" \
-        "blocker (red dev CI): check 'gh pr list' for a fix in" \
-        "flight first and wait on it ('wt rb')." >&2
-      exit 1
-    fi
+    _wt_no_orphan add "$(echo "${1:-}" | $_grep -Eio '[a-z]+-[0-9]+')"
     _wt_add "$@" ;;
-  fix) shift; _wt_typed fix "$@" ;;
-  feat) shift; _wt_typed feat "$@" ;;
+  fix|feat) _t="$1"; shift
+    _wt_no_orphan "$_t" "$(echo "${1:-}" \
+      | $_grep -Eo 'linear\.app/.*/(issue|project)/')"
+    _wt_typed "$_t" "$@" ;;
   review) shift; _wt_review "$@" ;;
   id) _wt_id ;;
   doc) shift; _wt_doc "$@" ;;
