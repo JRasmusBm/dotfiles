@@ -16,9 +16,12 @@
 # checkout is gone gets it too). Reviving and
 # telling both wait their turn in `run-slot` (room on the Mac, tells
 # first); a queued one is run from there once there is room. A
-# worktree that is gone (or WT_TELL_NO_REVIVE set): pings me (check)
-# with <ping> once instead. A busy Claude gets it as a
-# Claude Code message, queued till its next turn (claude-msg); exit 1
+# worktree that is gone (or WT_TELL_NO_REVIVE set): not delivered,
+# so exit 1 and stderr names why, and pings me (check) with <ping>
+# (if any) once; a queued tell that ends there tells its sender's
+# chat (the caller's $TMUX_PANE, kept as WT_TELL_FROM), else that
+# pane. A busy Claude gets it as a Claude Code message, queued till
+# its next turn (claude-msg); exit 1
 # only when nothing took it. Taken is not told: the tell stays pending
 # (w8, wt-told, inbox row) in $LOCAL_CONFIG/wt-tell-sent until the
 # chat's transcript shows it read, and `wt-tell --settle` (wt-sync,
@@ -142,7 +145,11 @@ test -n "$_root" && test -n "$_key" && test -n "$_prompt" \
   || { sed -n '3,6s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 # Ours alone: a tmux server `wt open` starts must not hand it on.
 _pending="${RUN_SLOT_PENDING:-}"
-unset RUN_SLOT_PENDING
+# The sender's pane, kept through a queued run (run-slot pump runs it
+# from elsewhere): told if the tell dies waiting.
+_from="${WT_TELL_FROM-${TMUX_PANE:-}}"
+unset RUN_SLOT_PENDING WT_TELL_FROM
+_why=""
 case "$_key" in
   w8:*)
     # Moot once that w8 ended (`wt w8 done`, `ip`, `rm`, its delivered
@@ -170,7 +177,7 @@ esac
 # tell per key. A pumped rerun keeps WT_TELL_NO_REVIVE.
 _rerun() {
   "$@" env WT_TELL_NO_REVIVE="${WT_TELL_NO_REVIVE:-}" \
-    WT_TELL_SID="${_sid:-}" \
+    WT_TELL_SID="${_sid:-}" WT_TELL_FROM="$_from" \
     wt-tell "$_root" "$_key" "$_msg" "$_prompt" >/dev/null
 }
 _gate() { _rerun run-slot gate tell "$1" --; }
@@ -201,10 +208,13 @@ if test -n "$_sid"; then
     # The worktree or the chat's checkout is gone (merged, `wt done`):
     # nothing can resume it, so it gets the ping below, once, and a
     # pending run settles instead of retrying till the TTL.
+    test -d "$_root" || _why="its worktree $_root is gone"
+    test -n "$_why" || _why="the checkout of chat $_sid is gone"
     WT_TELL_NO_REVIVE=1
   fi
 elif case "$_root" in */.worktrees/*) false ;; *) true ;; esac; then
   _pane=""
+  _why="$_root is a main checkout: name the chat (WT_TELL_SID)"
   WT_TELL_NO_REVIVE=1
 else
   _pane="$(tmux display-message -p -t "=$(basename "$_root"):cli" \
@@ -277,16 +287,30 @@ if test -n "$_revive"; then
   _pend
   exit
 fi
+# Not delivered: the sender learns it (stderr now; a queued tell's
+# sender, its pane), I get <ping> once (none if it is empty).
 if test -z "$_pane"; then
+  test -d "$_root" || _why="${_why:-its worktree $_root is gone}"
+  _why="${_why:-no Claude runs in $_slug}"
   if ! grep -qxF "$_root	ping:$_key" "$_told" 2>/dev/null; then
     echo "$_root	ping:$_key" >> "$_told"
     _w8_done
     # A gone worktree pings from its main checkout.
-    ( { cd "$_root" 2>/dev/null || cd "${_root%%/.worktrees/*}"; } \
-      && TMUX_PANE='' NOTIFY_CLASS=check notify "$(basename "$_root")" \
-        "$_msg" )
+    test -z "$_msg" || ( { cd "$_root" 2>/dev/null \
+      || cd "${_root%%/.worktrees/*}"; } \
+      && TMUX_PANE='' NOTIFY_CLASS=check notify "$_slug" "$_msg" )
+    test -z "$_pending" || test -z "$_from" || {
+      _n="Your wt-tell $_key to $_slug, queued earlier, was not \
+delivered: $_why.${_msg:+ Rasmus got its ping instead.}"
+      _fc="$(claude-pane of "$_from" 2>/dev/null)" || _fc=""
+      { test -n "$_fc" && claude-msg "$_fc" "$_n"; } >/dev/null 2>&1 \
+        || TMUX_PANE="$_from" NOTIFY_CLASS=check notify "$_slug" "$_n" \
+          >/dev/null 2>&1 || true
+    }
   fi
-  # Pinged instead: a pending run is settled.
+  echo "wt-tell: not delivered to $_slug ($_key): $_why" \
+    "${_msg:+(pinged Rasmus instead)}" >&2
+  # A pending run is settled: it can't be delivered now.
   test -n "$_pending"
   exit
 fi

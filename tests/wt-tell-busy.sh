@@ -114,9 +114,11 @@ check "claude-msg called" 'test "$(cat "$FAKE/msg")" = "$_sid|hello k2"'
 check "sent recorded" 'sent k2'
 
 echo "== 3. idle chat, no room"
-fresh; status idle; FAKE_GATE_RC=75; tell k3
+fresh; status idle; FAKE_GATE_RC=75; TMUX_PANE=%77 tell k3
 check "exits 0" 'test "$_rc" = 0'
 check "says queued" 'case "$_out" in queued*) true ;; *) false ;; esac'
+check "the queued run keeps the sender's pane" \
+  'grep -q "WT_TELL_FROM=%77 " "$FAKE/slot"'
 check "claude-msg not called" 'test ! -s "$FAKE/msg"'
 check "wt-told not written" 'test ! -s "$LOCAL_CONFIG/wt-told"'
 FAKE_GATE_RC=0
@@ -256,5 +258,39 @@ fresh; rm -f "$_tr"; status busy; export FAKE_DIALOG=1; tell k17
 check "dialog checked, then claude-msg" \
   'test "$(head -2 "$FAKE/order" | tr "\n" " ")" = "dialog $_pn claude-msg "'
 unset FAKE_DIALOG FAKE_PANE
+
+# RAS-150: a tell to a gone worktree was silent: exit 1, no word why,
+# and one that died queued told nobody but my (empty) ping.
+_w0="$_w"; _w="$_t/repo/.worktrees/gone"
+echo "== 18. worktree gone, no session"
+fresh; tell k18
+check "exits 1" 'test "$_rc" = 1'
+check "stderr names the gone worktree" \
+  'grep -q "not delivered to gone (k18): its worktree $_w is gone" "$_t/err"'
+check "pinged me once" 'test "$(grep -c . "$FAKE/pinged")" = 1'
+_out="$(wt-tell "$_w" k18 "" "hi" 2>"$_t/err")"; _rc=$?
+check "retry still exits 1 and says why" \
+  'test "$_rc" = 1 && grep -q "is gone" "$_t/err"'
+
+echo "== 19. empty <ping>: no empty ping"
+fresh; _out="$(wt-tell "$_w" k19 "" "hi" 2>"$_t/err")"; _rc=$?
+check "exits 1" 'test "$_rc" = 1'
+check "not pinged" 'test ! -s "$FAKE/pinged"'
+check "stderr says why" 'grep -q "is gone" "$_t/err"'
+
+echo "== 20. queued, then its worktree went: the sender is told"
+fresh; RUN_SLOT_PENDING=1 WT_TELL_FROM=%77 tell k20
+check "exits 0 (settled)" 'test "$_rc" = 0'
+check "the sender's chat is told it wasn't delivered" \
+  'grep -q "^$_sid|Your wt-tell k20 to gone, queued earlier, was not delivered: its worktree $_w is gone" "$FAKE/msg"'
+check "via the sender's pane" 'grep -qx "of %77" "$FAKE/pane"'
+RUN_SLOT_PENDING=1 WT_TELL_FROM=%77 tell k20
+check "once" 'test "$(grep -c . "$FAKE/msg")" = 1'
+
+echo "== 21. queued without a sender (wt-sync): no sender to tell"
+fresh; RUN_SLOT_PENDING=1 WT_TELL_FROM= TMUX_PANE=%5 tell k21
+check "exits 0 (settled)" 'test "$_rc" = 0'
+check "nobody messaged" 'test ! -s "$FAKE/msg"'
+_w="$_w0"
 
 exit "$_fail"
