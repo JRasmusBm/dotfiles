@@ -8,7 +8,9 @@
 # `claude-pane failed`; the session `run-slot close` closed there,
 # if it did; claude-fresh resume follows its successors) and hands the tell to `run-slot pend`, which delivers it
 # once Claude is up and keeps the session open until then: exit 0,
-# though not yet told, so the caller stops retrying. WT_TELL_SID names
+# though not yet told, so the caller stops retrying. A worktree no
+# chat ran in: the chat that made it (<repo>.creators) is told
+# instead, else a fresh chat starts there with the tell as its prompt. WT_TELL_SID names
 # the chat instead (a main checkout's: there `--continue` opens the
 # wrong one, so without a sid it gets the ping below; a chat whose
 # checkout is gone gets it too). Reviving and
@@ -213,8 +215,45 @@ _cmd="$(tmux display-message -p -t "$_pane" '#{pane_current_command}' \
 case "$_cmd" in zsh|bash|sh|fish) _shell=1 ;; *) _shell="" ;; esac
 # A wrapper script (cr) shows as bash while Claude runs under it.
 test -z "$_shell" || ! claude-pane runs "$_pane" "$_cmd" || _shell=""
-if { test -z "$_pane" || test -n "$_shell"; } \
-  && test -z "${WT_TELL_NO_REVIVE:-}" && test -d "$_root"; then
+_revive=""
+{ test -z "$_pane" || test -n "$_shell"; } \
+  && test -z "${WT_TELL_NO_REVIVE:-}" && test -d "$_root" && _revive=1
+# No chat ever ran in the worktree (RAS-147): `--continue` there only
+# fails, and a pending run retried it each minute for 3 days. The chat
+# that made it (`wt fix|feat`, <repo>.creators) takes the tell, while
+# it can run somewhere; else a fresh chat starts there with it as its
+# prompt, and the tell is told.
+if test -n "$_revive" && test -z "$_sid" \
+  && test "$(claude-fresh resume - "$_root" 2>/dev/null)" = --continue
+then
+  _cr="$(awk -F '\t' -v s="$_slug" '$1 == s { c = $2 } END { print c }' \
+    "$LOCAL_CONFIG/worktrees/$_repo.creators" 2>/dev/null)"
+  if test -n "$_cr" && { claude-pane "$_cr" >/dev/null 2>&1 \
+    || test -d "$(claude-pane cwd "$_cr" 2>/dev/null)"; }; then
+    RUN_SLOT_PENDING="$_pending" WT_TELL_SID="$_cr" exec wt-tell \
+      "$_root" "$_key" "$_msg" "For worktree $_root, which you made \
+and no chat has run in: $_prompt"
+  fi
+  _gate "revive:$_slug" || {
+    test -z "$_pending" || exit 1
+    echo "queued: run-slot starts a chat in $_slug once there is room"
+    exit 0
+  }
+  test -n "$_pane" || {
+    ( cd "$_root" && WT_NO_ATTACH=1 wt open "$_slug" ) >/dev/null 2>&1
+    _pane="$(tmux display-message -p -t "=$_slug:cli" '#{pane_id}' \
+      2>/dev/null)"
+  } || exit 1
+  _pf="$(mktemp -t wt-tell)"
+  printf '%s' "No chat ran in this worktree before you. $_prompt" > "$_pf"
+  tmux send-keys -t "$_pane" "hash -r; claude \"\$(cat $_pf)\"" Enter \
+    || exit 1
+  echo "$_root	$_key" >> "$_told"
+  _w8_done
+  echo "started a chat in $_slug with the tell"
+  exit 0
+fi
+if test -n "$_revive"; then
   if _gate "revive:$(basename "$_root")"; then
     if test -n "$_pane"; then
       _a="$(claude-fresh resume - "$_root" 2>/dev/null)" || _a=--continue

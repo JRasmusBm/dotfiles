@@ -845,6 +845,12 @@ _wt_typed() {
     printf '%s\t%s\n' "$(basename "$_branch")" "$_head" \
       >> "$LOCAL_CONFIG/worktrees/$(_repo_name).children"
   fi
+  # The chat that made it (<repo>.creators: slug<TAB>sid): wt-tell
+  # tells it while no chat ran in the new worktree (RAS-147).
+  if test -n "${CLAUDE_CODE_SESSION_ID:-}"; then
+    printf '%s\t%s\n' "$(basename "$_branch")" "$CLAUDE_CODE_SESSION_ID" \
+      >> "$LOCAL_CONFIG/worktrees/$(_repo_name).creators"
+  fi
 
   # Only Linear URLs get a Claude kickoff prompt; free text
   # just opens the worktree session.
