@@ -34,7 +34,8 @@ echo "\$*" >> "\$FAKE/pane"
 case "\$1" in
   failed) exec "$_bin/claude-pane" "\$@" ;;
   of) exit 1 ;;
-  runs) test -n "\${FAKE_PANE:-}" && test "\$2" = "\$FAKE_PANE" ;;
+  runs) test -n "\$2" || { echo "claude-pane: 2: pane" >&2; exit 2; }
+    test -n "\${FAKE_PANE:-}" && test "\$2" = "\$FAKE_PANE" ;;
   cwd) test -n "\${FAKE_CWD:-}" && echo "\$FAKE_CWD" ;;
   *) test -n "\${FAKE_PANE:-}" && echo "\$FAKE_PANE" || exit 1 ;;
 esac
@@ -149,6 +150,17 @@ tell ci
 sleep 1
 check "wt open ran" "grep -qx 'open w' '$FAKE/wt.log'"
 check "the fresh chat has the tell" "grep -q 'do ci' '$FAKE/claude.log'"
+
+echo "# no session, called from a shell pane inside tmux: no crash"
+reset
+tmux -f /dev/null new-session -d -s other -n cli "env PATH='$PATH' sh"
+touch "$_pd/ssss.jsonl"
+_err="$(TMUX="$TMUX_TMPDIR/tmux-$(id -u)/default,1,0" \
+  TMUX_PANE="$(tmux display-message -p -t '=other:cli' '#{pane_id}')" \
+  tell ci 2>&1 >/dev/null)"
+check "nothing on stderr" "test -z \"\$_err\""
+check "wt open revives the worktree" "grep -qx 'open w' '$FAKE/wt.log'"
+check "the tell pends" "grep -q '^pend tell:w:ci' '$FAKE/slot'"
 
 echo "# a chat ran there: revived as before"
 reset
