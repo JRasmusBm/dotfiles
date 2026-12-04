@@ -145,13 +145,14 @@ _runs() {
 
 # One pending inbox row per worktree and reason (RAS-147: a retried
 # revive pinged 806 times): tagged, and skipped while one is there.
+# Mine, not a head's (NOTIFY_NO_HEAD): its tell would skip the check.
 _failed() {
   _m="claude $* failed: its error is above"
   echo "$_m" >&2
   _ref="failed:$(basename "$PWD"):$*"
   awk -F '\t' -v r="$_ref" '$10 == r { f = 1 } END { exit !f }' \
     "${LOCAL_CONFIG:-$HOME/.config/jrasmusbm}/notifications" 2>/dev/null \
-    || NOTIFY_REF="$_ref" NOTIFY_CLASS=fail notify "$(basename "$PWD")" \
+    || NOTIFY_NO_HEAD=1 NOTIFY_REF="$_ref" NOTIFY_CLASS=fail notify "$(basename "$PWD")" \
       "$_m" >/dev/null 2>&1
   return 1
 }

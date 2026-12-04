@@ -223,9 +223,16 @@ _revive=""
 # that made it (`wt fix|feat`, <repo>.creators) takes the tell, while
 # it can run somewhere; else a fresh chat starts there with it as its
 # prompt, and the tell is told.
-if test -n "$_revive" && test -z "$_sid" \
-  && test "$(claude-fresh resume - "$_root" 2>/dev/null)" = --continue
-then
+# A transcript there, archived too (claude-archive: .jsonl.gz), is a
+# chat: a fresh one would bury it.
+_chatless() {
+  _pd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(cd "$_root" \
+    && pwd -P | sed 's/[^A-Za-z0-9]/-/g')"
+  for _f in "$_pd"/*.jsonl "$_pd"/*.jsonl.gz; do
+    ! test -e "$_f" || return 1
+  done
+}
+if test -n "$_revive" && test -z "$_sid" && _chatless; then
   _cr="$(awk -F '\t' -v s="$_slug" '$1 == s { c = $2 } END { print c }' \
     "$LOCAL_CONFIG/worktrees/$_repo.creators" 2>/dev/null)"
   if test -n "$_cr" && { claude-pane "$_cr" >/dev/null 2>&1 \
@@ -246,8 +253,8 @@ and no chat has run in: $_prompt"
   } || exit 1
   _pf="$(mktemp -t wt-tell)"
   printf '%s' "No chat ran in this worktree before you. $_prompt" > "$_pf"
-  tmux send-keys -t "$_pane" "hash -r; claude \"\$(cat $_pf)\"" Enter \
-    || exit 1
+  tmux send-keys -t "$_pane" "hash -r; claude \"\$(cat $_pf)\" \
+|| claude-pane failed 'a fresh chat with $_pf'" Enter || exit 1
   echo "$_root	$_key" >> "$_told"
   _w8_done
   echo "started a chat in $_slug with the tell"

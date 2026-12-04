@@ -78,11 +78,14 @@ _repo="$_t/repo"
 _w="$_repo/.worktrees/w"
 mkdir -p "$_w"
 _cr=cccccccc-0000-0000-0000-000000000000
+_pd="$CLAUDE_CONFIG_DIR/projects/$(cd "$_w" && pwd -P \
+  | sed 's/[^A-Za-z0-9]/-/g')"
 reset() {
   rm -f "$FAKE/pane" "$FAKE/slot" "$FAKE/claude.log" "$FAKE/wt.log" \
     "$FAKE/msg" "$FAKE/pinged" "$LOCAL_CONFIG/wt-told" \
     "$LOCAL_CONFIG/wt-tell-sent" "$LOCAL_CONFIG/notifications" \
     "$LOCAL_CONFIG/worktrees/repo.creators"
+  rm -rf "$_pd"; mkdir -p "$_pd"
   tmux kill-server 2>/dev/null
   unset FAKE_PANE FAKE_CWD FAKE_RESUME
 }
@@ -151,10 +154,19 @@ echo "# a chat ran there: revived as before"
 reset
 shell_pane
 export FAKE_RESUME="--resume ssss"
+touch "$_pd/ssss.jsonl"
 tell ci
 check "run-slot revives the pane" "grep -q '^revive %' '$FAKE/slot'"
 check "the tell pends" "grep -q '^pend tell:w:ci' '$FAKE/slot'"
 check "no fresh chat" "! test -e '$FAKE/claude.log'"
+
+echo "# its only chat is archived (.jsonl.gz): revived, not buried"
+reset
+shell_pane
+touch "$_pd/ssss.jsonl.gz"
+tell ci
+check "no fresh chat" "! test -e '$FAKE/claude.log'"
+check "the tell pends" "grep -q '^pend tell:w:ci' '$FAKE/slot'"
 
 echo "# a failed revive pings once per worktree and reason"
 reset
