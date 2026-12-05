@@ -20,6 +20,9 @@ priority points at the Linear groupings that hold its work.
                         an agent finds the grouping that fits it, or
                         creates one, and links it (-n: print only)
   prio guess <TICKET>   accept or reject a guessed priority (popup)
+  prio guess-new [--reask] [TICKET<TAB>title ...]
+                        place tickets (sync's agent run); --reask
+                        places again every ticket still asked
   prio changes [N]      the last N (20) changes prio made in Linear
   prio linear search|projects <words>
                         Linear lookups for the agents
@@ -36,9 +39,11 @@ priority points at the Linear groupings that hold its work.
                         places my new tickets in none: one with no
                         project joins the grouping its parent chain
                         sits in, or (no parent either) the one its
-                        related tickets sit in; else a guess, and a
-                        ticket still in none with a board row is
-                        asked once (a `P?` row)
+                        related tickets sit in; else a guess: a sure
+                        one joins (a tell-only row says so), an
+                        unsure one, or none on a ticket with a board
+                        row, is asked once (a `P?` row); an asked
+                        ticket placed since is settled
 
 File: one priority per line with no indent, in rank order (its text is
 the outcome and its key); under it, indented, sources
@@ -66,8 +71,9 @@ Side files, next to it:
   priorities.links    epoch, outcome, started|linked|none|failed,
                       detail: the linking agent's runs
   priorities.guesses  TICKET, pending|asked|none|accepted|rejected|
-                      joined|closed, rank (0: asked with no guess), epoch; a
-                      `-` cursor row: new tickets count from
+                      joined|placed|closed, rank (0: asked with no
+                      guess), epoch; a `-` cursor row: new tickets
+                      count from (placed: in a grouping by other means)
   priorities.changes  epoch, by (link|guess|inherit), created|joined,
                       TICKET,
                       grouping, outcome: every write prio made in Linear
@@ -78,8 +84,10 @@ Side files, next to it:
 Env: LINEAR_API_KEY (else ~/.config/linear.env), PRIO_LINEAR_CMD
 (tests: reads the request JSON on stdin, prints the answer),
 PRIO_CLAUDE (claude), PRIO_LINK_BUDGET (0.40), PRIO_GUESS_BUDGET
-(0.10), LINEAR_TEAM_PROJECT (~/.config/linear-team-project: a parent
-created in a team listed there lands in its project).
+(1.00, per batch of 10 tickets), LINEAR_TEAM_PROJECT
+(~/.config/linear-team-project: a parent created in a team listed
+there lands in its project). The agents run on the Claude login, not
+ANTHROPIC_API_KEY; a budget caps the run's list-price estimate.
 """
 import json
 import os
@@ -1172,18 +1180,29 @@ GUESS_SCHEMA = {
     'type': 'object',
     'properties': {'guesses': {'type': 'array', 'items': {
         'type': 'object', 'properties': {
-            'ticket': {'type': 'string'}, 'rank': {'type': 'integer'}},
-        'required': ['ticket', 'rank']}}},
+            'ticket': {'type': 'string'}, 'rank': {'type': 'integer'},
+            'confidence': {'type': 'string', 'enum': ['sure', 'unsure']},
+            'reason': {'type': 'string'}},
+        'required': ['ticket', 'rank', 'confidence', 'reason']}}},
     'required': ['guesses'],
 }
-GUESS_SYSTEM = """You get the user's ranked work priorities and new \
-tickets assigned to them that sit in none of the priorities' \
-groupings, each with its description's first lines and the tickets \
-it links to (parent, related) with their projects. For each ticket, \
-guess the rank of the priority whose \
-outcome it clearly serves, or 0 when it serves none or you are \
-unsure: a wrong guess costs the user a decision, a 0 costs nothing. \
+GUESS_SYSTEM = """You get the user's ranked work priorities, each \
+with its notes, its Linear groupings and the tickets already in them, \
+and tickets assigned to the user that sit in none of those groupings, \
+each with its description and the tickets it links to (parent, \
+related) with their titles and projects. For each ticket give:
+- rank: the priority whose outcome the ticket's work serves, or 0 \
+when it serves none of them.
+- confidence: sure when the ticket's own text or its links settle it \
+(it is a step of that outcome, or like the tickets already there); \
+unsure when two priorities fit or the text is too thin to tell. A \
+sure rank puts the ticket in that priority without asking the user; \
+an unsure one asks them. Be sure as often as the evidence allows: \
+every unsure answer is a question the user has to stop for, and a \
+rank 0 on a ticket they are working on is asked too.
+- reason: one short line, the evidence.
 Answer with the JSON object only."""
+GUESS_BATCH = 10
 
 
 def claude(prompt, system, schema, model, budget, tools=None):
@@ -1294,7 +1313,8 @@ def guess_cursor():
     return cur
 
 
-SPOT = 'identifier team{key} project{slugId name} labels{nodes{name}}'
+SPOT = ('identifier title team{key} project{slugId name}'
+        ' labels{nodes{name}}')
 
 
 def up(n):
@@ -1368,16 +1388,33 @@ def inherit(i, ps):
 
 
 def context(i):
-    """The description's first lines and the linked tickets' places."""
+    """The description, then a line per linked ticket: its title and
+    project."""
     desc = clean(' / '.join(ln for ln in (i.get('description') or '')
-                            .split('\n')[:4] if ln.strip()), 300)
+                            .split('\n') if ln.strip()), 4000)
     links = [('parent', i['parent'])] if i.get('parent') else []
     links += [('related', r) for r in related(i)]
-    where = '; '.join(
-        f"{k} {r['identifier']} in "
-        f"{(r.get('project') or {}).get('name') or 'no project'}"
-        for k, r in links[:8])
-    return ' | '.join(x for x in (desc, where) if x)
+    return [x for x in [desc] + [
+        ' '.join(y for y in (k, r['identifier'], clean(r.get('title'), 120))
+                 if y)
+        + f" (in {(r.get('project') or {}).get('name') or 'no project'})"
+        for k, r in links[:8]] if x]
+
+
+def outline(ps):
+    """Each priority with its notes, groupings and open tickets, as
+    the guessing model reads them."""
+    cache, out = cached(), []
+    for p in ps:
+        out.append(f"{p['rank']}. {p['outcome']}")
+        out += [f'   note: {n}' for n in p['notes']]
+        out += [f"   in {g['ref']}" + (f"   # {g['note']}" if g['note']
+                                       else '')
+                for g in p['groupings'] if g['kind']]
+        out += [f'   ticket {t} {title}'.rstrip()
+                for t, st, title in cache.get(p['outcome'].casefold(),
+                                              [])[:30] if st != 'done']
+    return '\n'.join(out)
 
 
 def board_rows():
@@ -1388,17 +1425,27 @@ def boarded(t, rows=None):
     return any(on(e, t) for e in (board_rows() if rows is None else rows))
 
 
+def asked():
+    """TICKET<TAB> of every ticket whose guess is still asked."""
+    return [f'{t}\t' for t, (st, _) in guesses()[0].items() if st == 'asked']
+
+
 def cmd_guess_new(args):
-    """Place each TICKET<TAB>title argument (an empty title: read it):
-    join what its parent or related tickets give it, guess the rest; an
-    inbox row per guess, and per ticket left in none with a board row."""
+    """Place each TICKET<TAB>title argument (an empty title: read it),
+    or with --reask each ticket still asked: join what its parent or
+    related tickets give it, guess the rest (settle)."""
     ps = load()
-    new = [a.split('\t', 1) for a in args if '\t' in a]
+    new = [a.split('\t', 1) for a in
+           (asked() if args[:1] == ['--reask'] else args) if '\t' in a]
     if not ps or not new:
         return 0
-    now, left = int(time.time()), []
+    now, left, known = int(time.time()), [], placed(ps)
     for t, title in new:
         t = t.upper()
+        if t in known:
+            append(GUESSES, (t, 'placed', 0, now))
+            unask(t, ps)
+            continue
         try:
             i = gql(ISSUE, {'id': t}).get('issue') or {}
         except RuntimeError:
@@ -1406,39 +1453,69 @@ def cmd_guess_new(args):
         title = title or clean(i.get('title'), 120)
         if (i.get('state') or {}).get('type') in DONE:
             append(GUESSES, (t, 'closed', 0, now))
+            unask(t, ps)
             continue
         h = i and inherit(i, ps)
         if h:
             try:
                 join(t, h[1]['ref'], 'inherit', h[0]['outcome'])
                 append(GUESSES, (t, 'joined', h[0]['rank'], now))
+                unask(t, ps)
                 print(f"prio: {t} in {h[1]['ref']} via {h[2]}")
                 continue
             except RuntimeError as e:
                 print(f'prio guess: {t}: {e}', file=sys.stderr)
-        left.append((t, title, i and context(i)))
-    if not left:
-        return 0
-    try:
-        d = claude('Priorities, ranked:\n%s\n\nNew tickets:\n%s' % (
-            '\n'.join(f"{p['rank']}. {p['outcome']}" for p in ps),
-            '\n'.join(f'{t} {title}' + (f'\n  {c}' if c else '')
-                      for t, title, c in left)),
-            GUESS_SYSTEM, GUESS_SCHEMA, 'haiku',
-            os.environ.get('PRIO_GUESS_BUDGET', '0.10'))
-    except RuntimeError as e:
-        print(f'prio guess: {e}', file=sys.stderr)
-        return 1
-    got = {ticket(g.get('ticket', '')): g.get('rank', 0)
-           for g in d.get('guesses') or []}
-    for t, title, _ in left:
-        r = got.get(t, 0)
-        p = ps[r - 1] if 0 < r <= len(ps) else None
-        ask = bool(p) or boarded(t)
-        append(GUESSES, (t, 'asked' if ask else 'none', r if p else 0, now))
-        if ask:
-            notify_guess(t, title, p)
-    return 0
+        left.append((t, title, context(i) if i else []))
+    rows, bad = board_rows(), 0
+    for n in range(0, len(left), GUESS_BATCH):
+        part = left[n:n + GUESS_BATCH]
+        try:
+            d = claude('Priorities, ranked:\n%s\n\nTickets:\n%s' % (
+                outline(ps), '\n'.join(
+                    f'{t} {title}' + ''.join(f'\n  {c}' for c in cs)
+                    for t, title, cs in part)),
+                GUESS_SYSTEM, GUESS_SCHEMA, 'sonnet',
+                os.environ.get('PRIO_GUESS_BUDGET', '1.00'))
+        except RuntimeError as e:
+            print(f'prio guess: {e}', file=sys.stderr)
+            bad = 1
+            continue
+        got = {ticket(g.get('ticket', '')): g
+               for g in d.get('guesses') or []}
+        for t, title, _ in part:
+            settle(t, title, got.get(t) or {}, ps, rows)
+    return bad
+
+
+def settle(t, title, g, ps, rows):
+    """A sure guess joins its priority's first grouping; an unsure one,
+    or none on a ticket with a board row, is asked."""
+    r, why = g.get('rank', 0), clean(g.get('reason'), 160)
+    p = ps[r - 1] if isinstance(r, int) and 0 < r <= len(ps) else None
+    gs = [x for x in p['groupings'] if x['kind']] if p else []
+    now = int(time.time())
+    if p and gs and g.get('confidence') == 'sure':
+        try:
+            join(t, gs[0]['ref'], 'guess', p['outcome'])
+            append(GUESSES, (t, 'joined', p['rank'], now))
+            unask(t, ps)
+            notify_joined(t, title, p, why)
+            print(f"prio: {t} in {gs[0]['ref']} (#{p['rank']}: {why})")
+            return
+        except RuntimeError as e:
+            print(f'prio guess: {t}: {e}', file=sys.stderr)
+    ask = bool(p) or boarded(t, rows)
+    append(GUESSES, (t, 'asked' if ask else 'none', r if p else 0, now))
+    unask(t, ps)
+    if ask:
+        notify_guess(t, title, p)
+
+
+def unask(t, ps):
+    """Drop every inbox row asking about t."""
+    for o in [p['outcome'] for p in ps] + ['']:
+        subprocess.call(['notif', 'seen-ref', guess_ref(o, t)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def guess_ref(outcome, t):
@@ -1457,6 +1534,16 @@ def notify_guess(t, title, p):
                     env=env,
                     cwd=os.path.expanduser('~'), stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL)
+
+
+def notify_joined(t, title, p, why):
+    """A tell-only row (fyi: never pending) for a guess that joined."""
+    env = dict(os.environ, NOTIFY_CLASS='fyi', NOTIFY_CTX='prio')
+    env.pop('TMUX_PANE', None)
+    subprocess.call(['notify', f'P{p["rank"] - 1}',
+                     f"{t} {title} -> #{p['rank']} {p['outcome']} ({why})"],
+                    env=env, cwd=os.path.expanduser('~'),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def cmd_guess(args):
@@ -1500,9 +1587,7 @@ def cmd_guess(args):
         print(f"{t}: in {gs[0]['ref']} (#{to})")
     else:
         return 0
-    for o in [p['outcome'] for p in ps] + ['']:
-        subprocess.call(['notif', 'seen-ref', guess_ref(o, t)],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    unask(t, ps)
     return 0
 
 
@@ -1542,9 +1627,15 @@ def inbox_refs():
 
 
 def sync_rows(ps):
-    """Drop inbox rows that are no open guess (old step rows, a
-    guess settled elsewhere)."""
+    """Settle each asked ticket placed in a grouping since; drop inbox
+    rows that are no open guess (old step rows, a guess settled
+    elsewhere)."""
     g, _ = guesses()
+    known = placed(ps)
+    for t, (st, _) in list(g.items()):
+        if st == 'asked' and t in known:
+            append(GUESSES, (t, 'placed', 0, int(time.time())))
+            g[t] = ('placed', 0)
     want = {guess_ref(p['outcome'], t) for t, (st, r) in g.items()
             for p in ps if st == 'asked' and p['rank'] == r} | \
         {guess_ref('', t) for t, (st, r) in g.items()
