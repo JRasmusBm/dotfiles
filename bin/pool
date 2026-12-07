@@ -58,10 +58,22 @@ the time with under 4 GB in these jobs, 32% at 4-8, 56% at 8-12, 89%
 past 12; p90 weights overstate the typical job by ~2x, so 12 units
 sits at 6-8 GB on a typical mix.
 
-One queue, strict first in first out: the oldest waiter goes first
-even when a smaller one behind it would fit. Waiters poll the state
-once a second and the reap they run frees dead holders, so a freed
-slot is handed on within about a second.
+Free memory: units alone left 10 test runs queued at 12/12 while the
+Mac had 40-55% free (two of jrb's stacks hold 8 units all day). So a
+heavy job that doesn't fit the units may run on measured memory
+instead: free (`memory_pressure -Q` percent of hw.memsize) minus the
+p90 of memory holders started within POOL_RAMP seconds (60; measured
+memory lags a fresh job) minus its own p90 (units x POOL_UNIT_MB,
+1100 MB) must stay at or above POOL_FREE_FLOOR percent (25). Such a
+holder is marked mem and counts no units, so the unit ceiling stays
+hard for leases and unit-path jobs. Unmeasured, the path is off.
+Tests set POOL_FREE_PCT and POOL_MEM_BYTES.
+
+One queue, first in first out: the oldest waiter goes first even
+when a smaller one behind it would fit, and among heavy jobs on the
+memory path too, though those may pass a lease waiter. Waiters poll
+the state once a second and the reap they run frees dead holders, so
+a freed slot is handed on within about a second.
 
 Holders: a heavy job ends with its PID (or after POOL_STALL seconds,
 600, with no CPU in its process tree: it's TERMed). A lease (stack or
@@ -108,6 +120,9 @@ STALL = int(os.environ.get('POOL_STALL', '600'))
 GRACE = int(os.environ.get('POOL_GRACE', '180'))
 POLL = float(os.environ.get('POOL_POLL', '1'))
 REAP = int(os.environ.get('POOL_REAP', '5'))
+UNIT_MB = int(os.environ.get('POOL_UNIT_MB', '1100'))
+FLOOR = int(os.environ.get('POOL_FREE_FLOOR', '25'))
+RAMP = int(os.environ.get('POOL_RAMP', '60'))
 AGENT = os.environ.get('CLAUDECODE') == '1'
 
 CMD = r'(^|[;&|({`]|\n)\s*([A-Za-z_]+=\S*\s+)*'
@@ -296,6 +311,31 @@ def adopt():
     return out
 
 
+def memory():
+    """(free percent, free bytes, total bytes), or None when either
+    can't be read."""
+    pct = os.environ.get('POOL_FREE_PCT')
+    if pct is None:
+        m = re.search(r'free percentage: (\d+)%',
+                      sh('memory_pressure', '-Q'))
+        pct = m and m.group(1)
+    total = os.environ.get('POOL_MEM_BYTES') or sh(
+        'sysctl', '-n', 'hw.memsize').strip()
+    try:
+        pct, total = int(pct), int(total)
+    except (TypeError, ValueError):
+        return None
+    return pct, total * pct // 100, total
+
+
+def p90(units):
+    return units * UNIT_MB << 20
+
+
+def gb(b):
+    return f'{b / 2**30:.1f}G'
+
+
 class Pool:
     """The state under flock: `with Pool() as p:` reads it, reaps it,
     writes it back; side effects run after the lock is gone."""
@@ -319,6 +359,7 @@ class Pool:
         self.behind = st.get('behind', [])
         self.reaped_at = st.get('reaped_at', 0)
         self.after = []
+        self.mem = False
         for h in self.holders:
             if h.get('adopted') == 'new':
                 h['adopted'] = True
@@ -338,7 +379,29 @@ class Pool:
             fn()
 
     def used(self):
-        return sum(h['units'] for h in self.holders)
+        return sum(h['units'] for h in self.holders if not h.get('mem'))
+
+    def memory(self):
+        """memory(), measured once per lock."""
+        if self.mem is False:
+            self.mem = memory()
+        return self.mem
+
+    def mem_room(self, q):
+        """Whether heavy entry q may run on free memory, and why."""
+        if any(e['kind'] == 'heavy'
+               for e in self.queue[:self.queue.index(q)]):
+            return False, 'mem: heavy ahead'
+        m = self.memory()
+        if not m:
+            return False, 'mem: unmeasured'
+        pct, free, total = m
+        ramp = sum(p90(h['units']) for h in self.holders
+                   if h.get('mem') and now() - h['since'] < RAMP)
+        need = p90(q['units'])
+        ok = free - ramp - need >= total * FLOOR // 100
+        return ok, (f'mem {pct}% free {gb(free)} {">=" if ok else "<"} '
+                    f'floor {FLOOR}% + p90 {gb(need)} + ramp {gb(ramp)}')
 
     def log(self, event, e, wait='', hold='', detail=''):
         row = [now(), event, e['kind'], e['owner'], e['units'], wait,
@@ -418,17 +481,32 @@ class Pool:
                 return q, 'queued'
         return None, None
 
+    def fits(self, q):
+        """Whether q, the queue head, fits the units."""
+        return (self.queue[0] is q
+                and self.used() + q['units'] <= CAP)
+
     def grant(self, q):
-        """Move the queue head q to holders when it fits."""
-        if not self.queue or self.queue[0] is not q:
+        """Move q to holders: the queue head when it fits the units, a
+        heavy entry when it fits free memory."""
+        if q not in self.queue:
             return False
-        if self.used() + q['units'] > CAP:
-            return False
-        self.queue.pop(0)
+        detail = q.get('tag', '')
+        mem = not self.fits(q)
+        if mem:
+            if q['kind'] != 'heavy':
+                return False
+            ok, why = self.mem_room(q)
+            if not ok:
+                return False
+            detail = f'{why}: {detail}'
+        self.queue.remove(q)
         h = {k: q[k] for k in ('kind', 'owner', 'units', 'tag')}
         h.update(since=now(), seen=now(), pid=q.get('pid'))
+        if mem:
+            h['mem'] = True
         self.holders.append(h)
-        self.log('acquire', h, wait=now() - q['at'], detail=q.get('tag', ''))
+        self.log('acquire', h, wait=now() - q['at'], detail=detail)
         return True
 
     def take_now(self, kind, o, human=False, tag=''):
@@ -551,6 +629,8 @@ def queue_entry(p, kind, o, pid=None, tag='', units=None):
     q = {'kind': kind, 'owner': o, 'units': units or UNITS[kind], 'pid': pid,
          'waiter': os.getpid(), 'at': now(), 'tag': tag}
     p.queue.append(q)
+    if kind == 'heavy' and not p.fits(q):
+        tag = f'{p.mem_room(q)[1]}: {tag}'
     p.log('queue', q, detail=tag)
     return q
 
@@ -572,10 +652,12 @@ def wait_turn(kind, o, pid=None, tag='', units=None):
                 return p.used()
             pos = p.queue.index(q) + 1
             used = p.used()
+            m = p.mem or None
         if not said:
+            free = f', {m[0]}% memory free' if m else ''
             print(f'pool: queued #{pos} for {kind} ({q["units"]} units, '
-                  f'{used}/{CAP} held); waiting. `pool ls` shows the line.',
-                  file=sys.stderr)
+                  f'{used}/{CAP} held{free}); waiting. `pool ls` shows '
+                  'the line.', file=sys.stderr)
             said = True
         time.sleep(POLL)
 
@@ -879,10 +961,17 @@ def cmd_ls():
     with Pool() as p:
         holders, queue, used = list(p.holders), list(p.queue), p.used()
         behind = list(p.behind)
-    print(f'units: {used}/{CAP}')
+        on_mem = sum(h['units'] for h in holders if h.get('mem'))
+        m = (p.memory() if on_mem or any(q['kind'] == 'heavy'
+                                         for q in queue) else None)
+    extra = [f'+{on_mem}u on free memory'] if on_mem else []
+    extra += [f'{m[0]}% free'] if m else []
+    print(f'units: {used}/{CAP}'
+          + (f' ({", ".join(extra)})' if extra else ''))
     for h in holders:
         if h['kind'] == 'heavy':
-            note = f'pid {h["pid"]} {h.get("tag", "")}'
+            note = (f'{"mem " if h.get("mem") else ""}pid {h["pid"]} '
+                    f'{h.get("tag", "")}')
         elif h.get('human'):
             note = 'jrb, renewed by focus'
         else:
@@ -975,7 +1064,8 @@ def cmd_test():
     self = os.path.abspath(sys.argv[0])
     tmp = tempfile.mkdtemp(prefix='pool-test.')
     env = dict(os.environ, LOCAL_CONFIG=tmp, CLAUDECODE='1', POOL_POLL='0.2',
-               POOL_UNITS='8', POOL_REAP='0')
+               POOL_UNITS='8', POOL_REAP='0', POOL_FREE_PCT='0',
+               POOL_MEM_BYTES=str(16 << 30))
     env.pop('TMUX_PANE', None)
     env.pop('TMUX', None)
     fails = []
@@ -1369,6 +1459,74 @@ def cmd_test():
     with open(os.path.join(old, 'pool', 'history.tsv')) as f:
         check('cutover: adopted once',
               f.read().count('adopted at cutover') == 3)
+
+    # Free memory: 16G, floor 4G, a 2u job's p90 2.1G. At 40% free
+    # (6.4G) one job fits on memory, a second within POOL_RAMP doesn't.
+    t8 = dict(LOCAL_CONFIG=tempfile.mkdtemp(prefix='pool-test.'),
+              POOL_UNITS='4', POOL_FREE_PCT='40')
+
+    def t8s():
+        with open(os.path.join(t8['LOCAL_CONFIG'], 'pool',
+                               'state.json')) as f:
+            return json.load(f)
+
+    def t8log(event):
+        with open(os.path.join(t8['LOCAL_CONFIG'], 'pool',
+                               'history.tsv')) as f:
+            return [r for r in f if f'\t{event}\t' in r]
+    m1, m2, m3, m4, m5 = (f'pid-{life().pid}' for _ in range(5))
+    run(m1, 'wait', 'stack', CLAUDECODE='', **t8)
+    ws = run(m2, 'wait', 'stack', bg=True, **t8)
+    until(lambda: t8s()['queue'], 5)
+    k1, k2, k3 = life(), life(), life()
+    r = run(m3, 'take', 'heavy', str(k1.pid), '2', **t8)
+    check('mem: a heavy job runs on free memory past full units and a '
+          'lease waiter',
+          r.returncode == 0 and [h.get('mem') for h in t8s()['holders']
+                                 if h['kind'] == 'heavy'] == [True]
+          and any('\tmem 40% free 6.4G >= floor 25% + p90 2.1G + ramp '
+                  '0.0G: ' in ln for ln in t8log('acquire')))
+    r = run(m1, 'ls', **t8)
+    check('mem: ls marks it and counts it apart',
+          r.stdout.startswith('units: 4/4 (+2u on free memory, 40% free)')
+          and ' mem pid ' in r.stdout)
+    w2 = run(m4, 'take', 'heavy', str(k2.pid), '2', bg=True, **t8)
+    until(lambda: len(t8s()['queue']) == 2, 5)
+    check('mem: a second job within the ramp queues',
+          w2.poll() is None and any(
+              '\tmem 40% free 6.4G < floor 25% + p90 2.1G + ramp 2.1G: '
+              in ln for ln in t8log('queue')))
+    w3 = run(m5, 'take', 'heavy', str(k3.pid), '2', bg=True,
+             **dict(t8, POOL_FREE_PCT='90'))
+    until(lambda: len(t8s()['queue']) == 3, 5)
+    time.sleep(0.5)
+    check('mem: a heavy waiter ahead keeps its turn',
+          w3.poll() is None and any('\tmem: heavy ahead: ' in ln
+                                    for ln in t8log('queue')))
+    check('mem: the unit ceiling stays hard for a lease',
+          ws.poll() is None and t8s()['queue'][0]['owner'] == m2)
+    t9 = dict(LOCAL_CONFIG=tempfile.mkdtemp(prefix='pool-test.'),
+              POOL_UNITS='4', POOL_FREE_PCT='10')
+    run(m1, 'wait', 'stack', CLAUDECODE='', **t9)
+    w4 = run(m3, 'take', 'heavy', str(life().pid), '2', bg=True, **t9)
+    time.sleep(1)
+    with open(os.path.join(t9['LOCAL_CONFIG'], 'pool', 'history.tsv')) as f:
+        h9 = f.read()
+    check('mem: low free memory queues and logs why',
+          w4.poll() is None and '\tmem 10% free 1.6G < floor 25%' in h9
+          and '\tacquire\theavy' not in h9)
+    w4.kill()
+    _, err = w4.communicate()
+    check('mem: the queued message gives free memory',
+          '10% memory free' in err)
+    t10 = dict(LOCAL_CONFIG=tempfile.mkdtemp(prefix='pool-test.'),
+               POOL_UNITS='4', POOL_FREE_PCT='x')
+    run(m1, 'wait', 'stack', CLAUDECODE='', **t10)
+    w5 = run(m3, 'take', 'heavy', str(life().pid), '2', bg=True, **t10)
+    time.sleep(1)
+    with open(os.path.join(t10['LOCAL_CONFIG'], 'pool', 'history.tsv')) as f:
+        check('mem: unmeasured memory is no path',
+              w5.poll() is None and '\tmem: unmeasured: ' in f.read())
 
     for pr in keep:
         sh('pkill', '-P', str(pr.pid))

@@ -17,6 +17,12 @@
   fresh agent briefed with the finding (the repo's rule on who
   writes code)?
 - How many rounds is this? The same kind of failure again: what's
-  different this time? Is the design the problem?
+  different this time? Is the design the problem? Do the findings
+  keep landing in one part of the PR while the rest is settled?
+  Then split it (wt skill): the settled part ships alone, the
+  churning part goes to its own PR, if they can ship apart.
+- One push per round: every finding and red job of this round,
+  fixed and committed, goes out together, once the run and the
+  review have finished. Each push buys another round.
 - Once it's green: does the plan from before still hold (the ship
   date, the scope), or was it only carried over?
