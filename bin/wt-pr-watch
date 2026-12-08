@@ -20,6 +20,11 @@
 #     still opening Critical or Major threads asks "split it, or ship
 #     with deferrals?", and pings me too (once per PR, counted once
 #     the row is in my inbox).
+#   - CodeRabbit covered the head commit without a review object (one
+#     that finds nothing leaves none): its summary comment names the
+#     head as reviewed once its check passed. Once per head sha
+#     (cr-head:<pr>:<sha>), checked once per check run; a `--on cr:#N`
+#     w8 gets it as its w8 tell.
 #   - the stale bot labelled it (it closes the PR 7 days later; once
 #     per head sha).
 #   - a `wt w8 --on ci:#N` waits on it and every check of the head
@@ -75,7 +80,9 @@ _prs="$(timeout 60 gh pr list --state open --author @me --limit 100 \
       | unique | join(";")),
     ([.latestReviews[]? | select(.author.login | test("coderabbit"))
       | .submittedAt] | max // ""),
-    ([.statusCheckRollup[]?] | length)]
+    ([.statusCheckRollup[]?] | length),
+    ([.statusCheckRollup[]? | select((.name // .context) == "CodeRabbit"
+        and .conclusion == "SUCCESS") | .completedAt] | max // "")]
     | map(if . == "" then "-" else . end) | @tsv')" || exit 0
 
 # _errors <check>=<job id>;... — each failed job's error lines, the
@@ -198,13 +205,29 @@ tell me what it was." || _rc=1
   return "$_rc"
 }
 
+# _cr_covers <pr> <sha> — CodeRabbit's summary comment names <sha> as
+# reviewed and no CodeRabbit review object is on <sha>. Exit 2 when
+# GitHub did not answer.
+_cr_covers() {
+  _revs="$(timeout 20 gh api --paginate \
+    "repos/{owner}/{repo}/pulls/$1/reviews" --jq '.[]
+    | select((.user.login | test("coderabbit")) and .commit_id == "'"$2"'")
+    | .id' 2>/dev/null)" || return 2
+  _sum="$(timeout 20 gh api --paginate \
+    "repos/{owner}/{repo}/issues/$1/comments" --jq '.[]
+    | select((.user.login | test("coderabbit")) and (.body
+      | contains("change_assessment_commit:\"'"$2"'\"")))
+    | .id' 2>/dev/null)" || return 2
+  test -n "$_sum" && test -z "$_revs"
+}
+
 git worktree list --porcelain | awk '
   /^worktree / { w = substr($0, 10) }
   /^branch / { sub("refs/heads/", "", $2); print w "\t" $2 }' \
   | while IFS="$(printf '\t')" read -r _wt _branch; do
     printf '%s\n' "$_prs" | awk -F'\t' -v b="$_branch" '$2 == b' \
       | while IFS="$(printf '\t')" read -r _pr _ _sha _fail _pend _fb _stale \
-          _fast _cr _checks; do
+          _fast _cr _checks _crok; do
         _told_early="$(awk -F'\t' -v w="$_wt" -v k="$_pr:$_sha" \
           '$1 == w && $2 == k { print $3; exit }' "$_early" 2>/dev/null)"
         if test "$_fast" != - && test "$_pend" != 0 \
@@ -256,6 +279,31 @@ threads."
           && ! grep -qxF "$_wt	cr-seen:$_pr:$_cr" "$_told" 2>/dev/null \
           && _coderabbit "$_wt" "$_pr" "$_sha"; then
           echo "$_wt	cr-seen:$_pr:$_cr" >> "$_told"
+        fi
+        if test "$_crok" != - \
+          && ! grep -qxF "$_wt	cr-head:$_pr:$_sha" "$_told" 2>/dev/null \
+          && ! grep -qxF "$_wt	cr-run:$_pr:$_sha:$_crok" "$_told" \
+            2>/dev/null; then
+          _cr_covers "$_pr" "$_sha"
+          _cov=$?
+          _start="$(_w8_on "$_wt" "cr:#$_pr")"
+          if test "$_cov" = 0 && test -n "$_start"; then
+            wt-tell "$_wt" "w8:$(basename "$_wt"):$_start" \
+              "#$_pr CodeRabbit reviewed, no new threads, no agent session" \
+              "$(flow-lead is-it-good) CodeRabbit reviewed PR #$_pr at \
+$_sha and opened no new threads: the event your wt w8 --on cr:#$_pr \
+waited on. That w8 is over; carry on." \
+              && echo "$_wt	cr-head:$_pr:$_sha" >> "$_told" \
+              || _cov=2
+          elif test "$_cov" = 0; then
+            wt-tell "$_wt" "cr-head:$_pr:$_sha" \
+              "#$_pr CodeRabbit reviewed, no new threads, no agent session" \
+              "$(flow-lead is-it-good) CodeRabbit reviewed PR #$_pr at \
+$_sha and opened no new threads; its check passed. Carry on." \
+              || _cov=2
+          fi
+          test "$_cov" = 2 \
+            || echo "$_wt	cr-run:$_pr:$_sha:$_crok" >> "$_told"
         fi
         if test "$_stale" = stale; then
           wt-tell "$_wt" "stale:$_pr:$_sha" \
