@@ -236,5 +236,8 @@
       "`git push --force-with-lease` of the session's own feature branch after rewriting its history (rebase, amend, squash; never dev, main, master, staging or another person's branch)"
     ]
   },
-  "voiceEnabled": true
+  "voiceEnabled": true,
+  "env": {
+    "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"
+  }
 }
