@@ -24,10 +24,17 @@ CD = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
 END = '</cross-session-message>'
 
 
+def record(f):
+    """A session record's first JSON object: Claude Code can leave
+    junk after it ('}}', 12-07), which must not hide the chat."""
+    with open(f) as fh:
+        return json.JSONDecoder().raw_decode(fh.read().lstrip())[0]
+
+
 def session(sid):
     for f in glob.glob(os.path.join(CD, 'sessions', '*.json')):
         try:
-            d = json.load(open(f))
+            d = record(f)
             pid = int(os.path.basename(f)[:-5])
         except (OSError, ValueError):
             continue
