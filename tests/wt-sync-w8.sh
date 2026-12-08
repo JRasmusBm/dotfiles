@@ -3,7 +3,9 @@
 # tests/wt-sync-w8.sh [BIN] — scenarios for the overdue `wt w8` tells in
 # bin/wt-sync and the told-key check in bin/wt-tell (RAS-27: every
 # overdue w8 not yet told is told, old ones too; only a deadline since
-# the last run triggers the wt-cold --overdue ping). Nothing real is
+# the last run triggers the wt-cold --overdue ping; RAS-158: a `wt w8
+# --on <event>:#N` row lapses only at its ceiling, 3x the event's p90).
+# Nothing real is
 # touched: LOCAL_CONFIG and the repos are a temp dir, every command
 # they call (tmux and notify too) is a logging fake first on PATH. BIN
 # defaults to this checkout's bin/ (point it at another to compare).
@@ -107,6 +109,48 @@ check 'old told' 'test "$(queued old)" = 1'
 check 'both lead lines, joined on that one line' \
   'grep -q "	Lead one\. FREEZE two\. Your wt w8" "$_ub"'
 check 'no stray line' '! grep -qv "	w8:" "$_ub"'
+
+echo '# RAS-158: --on waits are held until their ceiling'
+: > "$_ub"; rm -f "$_w8/gone.waiting"
+{ _row cion "$(date -v+40M +%FT%H:%M)" 600 | sed 's/$/	ci:#7/'
+  _row crup "$(_ago 2M)" 700 | sed 's/$/	cr:#8/'; } > "$_w8/ice.waiting"
+_ago 10M > "$LOCAL_CONFIG/wt-w8-stamp"
+sync
+check 'a pending --on ci wait, 26 min in: not told' \
+  'test "$(queued cion)" = 0'
+check 'one past its ceiling: told' 'test "$(queued crup)" = 1'
+check 'it names the ceiling, not a guessed time' \
+  'grep -q "w8:crup:700	.*(ceiling .*--on cr:#8 hit its ceiling" "$_ub"'
+
+echo '# RAS-158: wt w8 --on writes the event and its ceiling'
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
+  GIT_CONFIG_VALUE_0=/dev/null
+git init -q "$_t/wr" && git -C "$_t/wr" commit -q --allow-empty -m init
+git -C "$_t/wr" worktree add -q -b fix/w "$_t/wr/.worktrees/w"
+printf '#!/bin/sh\nexit 1\n' > "$FAKE/bin/pr-push-check"
+chmod +x "$FAKE/bin/pr-push-check"
+_wf="$_w8/wr.waiting"
+(cd "$_t/wr/.worktrees/w" && PATH="$_path" "$_bin/wt" w8 --on ci:7) 2>/dev/null
+check 'the row carries its event, #-normalised' \
+  'awk -F "\t" '"'"'$1 == "w" && $7 == "ci:#7" && $4 == "CI on #7"'"'"' \
+    "$_wf" | grep -q .'
+check 'its deadline is 3x the CI p90 (66 min) away' \
+  '_d="$(cut -f3 "$_wf")"
+   test "$_d" = "$(date -v+66M +%FT%H:%M)" \
+     || test "$_d" = "$(date -v+65M +%FT%H:%M)"'
+(cd "$_t/wr/.worktrees/w" && PATH="$_path" "$_bin/wt" w8 --on cr:#7 "CR, #7") \
+  2>/dev/null
+check 'a new one replaces it, with its own what' \
+  'test "$(wc -l < "$_wf" | tr -d " ")" = 1 \
+    && grep -q "	CR, #7	.*	cr:#7$" "$_wf"'
+_wt8() { (cd "$_t/wr/.worktrees/w" && PATH="$_path" "$_bin/wt" w8 "$@") \
+  2>/dev/null; }
+_wt8 --on lint:#7
+check 'an unknown event is refused' 'test $? != 0'
+_wt8 30m "a reply"
+check 'the timed form still works, no event' \
+  'awk -F "\t" '"'"'$4 == "a reply" && $7 == ""'"'"' "$_wf" | grep -q .'
+rm -f "$_wf"
 
 echo '# wt-tell: a told w8 key whose row lingers'
 _r="$_t/r/ice/.worktrees/old"

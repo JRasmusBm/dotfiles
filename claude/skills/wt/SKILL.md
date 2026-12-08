@@ -35,9 +35,13 @@ agent. One tmux server, `default`, holds every session: never
 - Which wait: the flow skill's waiting node. `wt rb
   <worktree|ticket|#pr>` (never free text: nothing lifts it; a PR or
   a worktree's PR lifts it when it merges, closes or another PR
-  carries it), `wt w8
-  <estimate> "<what>"` (`wt w8 done` when it arrives; other tells
-  don't end it), `wt sz <when>` (nothing else schedules a wake-up).
+  carries it), `wt w8 --on ci|cr|merge|deploy:#N` (my PR's event:
+  wt-pr-watch's tell on CI green or a CodeRabbit review with no new
+  threads ends it, `wt merged` a merge, `wt w8 done` a deploy;
+  overdue only past 3x its
+  p90), `wt w8 <estimate> "<what>"` (`wt w8 done` when it arrives;
+  other tells don't end it), `wt sz <when>` (nothing else schedules
+  a wake-up).
 - My next step needs real focus (manual setup, a direction check):
   `wt fx "<what I must do>"`.
 - Park: `wt rt` team review, `wt rd` ready to deploy, `wt rp` prod

@@ -22,6 +22,10 @@
 #     the row is in my inbox).
 #   - the stale bot labelled it (it closes the PR 7 days later; once
 #     per head sha).
+#   - a `wt w8 --on ci:#N` waits on it and every check of the head
+#     commit passed, or a `--on cr:#N` and CodeRabbit reviewed the head
+#     with no new threads: the tell (key w8:<slug>:<start>, as wt-sync's
+#     at the ceiling) ends that w8 once read.
 # Conflicts with dev get no tell: a rebase goes stale as dev moves and
 # each force-push reruns CI, so the agent rebases only when it ships.
 # Checks done, CLEAN, not draft, based on dev, no "do not merge": pings
@@ -48,25 +52,30 @@ _me="$(timeout 20 gh api user --jq .login 2>/dev/null)" || exit 0
 # id for the log: "<check>=<job id>;...".
 _prs="$(timeout 60 gh pr list --state open --author @me --limit 100 \
   --json number,headRefName,headRefOid,latestReviews,statusCheckRollup,labels \
-  --jq 'def check: .name + (if (.workflowName // "") == "" then ""
+  --jq 'def check: (.name // .context) + (if (.workflowName // "") == "" then ""
       else " (\(.workflowName))" end);
+    def red: .conclusion == "FAILURE" or .state == "FAILURE"
+      or .state == "ERROR";
     .[] | [.number, .headRefName, .headRefOid,
-    ([.statusCheckRollup[]? | select(.conclusion == "FAILURE") | check]
+    ([.statusCheckRollup[]? | select(red) | check]
       | unique | join(",")),
-    ([.statusCheckRollup[]? | select(.status != null and .status != "COMPLETED")]
+    ([.statusCheckRollup[]? | select((.status // .state)
+        | IN("QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED",
+          "EXPECTED"))]
       | length),
     ([.latestReviews[]? | select(.author.login != "'"$_me"'"
         and (.author.login | test("coderabbit|bot$|\\[bot\\]$") | not))
       | .submittedAt]
       | max // ""),
     (if any(.labels[]?; .name == "stale") then "stale" else "" end),
-    ([.statusCheckRollup[]? | select(.conclusion == "FAILURE"
-        and (.name | test("'"$_fastre"'")))
+    ([.statusCheckRollup[]? | select(red
+        and ((.name // .context) | test("'"$_fastre"'")))
       | check + "=" + ([(.detailsUrl // "")
         | match("/job/([0-9]+)").captures[0].string][0] // "")]
       | unique | join(";")),
     ([.latestReviews[]? | select(.author.login | test("coderabbit"))
-      | .submittedAt] | max // "")]
+      | .submittedAt] | max // ""),
+    ([.statusCheckRollup[]?] | length)]
     | map(if . == "" then "-" else . end) | @tsv')" || exit 0
 
 # _errors <check>=<job id>;... — each failed job's error lines, the
@@ -88,6 +97,13 @@ _errors() {
       }'
     echo "(all of it: gh run view --job $_j --log-failed)"
   done
+}
+
+# _w8_on <worktree> <event> — the start of its `wt w8 --on <event>`,
+# if one waits.
+_w8_on() {
+  awk -F'\t' -v s="$(basename "$1")" -v e="$2" \
+    '$1 == s && $7 == e { print $5; exit }' "$_board.waiting" 2>/dev/null
 }
 
 # _coderabbit <worktree> <pr> <sha> — tell each CodeRabbit review of
@@ -124,6 +140,15 @@ _coderabbit() {
     _threads="$(printf '%s\n' "$_all" | awk -F'\t' -v i="$_id" \
       '$1 == i { print $3 }')"
     if test -z "$_threads"; then
+      _start="$(_w8_on "$1" "cr:#$2")"
+      if test -n "$_start" && ! wt-tell "$1" "w8:$(basename "$1"):$_start" \
+        "#$2 CodeRabbit reviewed, no new threads, no agent session" \
+        "$(flow-lead is-it-good) CodeRabbit reviewed PR #$2 at $3 and \
+opened no new threads: the event your wt w8 --on cr:#$2 waited on. \
+That w8 is over; carry on."; then
+        _rc=1
+        continue
+      fi
       echo "$1	cr:$2:$_id" >> "$_told"
       continue
     fi
@@ -179,7 +204,7 @@ git worktree list --porcelain | awk '
   | while IFS="$(printf '\t')" read -r _wt _branch; do
     printf '%s\n' "$_prs" | awk -F'\t' -v b="$_branch" '$2 == b' \
       | while IFS="$(printf '\t')" read -r _pr _ _sha _fail _pend _fb _stale \
-          _fast _cr; do
+          _fast _cr _checks; do
         _told_early="$(awk -F'\t' -v w="$_wt" -v k="$_pr:$_sha" \
           '$1 == w && $2 == k { print $3; exit }' "$_early" 2>/dev/null)"
         if test "$_fast" != - && test "$_pend" != 0 \
@@ -239,6 +264,13 @@ threads."
 it closes the PR 7 days later. Move it forward and push, or if it is no longer wanted, tell me why."
         fi
         test "$_fail" = - && test "$_pend" = 0 || continue
+        _start="$(_w8_on "$_wt" "ci:#$_pr")"
+        test -z "$_start" || test "$_checks" = 0 \
+          || wt-tell "$_wt" "w8:$(basename "$_wt"):$_start" \
+            "#$_pr CI green, no agent session" \
+            "$(flow-lead is-it-good) CI is green on PR #$_pr at $_sha: \
+the event your wt w8 --on ci:#$_pr waited on. That w8 is over; carry \
+on."
         ! grep -qxF "$_wt	merge-ping:$_pr:$_sha" "$_told" 2>/dev/null \
           || continue
         # pr list reports mergeStateStatus UNKNOWN until a view computes it.

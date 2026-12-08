@@ -8,7 +8,9 @@
 # and titles, once per review; RAS-126: from the 3rd round still
 # opening a Critical or Major, it asks "split it, or ship with
 # deferrals?" and pings me once per PR; RAS-134: a ping that never
-# reached my inbox is not counted, so the next such round pings). A temp repo with one worktree on
+# reached my inbox is not counted, so the next such round pings;
+# RAS-158: a `wt w8 --on ci:#N` ends on CI green, a `--on cr:#N` on a
+# CodeRabbit review with no new threads). A temp repo with one worktree on
 # branch b; gh and wt-tell are fakes first on PATH (gh answers `pr
 # list` by running its --jq over $FAKE/prs.json, and `api --paginate
 # .../pulls/<path>` over $FAKE/api/<path, / as _>.json, with jq; notify is
@@ -266,5 +268,57 @@ _review 508 s11; _thread 508 'Still major.' Major
 _run
 check 'asks the agent again' 'grep -q "round 7 on this PR" "$FAKE/tells"'
 check 'one ping per PR' 'test "$(pinged "#7:")" = 1'
+
+echo '# RAS-158: a wt w8 --on ci:#7 waits; CI runs, then goes green'
+unset CR
+_w8f="$LOCAL_CONFIG/worktrees/r.waiting"
+printf 'b\tb\t2099-01-01T00:00\tCI on #7\t4242\t%s\tci:#7\n' "$_t/r" \
+  > "$_w8f"
+_pr s20
+_run
+check 'no checks yet (just pushed): no tell' 'test ! -s "$FAKE/tells"'
+_pr s20 types:check-services:pass test:check-services:run
+_run
+check 'still running: no tell' 'test ! -s "$FAKE/tells"'
+_pr s20 types:check-services:pass test:check-services:pass
+_run
+check 'green: tells with the w8 key' 'test "$(told w8:b:4242)" = 1'
+check 'it says the w8 is over' \
+  'grep -q "CI is green on PR #7 at s20.*That w8 is over" "$FAKE/tells"'
+_run
+check 'once' 'test ! -s "$FAKE/tells"'
+# The real wt-tell, as it settles the read tell: no tmux, no Claude.
+mkdir -p "$FAKE/safe"
+for _c in notif tmux claude-pane run-slot; do
+  printf '#!/bin/sh\nexit 1\n' > "$FAKE/safe/$_c"; chmod +x "$FAKE/safe/$_c"
+done
+_r="$(awk -F'\t' '$2 == "w8:b:4242" { print $1 }' "$LOCAL_CONFIG/wt-told")"
+PATH="$FAKE/safe:$PATH" WT_TELL_NO_REVIVE=1 "$_bin/wt-tell" "$_r" \
+  w8:b:4242 '' p >/dev/null 2>&1
+check 'that tell ends the w8 (wt-tell: told, row dropped)' \
+  'test $? = 0 && ! grep -q "^b	" "$_w8f"'
+
+echo '# a timed w8 (no --on) on a green PR: no tell'
+printf 'b\tb\t2099-01-01T00:00\tCI on #7\t4343\t%s\n' "$_t/r" > "$_w8f"
+_pr s21 types:check-services:pass
+_run
+check 'no tell' 'test ! -s "$FAKE/tells"'
+
+echo '# a wt w8 --on cr:#7; CodeRabbit reviews the head, no new threads'
+printf 'b\tb\t2099-01-01T00:00\tCR on #7\t4444\t%s\tcr:#7\n' "$_t/r" \
+  > "$_w8f"
+export CR=2026-11-19T13:00:00Z TELL_DOWN=1
+_pr s22 test:check-services:run
+_review 520 s22; _thread 520 'Thanks' reply
+_run
+check 'no Claude takes it: nothing told' 'test ! -s "$FAKE/tells"'
+check 'and the review is not marked seen' \
+  '! grep -q "cr:7:520" "$LOCAL_CONFIG/wt-told"'
+unset TELL_DOWN
+_run
+check 'retried: tells with the w8 key' 'test "$(told w8:b:4444)" = 1'
+check 'it says no new threads' \
+  'grep -q "opened no new threads: the event" "$FAKE/tells"'
+check 'the review is marked seen' 'grep -q "cr:7:520" "$LOCAL_CONFIG/wt-told"'
 
 exit "$_fail"

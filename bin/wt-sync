@@ -81,7 +81,10 @@ fi
 # existed or a run that missed them. Each row once: the queue is
 # deduped and wt-tell ends a w8 once told (or skips one pending).
 # Only a deadline in (last run, now] is fresh: it alone triggers the
-# overdue ping below, so an old row doesn't re-ping every minute.
+# overdue ping below, so an old row doesn't re-ping every minute. A
+# `wt w8 --on` row (7th column, its PR event) is held while the event
+# is pending: its deadline is the event's ceiling, 3x its p90, and
+# wt-pr-watch's tell on the event ends it before then.
 _w8s="$LOCAL_CONFIG/wt-w8-stamp"
 _now="$(date +%FT%H:%M)"
 _w8_last="$(cat "$_w8s" 2>/dev/null)"
@@ -103,12 +106,16 @@ _w8_all="$(test -z "$_w8_files" || W8_REPOS="$_repos" \
       m = $6 != "" ? $6 : main[f]
       if (m == "") next
       dl = $3; sub(/T/, " ", dl)
+      w = $7 == "" ? "expected" : "ceiling"
+      by = $7 == "" ? "expected by" : "its ceiling"
+      e = $7 == "" ? "deadline passed" : "--on " $7 " hit its ceiling " \
+        "(3x its p90) with no tell of the event"
       printf "%d\t%s/.worktrees/%s\tw8:%s:%s\tOverdue: %s waited on %s " \
-        "(expected %s)\t%s Your wt w8 deadline passed: you waited on %s, " \
-        "expected by %s. Check on it now. If it arrived, carry on " \
-        "(wt ip). If not, find out why, then wt w8 a new estimate, or " \
-        "tell me what blocks it.\t%s\n", (a != "" && $3 > a), m, $1, $1,
-        $5, $1, $4, dl, lead, $4, dl, t
+        "(%s %s)\t%s Your wt w8 %s: you waited on %s, %s %s. Check " \
+        "on it now. If it arrived, carry on (wt ip). If not, find out " \
+        "why, then wt w8 a new estimate, or tell me what blocks it.\t%s\n",
+        (a != "" && $3 > a), m, $1, $1, $5, $1, $4, w, dl, lead, e, $4, by,
+        dl, t
     }' "$_boards"/*.waiting)"
 # First column: 1 = fresh. The queue line is the rest.
 printf '%s\n' "$_w8_all" | cut -f2- | while IFS= read -r _l; do
