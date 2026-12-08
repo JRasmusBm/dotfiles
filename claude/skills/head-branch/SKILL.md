@@ -33,15 +33,19 @@ helps or hurts.
   doc), and route what he OKs to the right child PR.
 - Children ship only on his explicit word. That's the point of head:
   testing stays cheap because each child gets ship-ready in parallel
-  (green, reviewed, threads resolved or deferred with
-  `defer-threads`) while he tries it on head, then he evaluates it
-  and says ship. An OK on a design call is not that word.
+  (green, reviewed by local agents, still a draft) while he tries it
+  on head, then he evaluates it and says ship. A paid bot reviewer
+  (CodeRabbit) sees it only after the word: the word marks it ready,
+  and its threads get resolved or deferred with `defer-threads` then.
+  An OK on a design call is not that word.
 - Answer his questions with your own view. Change course only on a
   decision.
 - His inbox is not for children. Their pings (done, stalled, an ask,
   a red check) come to you as tells. Handle them: brief or answer the
-  child's agent, get it ship-ready, keep its row's State true. Bring
-  him only what needs him, on the Now line, and end your turn asking.
+  child's agent, get it ship-ready, keep its row's State true. What
+  needs him goes in the doc's "Waiting on you" list, each item
+  readable cold (what it is, its PR or ticket link). A turn names only
+  what is new for him, never the whole list again.
 - When you bring him the ship asks, give the ready list: one line per
   child that is green and on head, `#PR (TICKET), what it does: what
   his try needs`. A child still building is left off until it is
@@ -54,7 +58,10 @@ Lines are at most 72 chars, so it reads in his editor.
 
 ```
 # ABC-100: <area> head, small fixes, each shipped on its own
-Now: waiting on jrb: <what>; building <what>
+Now: <count> calls wait on him; building <what>
+
+## Waiting on you
+1. <ask, readable cold> <PR or ticket link>
 
 ## In flight (git log --oneline origin/<base>..HEAD)
 
