@@ -123,10 +123,21 @@ check "claude-msg not called" 'test ! -s "$FAKE/msg"'
 check "wt-told not written" 'test ! -s "$LOCAL_CONFIG/wt-told"'
 FAKE_GATE_RC=0
 
-echo "== 4. busy chat, socket refuses"
+# RAS-159: a refused claude-msg exited 1 and wt-sync retried it
+# silently each minute (exp-1912: idle 12-07 16:15 on).
+echo "== 4. busy chat, socket refuses: not delivered, loudly, once"
 fresh; status busy; FAKE_MSG_RC=1; export FAKE_MSG_RC; tell k4
-check "exits 1" 'test "$_rc" = 1'
-check "nothing recorded" 'test ! -s "$LOCAL_CONFIG/wt-told"'
+check "exits 0: no retry" 'test "$_rc" = 0'
+check "not sent" '! sent k4'
+check "stderr names the chat" 'grep -q "could not hand it to chat $_sid" "$_t/err"'
+check "pinged me once, naming the chat" \
+  'test "$(grep -c "chat $_sid" "$FAKE/pinged")" = 1'
+tell k4
+check "again: no second ping" 'test "$(grep -c . "$FAKE/pinged")" = 1'
+fresh; status busy; RUN_SLOT_PENDING=1 WT_TELL_FROM=%77 tell k4
+check "queued: settled" 'test "$_rc" = 0'
+check "queued: its sender is told (fallback ping)" \
+  'grep -q "Your wt-tell k4 to w, queued earlier, was not delivered" "$FAKE/pinged"'
 FAKE_MSG_RC=0
 
 echo "== 5. once per key"

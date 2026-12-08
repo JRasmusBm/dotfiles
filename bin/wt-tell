@@ -21,8 +21,8 @@
 # (if any) once; a queued tell that ends there tells its sender's
 # chat (the caller's $TMUX_PANE, kept as WT_TELL_FROM), else that
 # pane. A busy Claude gets it as a Claude Code message, queued till
-# its next turn (claude-msg); exit 1
-# only when nothing took it. Taken is not told: the tell stays pending
+# its next turn (claude-msg); one claude-msg refuses is not delivered
+# (as above, the ping naming the chat and why) and exit 0: no retry. Taken is not told: the tell stays pending
 # (w8, wt-told, inbox row) in $LOCAL_CONFIG/wt-tell-sent until the
 # chat's transcript shows it read, and `wt-tell --settle` (wt-sync,
 # each minute) ends it then. A Remote Control "isn't connected" dialog
@@ -81,6 +81,16 @@ _read() {
     -maxdepth 2 -name "$1.jsonl" 2>/dev/null | head -1)"
   test -n "$_tr" && grep -qF "\"msg_id\":\"$2\"" "$_tr"
 }
+# Chat $1 is busy. One session record at a time, its first object:
+# Claude Code can leave junk after it ('}}', 12-07), and one bad
+# record must not hide this chat nor any other.
+_busy() {
+  for _f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/sessions/*.json; do
+    jq -n --arg s "$1" \
+      'input | select(.sessionId == $s and .status == "busy") | 1' \
+      "$_f" 2>/dev/null
+  done | grep -q .
+}
 _rc_close() {
   claude-rc-dialog "$1" 2>/dev/null || return 0
   tmux send-keys -t "$1" Escape
@@ -105,8 +115,7 @@ _settle() {
   _rc_close "$_p"
   _s="$6"
   if test "$_s" = 0 && test "$(( $(date +%s) - $5 ))" -ge 600 \
-    && ! jq -e --arg s "$3" 'select(.sessionId == $s and .status == "busy")' \
-      "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/sessions/*.json >/dev/null 2>&1
+    && ! _busy "$3"
   then
     _s=1
     ( { cd "$_root" 2>/dev/null || cd "${_root%%/.worktrees/*}"; } \
@@ -287,11 +296,9 @@ if test -n "$_revive"; then
   _pend
   exit
 fi
-# Not delivered: the sender learns it (stderr now; a queued tell's
-# sender, its pane), I get <ping> once (none if it is empty).
-if test -z "$_pane"; then
-  test -d "$_root" || _why="${_why:-its worktree $_root is gone}"
-  _why="${_why:-no Claude runs in $_slug}"
+# Not delivered ($_why): the sender learns it (stderr now; a queued
+# tell's sender, its pane), I get <ping> once (none if it is empty).
+_undelivered() {
   if ! grep -qxF "$_root	ping:$_key" "$_told" 2>/dev/null; then
     echo "$_root	ping:$_key" >> "$_told"
     _w8_done
@@ -310,6 +317,11 @@ delivered: $_why.${_msg:+ Rasmus got its ping instead.}"
   fi
   echo "wt-tell: not delivered to $_slug ($_key): $_why" \
     "${_msg:+(pinged Rasmus instead)}" >&2
+}
+if test -z "$_pane"; then
+  test -d "$_root" || _why="${_why:-its worktree $_root is gone}"
+  _why="${_why:-no Claude runs in $_slug}"
+  _undelivered
   # A pending run is settled: it can't be delivered now.
   test -n "$_pending"
   exit
@@ -325,10 +337,7 @@ fi
 _chat="$(claude-pane of "$_pane" 2>/dev/null)" || _chat=""
 _chat="${_chat:-$_sid}"
 test -n "$_chat" || exit 1
-if ! jq -e --arg s "$_chat" \
-  'select(.sessionId == $s and .status == "busy")' \
-  "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/sessions/*.json >/dev/null 2>&1
-then
+if ! _busy "$_chat"; then
   _gate "tell:$(basename "$_root"):$_key" || {
     test -z "$_pending" || exit 1
     echo "queued: run-slot tells $_slug once there is room"
@@ -336,7 +345,14 @@ then
   }
 fi
 _rc_close "$_pane"
-_mid="$(claude-msg "$_chat" "$_prompt$(_w8_open)")" || exit 1
+# Its socket refused it, or its record is unreadable: retrying won't
+# help, so it is not delivered, loudly, once, and nobody retries.
+_mid="$(claude-msg "$_chat" "$_prompt$(_w8_open)")" || {
+  _why="claude-msg could not hand it to chat $_chat"
+  _msg="${_msg:+$_msg: }not delivered: $_why"
+  _undelivered
+  exit 0
+}
 _lock
 printf '%s\t%s\t%s\t%s\t%s\t0\n' "$_root" "$_key" "$_chat" "$_mid" \
   "$(date +%s)" >> "$_sent"

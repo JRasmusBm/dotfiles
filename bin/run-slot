@@ -205,7 +205,8 @@ def sessions():
             continue
         try:
             with open(f) as fh:
-                s = json.load(fh)
+                # Its first object: Claude Code can leave junk after it.
+                s = json.JSONDecoder().raw_decode(fh.read().lstrip())[0]
         except (OSError, ValueError):
             continue
         s['pid'] = int(pid)
