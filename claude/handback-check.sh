@@ -105,7 +105,7 @@ promise() {
   done
   live_background && return 0
 
-  block "promise: $phrase" "You promised later work (\"$phrase\") but nothing brings you back: no wt w8, wt sz or wt rb on this worktree and no background agent or shell running. Do it now if you can. Otherwise set what wakes you (wt w8 <estimate> \"<what>\" for an event, wt sz <when> for a time, wt rb <ticket> for another PR), then end the turn."
+  block "promise: $phrase" "You promised later work (\"$phrase\") but nothing brings you back: no wt w8, wt sz or wt rb on this worktree and no background agent or shell running. Do it now if you can. Otherwise set what wakes you (wt w8 --on ci|cr|merge|deploy:#N for a PR event, wt w8 <estimate> \"<what>\" for another event, wt sz <when> for a time, wt rb <ticket> for another PR), then end the turn."
 }
 
 # --- wait on a PR with no rb ---------------------------------------
@@ -126,11 +126,12 @@ pr_wait() {
       END { exit !f }' "$board.blocked" && return 0
     # A w8 that names it (its own CI, say): a deadline someone checks.
     [ -f "$board.waiting" ] && awk -F '\t' -v s="$slug" -v n="$n" '
-      $1 == s && $4 ~ "#" n "([^0-9]|$)" { f = 1 } END { exit !f }' \
+      $1 == s && ($4 ~ "#" n "([^0-9]|$)" || $7 ~ ":#" n "$") { f = 1 }
+      END { exit !f }' \
       "$board.waiting" && return 0
   done
   n=$(head -1 <<<"$prs")
-  block "pr-wait: $phrase" "You wait on a PR (\"$phrase\") but no wt rb is set on it. A w8 only fires at its deadline and wt merged only on merge: run wt rb #$n, which wakes you when it merges, closes, or another PR carries it (a wt w8 naming #$n for your own PR's CI). Then end the turn."
+  block "pr-wait: $phrase" "You wait on a PR (\"$phrase\") but no wt rb is set on it. A w8 only fires at its deadline and wt merged only on merge: run wt rb #$n, which wakes you when it merges, closes, or another PR carries it (a wt w8 --on ci:#$n or cr:#$n for your own PR's CI or review). Then end the turn."
 }
 
 # --- CI running, no wait --------------------------------------------
@@ -149,7 +150,7 @@ ci_wait() {
       | select((.status // .state) | test("^(IN_PROGRESS|QUEUED|PENDING|WAITING|EXPECTED)$"))]
       | length)"' 2>/dev/null)
   [ "${run##* }" -gt 0 ] 2>/dev/null || return 0
-  block "ci-wait: #${run% *}" "CI still runs on #${run% *} and nothing brings you back when it ends: no wt w8, wt sz or wt rb on this worktree and no background agent or shell. Set wt w8 <estimate> \"CI on #${run% *}\" (wt-pr-watch tells you if it goes red; the deadline brings you back to see it green), then end the turn."
+  block "ci-wait: #${run% *}" "CI still runs on #${run% *} and nothing brings you back when it ends: no wt w8, wt sz or wt rb on this worktree and no background agent or shell. Set wt w8 --on ci:#${run% *} (wt-pr-watch tells you when it goes green or red; only a ceiling of 3x CI's p90 makes it overdue), then end the turn."
 }
 
 handback

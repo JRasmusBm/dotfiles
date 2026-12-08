@@ -126,8 +126,9 @@ _board_has_section() {
 
 # What each waiting worktree waits on and until when (`wt w8`):
 # slug<TAB>branch<TAB>deadline (YYYY-MM-DDTHH:MM)<TAB>what<TAB>start
-# <TAB>main checkout. wt-sync reads the checkout to tell the agent at
-# the deadline, so a repo outside its list is told too.
+# <TAB>main checkout<TAB>event (`ci:#N`, `--on`; empty or absent on a
+# timed wait). wt-sync reads the checkout to tell the agent at the
+# deadline, so a repo outside its list is told too.
 _waiting_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).waiting"
 }
@@ -1533,15 +1534,22 @@ _wt_snooze() {
 
 # The current worktree waits on <what> (a deploy, CI, a review, a
 # colleague's answer) until <when>: a duration (`1h`, `30m`, `+2
-# hours`) or a time (`15:30`, `tomorrow 9am`). Until then `wt-cold`
-# counts it WAITING and sends no stalled ping. Within a minute of the
-# deadline, at any hour and after a reboot too, wt-sync tells its agent
-# to check now (wt-tell, retried); until that lands the row is STALLED
-# with "overdue: <what>" (wt-cold --overdue, listed repos). `wt w8
-# done` (the event arrived), `ip`, `rt`, `rd`, `rp`, `ra`, `sz`, `done`,
-# `rm` and its deadline tell end the wait; any other tell leaves it
-# open and reminds the agent of it. A wait on CI or a review is refused
-# while the branch's PR conflicts with its base (pr-push-check).
+# hours`) or a time (`15:30`, `tomorrow 9am`). `--on <event>:#N` waits
+# on PR #N's event instead (ci, cr, merge, deploy; <what> defaults to
+# it): it ends on the event, and its deadline is a ceiling of 3x that
+# event's p90 (_w8_p90). wt-pr-watch tells the agent on CI green
+# (`ci`) and on a CodeRabbit review of the head with no new threads
+# (`cr`), and that tell ends the wait; `wt merged` ends a `merge` one;
+# a `deploy` one ends on `wt w8 done`, else its ceiling. Until then
+# `wt-cold` counts it WAITING and sends no stalled ping. Within a
+# minute of the deadline, at any hour and after a reboot too, wt-sync
+# tells its agent to check now (wt-tell, retried); until that lands
+# the row is STALLED with "overdue: <what>" (wt-cold --overdue, listed
+# repos). `wt w8 done` (the event arrived), `ip`, `rt`, `rd`, `rp`,
+# `ra`, `sz`, `done`, `rm` and its deadline tell end the wait; any
+# other tell leaves it open and reminds the agent of it. A wait on CI
+# or a review is refused while the branch's PR conflicts with its base
+# (pr-push-check).
 _wt_w8() {
   _require_worktree
   _self="$(basename "$(git rev-parse --show-toplevel)")"
@@ -1550,8 +1558,20 @@ _wt_w8() {
     echo "wt: done waiting" >&2
     return 0
   fi
+  _on=""
+  if test "${1:-}" = --on; then
+    _on="$(printf '%s' "${2:-}" \
+      | sed -nE 's/^(ci|cr|merge|deploy):#?([0-9]+)$/\1:#\2/p')"
+    if test -z "$_on"; then
+      echo "wt: usage: wt w8 --on ci|cr|merge|deploy:#N [\"<what>\"]" >&2
+      exit 1
+    fi
+    set -- "+$(( 3 * $(_w8_p90 "${_on%%:*}") )) minutes" \
+      "${3:-$(_w8_what "$_on")}"
+  fi
   if test -z "${1:-}" || test -z "${2:-}"; then
-    echo "wt: usage: wt w8 <1h|30m|15:30|...> \"<what>\" | wt w8 done" >&2
+    echo "wt: usage: wt w8 <1h|30m|15:30|...> \"<what>\"" \
+      "| wt w8 --on ci|cr|merge|deploy:#N [\"<what>\"] | wt w8 done" >&2
     exit 1
   fi
   # A wait on me hides my question as WAITING, so wt-cold never
@@ -1564,9 +1584,10 @@ _wt_w8() {
   fi
   # GitHub runs no CI and no review on a PR that conflicts with its
   # base: a wait on either would never end.
-  if printf '%s' "$2" | grep -qiE \
-    '(^|[^[:alnum:]])(ci|checks?|reviews?|coderabbit|re-?review)([^[:alnum:]]|$)' \
-    && _c="$(pr-push-check conflicts)"; then
+  if { case "$_on" in ci:*|cr:*) true ;; *) false ;; esac \
+    || printf '%s' "$2" | grep -qiE \
+    '(^|[^[:alnum:]])(ci|checks?|reviews?|coderabbit|re-?review)([^[:alnum:]]|$)'
+    } && _c="$(pr-push-check conflicts)"; then
     echo "wt: PR ${_c% *} conflicts with ${_c#* }: no CI or review runs" \
       "until you rebase on it and push" >&2
     exit 1
@@ -1583,11 +1604,38 @@ _wt_w8() {
     exit 1
   fi
   _w8_drop "$_self"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_self" \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_self" \
     "$(git branch --show-current)" "$_until" \
     "$(printf '%s' "$2" | tr '\t\n' '  ')" "$(date +%s)" "$(_main_root)" \
-    >> "$(_waiting_file)"
-  echo "wt: waiting on $2 until $(echo "$_until" | tr T ' ')" >&2
+    "$_on" >> "$(_waiting_file)"
+  if test -n "$_on"; then
+    echo "wt: waiting on $2 (ceiling $(echo "$_until" | tr T ' '))" >&2
+  else
+    echo "wt: waiting on $2 until $(echo "$_until" | tr T ' ')" >&2
+  fi
+}
+
+# Minutes by which 9 in 10 of a PR event come (12-08 sample): CI 22
+# from push (132 head commits, p50 17); a CodeRabbit review 30 from
+# push (commit dates gave 68, inflated by rebased commits; p50 17); a
+# merge through the queue 60 (no data); a production deploy 90 after
+# the merge (the ship queue's run; the next deploy at all: 29).
+_w8_p90() {
+  case "$1" in
+    ci) echo 22 ;;
+    cr) echo 30 ;;
+    merge) echo 60 ;;
+    deploy) echo 90 ;;
+  esac
+}
+
+_w8_what() {
+  case "${1%%:*}" in
+    ci) echo "CI on ${1#*:}" ;;
+    cr) echo "CodeRabbit's review of ${1#*:}" ;;
+    merge) echo "${1#*:} merged" ;;
+    deploy) echo "${1#*:} deployed" ;;
+  esac
 }
 
 # Pin the current worktree to Alt-N (`tsp pin`), as
@@ -2063,14 +2111,20 @@ case "${1:-}" in
       *:y) _wt_park 'PROD REVIEW' 'Needs live verification' ;;
       *) _wt_park 'READY TO DEPLOY' 'Ready to deploy' ;;
     esac
+    # The merge a `wt w8 --on merge:#N` waits on.
+    _wf="$(_waiting_file)"
+    test ! -f "$_wf" || awk -F '\t' -v s="$(basename \
+      "$(git rev-parse --show-toplevel)")" '!($1 == s && $7 ~ /^merge:/)' \
+      "$_wf" | sponge "$_wf"
     # Parking ends any wait, so a merge that
     # still has a deploy ahead leaves the agent waiting with nothing
-    # to wake it: wait on the deploy here (90m, the ship queue's
-    # usual run) instead of trusting every agent to remember.
+    # to wake it: wait on the deploy here instead of trusting every
+    # agent to remember.
     if test "$_m_ship" = y && ! awk -F '\t' -v s="$(basename \
       "$(git rev-parse --show-toplevel)")" '$1 == s { f = 1 }
       END { exit !f }' "$(_waiting_file)" 2>/dev/null; then
-      _wt_w8 90m "PR #$_m_pr deploy to production, then verify it live"
+      _wt_w8 --on "deploy:#$_m_pr" \
+        "PR #$_m_pr deploy to production, then verify it live"
     fi
     _unblock_dependents "$(basename "$(git rev-parse --show-toplevel)")" \
       merged

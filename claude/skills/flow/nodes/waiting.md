@@ -14,12 +14,16 @@ nobody ends: which one did I set?
 - Waiting on another ticket or PR? Check its status, then `wt rb
   <ticket|#pr>`: I get told when it ships, closes, or another PR
   carries it.
+- Waiting on my PR's CI, CodeRabbit review, merge or deploy? `wt w8
+  --on ci|cr|merge|deploy:#N`: the event ends it (ci/cr: wt-pr-watch's
+  tell; merge: `wt merged`; deploy: `wt w8 done`), not a guessed
+  time, and only a ceiling of 3x its p90 makes it overdue.
 - Waiting on something else that isn't Rasmus? Then `wt w8 <deadline>
   "<what>"`, so the wait has an end someone checks. `<what>` names
   the event, not the step after it: that step gets decided fresh
   when it arrives. The deadline is when it should be over, not a
-  safe margin: a bot reply or review in 10 min, CI in its usual
-  run time. A deadline twice too long is Rasmus asking me instead.
+  safe margin: a bot reply in 10 min. A deadline twice too long is
+  Rasmus asking me instead.
 - Did what I asked already answer? A bot or person may have replied
   "won't do that" to my request: read the reply before waiting on
   it, and never repeat a request it already declined.

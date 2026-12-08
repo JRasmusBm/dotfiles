@@ -29,10 +29,11 @@ Each item is in exactly one state, checked in this order:
            Never pinged: --ping / --sync move it (`wt settle`),
            logged like REMOVED
   SNOOZED  `wt sz` until a date, or BLOCKED on a worktree that is
-  WAITING  `wt w8 <when> "<what>"` before its deadline (an agent may
-           poll meanwhile); or the agent waits on a background agent
-           or shell, for up to 60 minutes (no cap while a subagent
-           keeps writing its transcript)
+  WAITING  `wt w8 <when> "<what>"` before its deadline, `wt w8 --on
+           <event>:#N` before its ceiling (an agent may poll
+           meanwhile); or the agent waits on a background agent or
+           shell, for up to 60 minutes (no cap while a subagent keeps
+           writing its transcript)
   ACTIVE   a Claude agent of the worktree is mid-turn, unless its pane
            and branch haven't changed for 60 minutes (spinning)
   STALLED  everything else, waiting on me included:
@@ -543,8 +544,9 @@ def judge(b, it, st, seen=()):
             it.update(state='WAITING', why=f'on {w8[3]} until {hm(dl)}')
             s['moved'] = NOW
             return
+        exp = 'ceiling' if len(w8) > 6 and w8[6] else 'expected'
         it.update(state='STALLED', since=dl, now=True, w8=True,
-                  why=f'overdue: {w8[3]} (expected {hm(dl)}): investigate')
+                  why=f'overdue: {w8[3]} ({exp} {hm(dl)}): investigate')
         return
 
     path = it['path']
