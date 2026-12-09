@@ -11,7 +11,8 @@
 #   holds gets the diff once (per change per chat) and a nudge to run
 #   it again.
 # - After a compaction (SessionStart, source compact): the stale copy
-#   is back, so the current text goes in, every time.
+#   is back, so it says to run the skill again, every time (the fresh
+#   load has no size cap; hook output over ~10KB is cut to a preview).
 #
 # Stale = the copy in the transcript is an earlier committed version of
 # SKILL.md than HEAD's (outside git: it differs from the file).
@@ -60,7 +61,7 @@ lines | grep -vF '"invoked_skills"' |
 
 body() { awk 'NR==1 && /^---$/ {f=1; next} f && /^---$/ {f=0; next} !f' "$1"; }
 
-out=""
+out="" names=""
 while IFS=$'\t' read -r dir b64; do
   file="$dir/SKILL.md"
   [ -f "$file" ] || continue
@@ -93,21 +94,26 @@ while IFS=$'\t' read -r dir b64; do
     grep -qxF "$dir $hash" "$state" 2>/dev/null && continue
     d=$(diff -u -B --label "your copy" --label "SKILL.md now" \
       "$tmp/old" "$tmp/new")
-    if [ "$(wc -l <<<"$d")" -gt 120 ]; then
-      d="(diff too large; current text)"$'\n'$(cat "$tmp/new")
-    fi
     out+="Skill $name changed since this chat loaded it"
-    out+="${why:+ (commits: $(tr '\n' ';' <<<"$why" | sed 's/;$//'))}."
-    out+=$'\n'"\`\`\`diff"$'\n'"$d"$'\n'"\`\`\`"$'\n'
-    out+="Run Skill($name) again before your next step."$'\n\n'
-  else
-    out+="Skill $name: the copy re-attached above is stale (SKILL.md"
-    out+=" changed since this chat first loaded it). Follow this current"
-    out+=" text instead:"$'\n'"<skill name=\"$name\">"$'\n'
-    out+="$(cat "$tmp/new")"$'\n'"</skill>"$'\n\n'
+    out+="${why:+ ($(head -3 <<<"$why" | tr '\n' ';' | sed 's/;$//'))}."
+    # Claude Code swaps hook output over ~10KB for a 2KB preview and a
+    # path, so diffs go in only while they fit.
+    if [ $((${#out} + ${#d})) -lt 6000 ]; then
+      out+=$'\n'"\`\`\`diff"$'\n'"$d"$'\n'"\`\`\`"
+    fi
+    out+=$'\n'
   fi
+  names+="${names:+, }Skill($name)"
   echo "$dir $hash" >>"$state"
 done <"$tmp/bases"
 
-[ -n "$out" ] && printf '%s' "$out"
+[ -n "$names" ] || exit 0
+if [ "$mode" = prompt ]; then
+  printf '%sRun %s again before your next step: your copy is stale.\n' \
+    "$out" "$names"
+else
+  printf '%s %s %s\n' "The skill copies re-attached above are stale" \
+    "(SKILL.md changed since this chat first loaded them). Run $names" \
+    "again before your next step: the fresh load replaces them."
+fi
 exit 0

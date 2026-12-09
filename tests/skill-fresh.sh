@@ -2,7 +2,7 @@
 #
 # tests/skill-fresh.sh [HOOK] — scenarios for claude/skill-fresh.sh: a
 # chat whose skill changed after it loaded it gets the diff once at its
-# next prompt and the current text after each compaction; a chat on the
+# next prompt and a nudge to run it again after each compaction; on the
 # current text, or one that never loaded the skill, gets nothing. Fake
 # transcripts and a throwaway git repo; nothing real is touched.
 
@@ -81,11 +81,10 @@ check "a chat that ran the skill again gets nothing at a prompt" \
   '[ -z "$(run b "$_t/compacted.jsonl")" ]'
 compact 2026-12-05T09:00:00Z >> "$_t/compacted.jsonl"
 out=$(run b "$_t/compacted.jsonl" compact)
-check "after a compaction it gets the current text" \
-  'printf %s "$out" | grep -q "<skill name=\"demo\">" &&
-   printf %s "$out" | grep -q "^Ask only when something is new"'
+check "after a compaction it is told to run the skill again" \
+  'printf %s "$out" | grep -q "stale.*Run Skill(demo) again"'
 check "... and again after the next compaction" \
-  'run b "$_t/compacted.jsonl" compact | grep -q "<skill name=\"demo\">"'
+  'run b "$_t/compacted.jsonl" compact | grep -q "Run Skill(demo) again"'
 check "... but not again at the prompt after it" \
   '[ -z "$(run b "$_t/compacted.jsonl")" ]'
 
@@ -114,5 +113,12 @@ GIT_COMMITTER_DATE=2026-12-07T10:00:00Z git -C "$_t/repo" \
   -c user.name=t -c user.email=t@t commit -qm v3
 check "a commit dated before the copy but pulled after: the diff" \
   'run e "$_t/lag.jsonl" | grep -q "^+v3."'
+
+# A diff too big for Claude Code's ~10KB hook output cap: left out.
+{ printf -- '---\nname: demo\n---\n\n'; seq 1 3000; } > "$_s/SKILL.md"
+git -C "$_t/repo" -c user.name=t -c user.email=t@t commit -qam huge
+out=$(run f "$_t/lag.jsonl")
+check "a huge diff is left out, the nudge stays" \
+  '[ ${#out} -lt 9000 ] && printf %s "$out" | grep -q "Run Skill(demo) again"'
 
 exit $_fail
