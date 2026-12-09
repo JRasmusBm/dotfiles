@@ -1,9 +1,11 @@
 -- Cmd+Shift+D starts recording; Esc submits (transcribes and pastes);
 -- Cmd+Shift+D again aborts. Transcription runs locally with whisper.cpp,
 -- its VAD drops silence, so a recording with no speech aborts too.
--- While recording, ffmpeg also cuts CHUNK_SECONDS chunks; each finished
--- chunk is transcribed into a live preview panel. The pasted text comes
--- from one pass over the whole recording: chunk cuts split words.
+-- While recording, ffmpeg also cuts CHUNK_SECONDS chunks; the newest
+-- finished chunk is transcribed with PREVIEW_MODEL into a live preview
+-- panel, and chunks it fell behind on show as "…". The pasted text
+-- comes from one MODEL pass over the whole recording: chunk cuts split
+-- words.
 -- Voice: wakeword/listen.py (openWakeWord, local) runs while unmuted.
 -- Saying "Skalman" acts like Cmd+Shift+D, "Kör hårt" like Esc (its
 -- audio is cut off before transcribing), "Avbryt" aborts.
@@ -17,12 +19,14 @@ local FFMPEG = "/opt/homebrew/bin/ffmpeg"
 local WHISPER = "/opt/homebrew/bin/whisper-cli"
 local MODELS = os.getenv("HOME") .. "/.local/share/whisper/"
 local MODEL = MODELS .. "ggml-large-v3-turbo-q5_0.bin"
+local PREVIEW_MODEL = MODELS .. "ggml-small.en-q5_1.bin"
 local VAD_MODEL = MODELS .. "ggml-silero-v5.1.2.bin"
 local DIR = (os.getenv("TMPDIR") or "/tmp/") .. "dictation/"
 local WAV = DIR .. "full.wav"
 local CUT_WAV = DIR .. "cut.wav"
--- A chunk takes ~0.9s, so 2s chunks keep up. Don't shrink Whisper's
--- audio window (-ac) to speed it up: chunks then repeat and garble.
+-- A chunk takes ~0.6s on PREVIEW_MODEL (~1.2s on MODEL), so 2s chunks
+-- keep up even under load. Don't shrink Whisper's audio window (-ac)
+-- to speed it up: chunks then repeat and garble.
 local CHUNK_SECONDS = 2
 local POLL_SECONDS = 0.25
 local PREVIEW_CHARS = 400
@@ -121,9 +125,9 @@ local function trim(s)
 end
 
 -- Greedy decoding (-bs 1 -bo 1): beam search costs ~0.5s per call.
-local function whisper(file, prompt, callback)
+local function whisper(model, file, prompt, callback)
   local args = {
-    "-m", MODEL, "--vad", "-vm", VAD_MODEL, "-bs", "1", "-bo", "1",
+    "-m", model, "--vad", "-vm", VAD_MODEL, "-bs", "1", "-bo", "1",
     "-l", "en", "-nt", "-np", "-f", file,
   }
   if prompt ~= "" then
@@ -230,17 +234,27 @@ local function paste(text)
   end)
 end
 
--- A chunk is finished once ffmpeg has started the next one.
+-- A chunk is finished once ffmpeg has started the next one. Behind,
+-- only the newest finished chunk is transcribed.
 local function pollChunks()
   if state ~= "recording" or chunkTask then
     return
   end
-  if not hs.fs.attributes(chunkPath(nextChunk + 1)) then
+  local newest = nextChunk - 1
+  while hs.fs.attributes(chunkPath(newest + 2)) do
+    newest = newest + 1
+  end
+  if newest < nextChunk then
     return
   end
-  local file = chunkPath(nextChunk)
-  nextChunk = nextChunk + 1
-  chunkTask = whisper(file, preview:sub(-200), function(code, text)
+  if newest > nextChunk then
+    preview = trim(preview .. " …")
+    showPanel(RECORDING, preview)
+  end
+  local file = chunkPath(newest)
+  nextChunk = newest + 1
+  local prompt = preview:gsub(" ?…", ""):sub(-200)
+  chunkTask = whisper(PREVIEW_MODEL, file, prompt, function(code, text)
     chunkTask = nil
     if state ~= "recording" then
       return
@@ -254,7 +268,7 @@ local function pollChunks()
 end
 
 local function transcribe(file)
-  finalTask = whisper(file, "", function(code, text)
+  finalTask = whisper(MODEL, file, "", function(code, text)
     if state ~= "transcribing" then
       return
     end
