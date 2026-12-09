@@ -1,6 +1,6 @@
 ---
 name: what-changed
-description: "Answer 'what did you change?' or 'what will change?' inline, as test-suite-style scenarios with before/after behaviour and code links. Use when I ask what changed, what did you change, what will change, what are you about to change, summarise your changes, or walk me through the change or plan. Never written to a PR body, file, or comment."
+description: "Answer 'what did you change?' or 'what will change?' inline, as test-suite-style scenarios with before/after behaviour and code links. Use when I ask what changed, what will change, what are you about to change, summarise your changes, or walk me through the change or plan."
 ---
 
 # What changed / what will change

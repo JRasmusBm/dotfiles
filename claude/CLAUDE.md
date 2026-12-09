@@ -5,7 +5,8 @@ agents encounter and how I would reason about them. Refer to it frequently
 as the main reference for how I would do things. When you learn something
 worth remembering, read flow's learned-something node.
 
-Prefer working with subagents to reduce context and to avoid blocking in the main thread - it should always be responsive.
+Prefer working with subagents to reduce context and to avoid
+blocking in the main thread - it should always be responsive.
 
 ## Identity
 
@@ -15,7 +16,8 @@ Tools: Neovim, Zsh, Alacritty, macOS, Hammerspoon.
 
 ## Working Style
 
-Be proactive, not permission-seeking. Make changes first, ask later. Don't ask "Want me to do X?" — just do it.
+Be proactive, not permission-seeking. Make changes first, ask
+later. Don't ask "Want me to do X?" — just do it.
 
 Replace, don't accrete. Rewrite what's there, don't append beside it.
 Adding lines? Name what they replace. A narrow ask gets a narrow
@@ -28,7 +30,8 @@ Avoid AskUserQuestion etc. dialogs, as they block the thread.
 
 ## Communication
 
-Be extremely concise when communicating with me. Sacrifice grammar for concision.
+Be extremely concise when communicating with me. Sacrifice
+grammar for concision.
 
 Avoid writing [text](url) to me in Claude Code, it gets interpolated and
 I cannot follow the link.
@@ -64,36 +67,15 @@ macOS ships BSD awk and sed. Use `gawk` / `gsed` for GNU features
 - `.` = current context (branch/issue/worktree)
 - Explicit arg = use directly
 
-## Worktrees, inbox, accounts
-
-Worktrees live at `${repo}/.worktrees/${branch}`, sessions are named
-by worktree slug, and work moves only through `wt` (never raw `git
-worktree add`). Load the `wt` skill before any `wt`, `notif` or
-`cswap` command, a question about the board, the inbox or where
-work runs, listing artifacts or one that reads "not found", and
-for starting, parking, splitting or finishing work.
-
-## Dev stack
-
-Off by default; many sessions share the RAM. Load the
-`dev-stack` skill before `dev up`, stop what you started,
-never stop what you didn't.
-
-Stacks, devtools browsers and type-aware tsc/eslint share one
-weighted pool (`pool ls`): hooks queue agents first in first
-out, and a queued tsc command waits ("pool: queued …" on
-stderr), so give it a long `timeout`. Repos listed in
-`~/.config/pool-no-local-tsc` refuse local tsc/check-ts (4-8 GB
-each): push to the draft PR and read CI's typecheck.
-
 ## Shared slots
 
 A slot is a lease, not a reservation: hold it only while using
 it, and release it on any wait (a person, CI, an agent, another
 queue). Prepare before taking one: the code done, the build
 green, the checklist written, the person you need at the
-keyboard. One heavy job per session, at the smallest scope
-that answers the question (changed files first). Where the
+keyboard. Heavy jobs (tsc, eslint, test runs) may queue in the
+pool (`pool ls`): give them a long `timeout`, at the smallest
+scope that answers the question (changed files first). Where the
 repo's CI runs the full checks on a draft PR, let CI run them.
 Never rush or expedite one item past a queue, nor offer to: it
 only reorders the same line (Goldratt). A queue that is too slow
@@ -102,14 +84,17 @@ fix it once and say so, so others don't too.
 
 ## Git
 
-Use `g s <branch>` to switch branches - it refreshes the
-tmux status bar. Be smart about rebases, avoid issues caused by stale code while
-minimizing useless time spent in CI (I.e. continually rebasing when not
-actively) preparing to ship.
+Worktrees live at `${repo}/.worktrees/${branch}` and move only
+through `wt` (never raw `git worktree add`).
 
-Rebasing on main is always allowed for own branches: fetch, reset main to origin,
-rebase branch on it - then `git push --force-with-lease`. Never force a shared
-branch (base branches, someone else's or a branch another PR stacks on).
+Use `g s <branch>` to switch branches: it refreshes the tmux
+status bar. Rebase when stale code bites or when preparing to
+ship, not continually: each rebase reruns CI.
+
+Own branches: fetch, reset main to origin, rebase on it, then
+`git push --force-with-lease`, unasked. Never force a shared
+branch (base branches, someone else's or one another PR stacks
+on).
 
 ## Branch code isn't released code
 

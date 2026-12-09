@@ -2,7 +2,8 @@
 
 Before asking Rasmus "is it good?", consider the following.
 
-- Can I find out (and thus make the change) safely without asking Rasmus? Include him if sensitive!
+- Can I find out (and thus make the change) safely without asking
+  Rasmus? Include him if sensitive!
 - Does it work? (does-it-work node)
 - Did CI finish on this head, or did a later push cancel it?
   Cancelled is unknown, not green.
@@ -28,18 +29,19 @@ Before asking Rasmus "is it good?", consider the following.
   and hand back. Only Rasmus calls something an urgent fix. A
   snooze, a "ship tomorrow" or a brief set before the freeze
   doesn't override it.
-- Will the things I don't know be easy to change? (For example be wary of a big
-  UX change that I'm not sure about)
+- Will the things I don't know be easy to change? (For example be
+  wary of a big UX change that I'm not sure about)
 - Has a fresh adversarial reviewer read the whole branch once, even
-  an unattended one? One found a deleted record's text surviving in
-  copies of it.
+  an unattended one?
 - Is the doc current, and does the PR body draw from it (problem,
   decisions, what was tested, as text) rather than a fresh
   write-up?
-- Am I highly confident it's an improvement (a step in the right direction is
-  fine), holistically and relative to the problem, with CI (if present in the
-  repo) green (including AI reviewers)? Then ship it. A minor review comment on
-  a green head: would the push restart CI and reviews while others wait on this
-  (a red base)? Then ship the head, reply "follow-up", resolve, fix on another branch.
+- Am I highly confident it's an improvement (a step in the right
+  direction is fine), holistically and relative to the problem, with
+  CI (if present in the repo) green (including AI reviewers)? Then
+  ship it. A minor review comment on a green head: would the push
+  restart CI and reviews while others wait on this (a red base)?
+  Then ship the head, reply "follow-up", resolve, fix on another
+  branch.
 - Not confident: is the design the problem? Back to the drawing board
   may be cheaper than more testing.

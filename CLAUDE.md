@@ -1,26 +1,12 @@
 # Dotfiles
 
-This repository manages configuration files (dotfiles) for various tools and applications.
+## Adding a dotfile
 
-## Setup Approach
-
-Dotfiles are installed using **symlinks**. The `scripts/symlink` script reads `files.csv` and creates symbolic links from this repository to the appropriate locations in `$HOME`.
-
-### Adding New Dotfiles
-
-1. Add the configuration file to an appropriate directory in this repo
-2. Add an entry to `files.csv` with three columns:
-   - `is_dir`: `True` if symlinking an entire directory, `False` for individual files
-   - `source`: path relative to repo root
-   - `target`: path relative to `$HOME`
-
-### Running the Symlink Script
-
-```sh
-sh scripts/symlink
-```
-
-Existing non-symlink files are backed up to `~/.backup_dotfiles/` before being replaced.
+Add it to a directory here, then a `files.csv` row:
+`is_dir` (`True` for a whole directory), `source` (relative to
+the repo root), `target` (relative to `$HOME`). Install with
+`sh scripts/symlink` (not executable); it backs up replaced
+files to `~/.backup_dotfiles/`.
 
 ## Shipping
 
@@ -34,17 +20,3 @@ sessions' WIP there blocks the pull? `/commit` it, then
 PRs and `/iterate-review` doesn't exist in this setup: for
 the flow skill's is-it-good node, local tests plus that live
 check stand in for CI.
-
-## Git Hooks
-
-`--no-verify` is authorized for push/commit. The
-`confirm` prompt requires `/dev/tty` which is
-unavailable in Claude Code. It also skips `leak-check`
-(this repo is public): run `leak-check --staged` before
-such a commit.
-
-## Skills
-
-- **[private-overlay](claude/skills/private-overlay/SKILL.md)** (global) — What goes in public dotfiles vs the private overlay (`~/.private`), and the seams between them. Load before editing any skill, CLAUDE.md, script or setting.
-
-- **[commit](.claude/skills/commit/SKILL.md)** — Create atomic commits from uncommitted changes. Groups related modifications into logical, self-contained commits.

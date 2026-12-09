@@ -1,6 +1,6 @@
 ---
 name: share-pr-review
-description: "Build a PR review together in temp-review.md, then post it as one GitHub review batch and hand back a 'here are my review comments' message with links. Use for '/share-pr-review', 'share the review', 'let's write up the review', 'turn these findings into PR comments', and for 'publish the review' / 'post the review' once the doc exists."
+description: "Build a PR review together in temp-review.md, then post it as one GitHub review batch. Use for '/share-pr-review', 'share the review', 'let's write up the review', 'turn these findings into PR comments', and for 'publish the review' / 'post the review' once the doc exists."
 ---
 
 # Share PR review
@@ -106,12 +106,9 @@ publish?".
    `**Consider:**`, `**Question:**`). `start_line` only for ranges.
 
 2. Run `~/.claude/skills/share-pr-review/publish <pr> payload.json`.
-   It refuses (posting nothing) if any item's line isn't in the PR
-   diff, since GitHub rejects the whole batch for one bad line:
-   re-anchor those on a diff line and run it again. It posts one
-   review, links each item to its own comment, and fails loudly if it
-   can't find one. If it fails any other way, show me the error; don't
-   retry with a changed payload without telling me what changed.
+   Lines off the diff: re-anchor and rerun. Any other failure: show me
+   the error; don't retry with a changed payload without telling me
+   what changed.
 
 3. Relay its links verbatim: one `[one-liner](comment link)` bullet
    per shared finding, every link a `#discussion_r…` comment, never the

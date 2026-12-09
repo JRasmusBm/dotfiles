@@ -23,8 +23,7 @@
       backend on the shared stage, seeded data, a faked external
       callback)? A hand-back saying "can't test here": what did it
       try, and did my brief invite the stop? Only what's left goes
-      to the shared env, named in the hand-back. Lint, types and
-      the whole suite go to CI: cheaper in tokens.
+      to the shared env, named in the hand-back.
 - What would make it wrong? Did I look for that, not just the happy
   path? Would a fresh agent, given only the goal and the diff, find
   something? What would come back after I hand it off that I could
@@ -34,5 +33,4 @@
   time and flakiness?
 - Can Rasmus see what I tested without running it himself? A
   screenshot per acceptance criterion in the doc's Tested,
-  captioned with what to look for, from the first one on: the doc
-  is then a local page (artifacts node).
+  captioned with what to look for (artifacts node).

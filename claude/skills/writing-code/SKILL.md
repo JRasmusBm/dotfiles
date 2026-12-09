@@ -1,6 +1,6 @@
 ---
 name: writing-code
-description: "Baseline conventions for writing or editing code in any repo. Load before writing/editing source. Yields to repository-specific guidelines (CLAUDE.md, style configs, existing patterns) on any conflict."
+description: "Baseline conventions for writing or editing code in any repo. Load before writing/editing source."
 ---
 
 # Writing Code
@@ -35,13 +35,5 @@ anything here. When unsure, match what the surrounding code does.
 
 ## Follow established patterns
 
-- Read the surrounding code first. Match its naming, structure, error
-  handling, and idioms so new code is indistinguishable from what's
-  there.
 - Reuse existing utilities/helpers instead of writing new ones. Search
   before adding.
-
-## Line length
-
-- Wrap at 80 chars unless the repo's own style config says otherwise
-  (then defer to it).

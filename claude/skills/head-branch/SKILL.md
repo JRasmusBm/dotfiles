@@ -1,6 +1,6 @@
 ---
 name: head-branch
-description: "Start and run a head branch: one long-lived branch holding everything in flight, so Rasmus and a designer try it all from one running stack, while each fix ships on its own child ticket and PR off base. Load for '/head-branch', 'head branch', 'ship parts of this on their own', 'small fixes off one branch', 'demo branch with a designer', and before naming any ship branch off a head branch."
+description: "Start and run a head branch: one long-lived branch to try everything in flight, each fix shipping on its own child PR off base. Load for '/head-branch', 'head branch', 'ship parts of this on their own', 'small fixes off one branch', 'demo branch with a designer', and before naming any ship branch off a head branch."
 ---
 
 # Head branch
@@ -80,8 +80,6 @@ Now: <count> calls wait on him; building <what>
 ```
 
 ## Mechanics
-
-The wt skill covers the details. Ship through the repo's own path.
 
 - Start: a parent ticket and `wt feat` for head, then `wt head` in
   it, so the children you start there ping you, not him.
