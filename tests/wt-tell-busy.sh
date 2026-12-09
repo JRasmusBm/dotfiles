@@ -140,11 +140,27 @@ check "queued: its sender is told (fallback ping)" \
   'grep -q "Your wt-tell k4 to w, queued earlier, was not delivered" "$FAKE/pinged"'
 FAKE_MSG_RC=0
 
-echo "== 5. once per key"
-fresh; status busy; tell k5; tell k5
+# RAS-162: a used key dropped new text with no word (12-08: relays to
+# 5 children never arrived).
+echo "== 5. once per key, and the caller learns it"
+fresh; status busy; tell k5; tell k5 "new text"
 check "second call exits 0" 'test "$_rc" = 0'
 check "only one message sent, while unread" \
   'test "$(grep -c . "$FAKE/msg")" = 1'
+check "sent, unread: stderr says not sent and why" \
+  'grep -q "^not sent: w already has a tell under key k5 (sent .*, not read yet); a new message needs a new key" "$_t/err"'
+fresh; printf '%s\tk5\n' "$_w" > "$LOCAL_CONFIG/wt-told"
+cp "$LOCAL_CONFIG/wt-told" "$_t/told0"; tell k5 "new text"
+check "told: exits 0" 'test "$_rc" = 0'
+check "told: nothing sent" 'test ! -s "$FAKE/msg"'
+check "told: stderr says not sent" \
+  'grep -q "^not sent: w already has a tell under key k5 (told, read)" "$_t/err"'
+check "told: wt-told unchanged" 'cmp -s "$_t/told0" "$LOCAL_CONFIG/wt-told"'
+fresh; tell - one; tell - two
+check "key -: twice delivers twice" 'test "$(grep -c . "$FAKE/msg")" = 2'
+check "key -: fresh hand: keys" \
+  'test "$(cut -f2 "$LOCAL_CONFIG/wt-tell-sent" | grep "^hand:" | sort -u | grep -c .)" = 2'
+check "key -: no not-sent line" '! grep -q "not sent" "$_t/err"'
 
 echo "== 6. open w8 rides along"
 fresh; status busy
