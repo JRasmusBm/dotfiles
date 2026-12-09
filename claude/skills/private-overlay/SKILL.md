@@ -1,6 +1,6 @@
 ---
 name: private-overlay
-description: Where a learning, rule, script or skill goes when it touches my personal tooling — public dotfiles or the private overlay (~/.private). MUST load before editing any skill, CLAUDE.md, bin/ script or setting in dotfiles or the overlay, before the end-of-conversation reflection, and whenever work in another repo (a work repo, a worktree) wants to change my tooling.
+description: Where a learning, rule, script or skill for my tooling goes — public dotfiles or the private overlay (~/.private). MUST load before editing any skill, CLAUDE.md, bin/ script or setting in dotfiles or the overlay, or when work in another repo wants to change my tooling.
 ---
 
 # Public dotfiles vs the private overlay
@@ -30,8 +30,7 @@ generic rule in dotfiles and drop or neutralise the example (`ABC-123`,
 - `.jrb/` in a repo's main checkout (symlinks into the overlay's
   `jrb/<repo>/`, trusted with `dev trust`, which needs a tty: after
   editing one, append `openssl sha256 <file> >> ~/..dev.digests`):
-  `dev`, `wt-prompt`, `wt-hook <event>` via `jrb-hook` (events listed in `bin/jrb-hook`:
-  add/rm/forget, preview, shipping, nodeploy, merged-hint, sync). New
+  `dev`, `wt-prompt`, `wt-hook <event>` via `jrb-hook`. New
   repo-specific behaviour in wt & co = a new event, not an `if` on a
   repo name.
 - Claude settings: overlay `jrb/claude/settings.json`, layered by
@@ -53,11 +52,9 @@ After adding a skill or a `jrb/home` file, run `~/.private/jrb/link`.
 
 ## Before committing to dotfiles
 
-`leak-check` runs in the global pre-commit and pre-push hooks against
-the overlay's denylist. Is `--no-verify` tempting? It skips
-leak-check too, and auto mode refuses it.
-A hit means the line belongs in the overlay; never weaken the
-denylist to pass. A new private name the list misses: add it to
+Never `--no-verify`: it skips `leak-check`. A hit means the line
+belongs in the overlay; never weaken the denylist to pass. A new
+private name the list misses: add it to
 `~/.private/jrb/dotfiles-denylist` in the same change.
 
 Commit each side in its own repo, staging explicit paths.

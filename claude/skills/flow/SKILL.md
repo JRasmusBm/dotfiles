@@ -40,10 +40,9 @@ Any step, give it to a subagent with the following considerations:
 ## The doc
 
 Each piece of work keeps one living doc at `<worktree>/.jrb/doc.md`
-(`.jrb/` is git-ignored; `wt doc` opens it, `wt doc path` prints
-it). Rasmus opens it from any pane (M-w) or board row (`wt :`,
-alt-w) and must know within 3 seconds what I'm building and where
-it stands. Is it current now, before I act, hand off or wait?
+(`wt doc path` prints it). Rasmus opens it any time and must know
+within 3 seconds what I'm building and where it stands. Is it
+current now, before I act, hand off or wait?
 
     # ABC-123: <what it builds, in his words>
     Now: <where it stands, what's next: one line>
@@ -81,8 +80,6 @@ it stands. Is it current now, before I act, hand off or wait?
 - It is the only copy: the review page (its rendering, artifacts
   node) and the PR body draw from it. Something they need that it
   lacks goes into it first.
-- Visual work: from the first screenshot, the doc is a local page
-  (`doc-page`); `wt doc` and M-w open that instead of the text.
 
 ## Nodes
 

@@ -14,7 +14,7 @@ A rule, a follow-up, a better instruction. Before asking Rasmus
   didn't it work: sharpen that line instead of adding a new one.
 - Only write to auto memory for cross-project notes.
 - Before editing any skill, CLAUDE.md or script, load the repo's
-  `save-learnings` skill if it has one, and `private-overlay`.
+  `save-learnings` skill if it has one.
 - Where does it belong? Only where it bites: global context loads
   for every task, and teammates' work differs. Facts about a repo go
   in that repo's CLAUDE.md or skills/docs, shipped like any change

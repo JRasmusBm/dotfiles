@@ -15,9 +15,8 @@ nobody ends: which one did I set?
   <ticket|#pr>`: I get told when it ships, closes, or another PR
   carries it.
 - Waiting on my PR's CI, CodeRabbit review, merge or deploy? `wt w8
-  --on ci|cr|merge|deploy:#N`: the event ends it (ci/cr: wt-pr-watch's
-  tell; merge: `wt merged`; deploy: `wt w8 done`), not a guessed
-  time, and only a ceiling of 3x its p90 makes it overdue.
+  --on ci|cr|merge|deploy:#N`: the event ends it, not a guessed
+  time (a deploy: `wt w8 done` once I see it).
 - Waiting on something else that isn't Rasmus? Then `wt w8 <deadline>
   "<what>"`, so the wait has an end someone checks. `<what>` names
   the event, not the step after it: that step gets decided fresh
@@ -34,10 +33,10 @@ nobody ends: which one did I set?
 - Is it a person? Have I asked them, where they will see it?
 - Is this finished: merged, verified live, announced? Then close
   it, don't leave it open.
-- Am I waiting for Rasmus? If so, will he be able to tell from the last section
-  in the thread exactly what I need from him so he can unblock me quickly
-  and effectively? A direction or testing check: can he do it in two
-  minutes from a local page (artifacts node)?
+- Am I waiting for Rasmus? If so, will he be able to tell from the
+  last section in the thread exactly what I need from him so he can
+  unblock me quickly and effectively? A direction or testing check:
+  can he do it in two minutes from a local page (artifacts node)?
 - Does my question stop any work? What would I do next if he never
   answered: is there a reversible path that needs no one (fixing
   rather than declining), that I can start this same turn and let
