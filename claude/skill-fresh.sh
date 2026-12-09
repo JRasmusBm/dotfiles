@@ -109,8 +109,10 @@ done <"$tmp/bases"
 
 [ -n "$names" ] || exit 0
 if [ "$mode" = prompt ]; then
-  printf '%sRun %s again before your next step: your copy is stale.\n' \
-    "$out" "$names"
+  # First, before the diffs: a chat that met it last read the diffs and
+  # went on with its task.
+  printf 'Before anything else, run %s again: your copy is stale.\n%s' \
+    "$names" "$out"
 else
   printf '%s %s %s\n' "The skill copies re-attached above are stale" \
     "(SKILL.md changed since this chat first loaded them). Run $names" \
