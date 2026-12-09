@@ -23,9 +23,9 @@
   run-slot needs-open SID SESSION
         print why a chat whose Claude died (tmux-revive) must come
         back now rather than as a closed session: its turn ended
-        within the close rule, it asked me, a tell is on its way, an
-        open `wt w8`, a wakeup or cron it set, the keep list; exit 1
-        when none
+        within the close rule, it asked me within ASK_MIN, a tell is
+        on its way, an open `wt w8`, a wakeup or cron it set, the
+        keep list; exit 1 when none
   run-slot park SID PANE SESSION CWD
         record a chat whose Claude died as closed in PANE (a shell),
         as `close` does, so a focus, a tell or `revive` resumes it
@@ -704,6 +704,11 @@ def focused_panes():
 # closing earlier buys little memory (gaps are short or very long) for
 # real tokens, and gating on pressure only frees less.
 CLOSE_MIN = float(os.environ.get('RUN_SLOT_CLOSE_MIN') or 60)
+# A turn that asked me keeps its chat open this long, not until I
+# answer (RAS-164: a reboot's revive held 65 idle chats, ~20 GB, most
+# on asks days old). A focus or a tell resumes it in seconds, and its
+# prompt cache is gone by then anyway.
+ASK_MIN = float(os.environ.get('RUN_SLOT_ASK_MIN') or 120)
 
 
 def kept(s):
@@ -739,7 +744,8 @@ def told(name):
 def candidate(s, focus):
     """Why s stays open, or None to close it: idle, its turn ended and
     its process started CLOSE_MIN minutes ago (a revived chat counts
-    from its restart, not its last turn days ago), not asking me, not
+    from its restart, not its last turn days ago), not asking me
+    within ASK_MIN, not
     focused, an empty prompt, no background work, no tell on its way,
     no open `wt w8`, no wakeup or cron still to fire and not on the
     keep list. Sets s['turn'] = (ctx, text, end)."""
@@ -759,7 +765,7 @@ def candidate(s, focus):
     up = (NOW - (s.get('startedAt') or 0) / 1000) / 60
     if up < CLOSE_MIN:
         return f'started {up:.0f}m ago < {CLOSE_MIN:g}m'
-    if asks(text):
+    if idle < ASK_MIN and asks(text):
         return 'asked me'
     if pane in focus:
         return 'focused'
@@ -783,7 +789,7 @@ def needs_open(sid, name):
     ctx, text, end = last_turn(sid)
     if end and (NOW - end) / 60 < CLOSE_MIN:
         return f'turn ended {(NOW - end) / 60:.0f}m ago'
-    if asks(text) or in_inbox(sid):
+    if end and (NOW - end) / 60 < ASK_MIN and asks(text):
         return 'asked me'
     t = told(name)
     if t and t.startswith('tell:'):
