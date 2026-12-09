@@ -2,7 +2,7 @@
 #
 # tests/pr-push-check.sh [BIN] — scenarios for bin/pr-push-check
 # (RAS-125: after a push, a PR that conflicts with its base tells the
-# agent to rebase; the repo's `pushed` event runs either way) and for
+# agent to bring base in; the repo's `pushed` event runs either way) and for
 # `wt w8` refusing a wait on CI or a review while the PR conflicts. A
 # temp repo with a worktree on branch b; gh is a fake answering `pr
 # view` from $FAKE/states (one "<pr> <mergeable> <base> <sha|HEAD>"
@@ -58,7 +58,7 @@ _run() {
   _ev="$(cat "$FAKE/events" 2>/dev/null)"
 }
 
-echo '# push to a conflicting PR: told to rebase, pushed event runs'
+echo '# push to a conflicting PR: told to bring base in, pushed event runs'
 _run "$_wt" 'git push --force-with-lease' "7 CONFLICTING dev HEAD"
 check 'tells conflict' 'printf %s "$_out" | jq -e ".hookSpecificOutput.additionalContext | test(\"PR #7 conflicts with dev\")" >/dev/null'
 check 'pushed event' 'test "$_ev" = "$_wt pushed 7 $_head"'

@@ -88,11 +88,14 @@ Worktrees live at `${repo}/.worktrees/${branch}` and move only
 through `wt` (never raw `git worktree add`).
 
 Use `g s <branch>` to switch branches: it refreshes the tmux
-status bar. Rebase when stale code bites or when preparing to
-ship, not continually: each rebase reruns CI.
+status bar. Bring base in when stale code bites or when preparing
+to ship, not continually: each update reruns CI.
 
-Own branches: fetch, reset main to origin, rebase on it, then
-`git push --force-with-lease`, unasked. Never force a shared
+Own branches, before the ship word: fetch, reset main to origin,
+rebase on it, then `git push --force-with-lease`, unasked. After
+the word (the PR is ready): `git merge origin/<base>` and a plain
+push, never a rebase: it rewrites the reviewed commits and voids
+the review the merge would keep. Never force a shared
 branch (base branches, someone else's or one another PR stacks
 on).
 

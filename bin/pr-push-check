@@ -9,7 +9,8 @@
 #                             with an open PR, waits up to
 #                             $PR_PUSH_WAIT s (default 30) for GitHub's
 #                             mergeability of the pushed head; if the
-#                             PR conflicts, tells the agent to rebase.
+#                             PR conflicts, tells the agent to bring
+#                             base in (rebase a draft, merge if ready).
 #                             Then runs the repo's `pushed <pr> <sha>`
 #                             event (jrb-hook) detached, logging to
 #                             $LOCAL_CONFIG/pr-push-check.log.
@@ -89,7 +90,8 @@ EOF
     "$_sha" >> "$_log" 2>&1 </dev/null & )
   test "$2" = CONFLICTING || exit 0
   jq -nc --arg c "PR #$1 conflicts with $3: GitHub runs no CI and no \
-review on it until you rebase on $3 and push again. Don't wait on CI or \
+review on it until you bring $3 in and push again (draft: rebase; \
+ready: git merge origin/$3, keeps the review). Don't wait on CI or \
 a review before that." '{hookSpecificOutput: {hookEventName: "PostToolUse",
     additionalContext: $c}}'
 }

@@ -1589,7 +1589,7 @@ _wt_w8() {
     '(^|[^[:alnum:]])(ci|checks?|reviews?|coderabbit|re-?review)([^[:alnum:]]|$)'
     } && _c="$(pr-push-check conflicts)"; then
     echo "wt: PR ${_c% *} conflicts with ${_c#* }: no CI or review runs" \
-      "until you rebase on it and push" >&2
+      "until you bring it in (draft: rebase; ready: merge) and push" >&2
     exit 1
   fi
   _w8_in="$(echo "$1" | sed -E 's/^\+?([0-9]+) ?h$/+\1 hours/;
