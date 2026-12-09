@@ -278,11 +278,15 @@ _given
 _transcript sq1 'Should I delete those 2 rows? I recommend yes.'
 _transcript sq2 'Please run /mcp, reconnect, then say \\\"go\\\".'
 _transcript sq3 'Shipped. Nothing here needs you.'
+# Their turns ended 64 hours ago: within a 4000-minute ASK_MIN the
+# ask brings them back, past the default 120 not (RAS-164).
 _check "asks: a question then I recommend yes keeps it" \
-  'test "$(run-slot needs-open sq1 q1)" = "asked me"'
+  'test "$(RUN_SLOT_ASK_MIN=4000 run-slot needs-open sq1 q1)" = "asked me"'
 _check "asks: please run /mcp, say go keeps it" \
-  'test "$(run-slot needs-open sq2 q2)" = "asked me"'
-_check "asks: nothing here needs you does not" '! run-slot needs-open sq3 q3'
+  'test "$(RUN_SLOT_ASK_MIN=4000 run-slot needs-open sq2 q2)" = "asked me"'
+_check "asks: nothing here needs you does not" \
+  '! RUN_SLOT_ASK_MIN=4000 run-slot needs-open sq3 q3'
+_check "asks: an ask older than ASK_MIN does not" '! run-slot needs-open sq1 q1'
 
 # --- control: started and idle 64 hours ago, nothing on its way
 _given
@@ -290,6 +294,11 @@ _open old; _wait '_up old'
 _wait 'claude-pane-idle "$(tmux display-message -p -t =old:cli "#{pane_id}")"'
 _check "control: an old idle chat is still a close candidate" \
   'run-slot close -n | grep -q "^close	old	"'
+_transcript sold 'Should I delete those 2 rows? I recommend yes.'
+_check "asks: an ask 64 hours old no longer keeps it open (RAS-164)" \
+  'run-slot close -n | grep -q "^close	old	"'
+_check "asks: within ASK_MIN it does" \
+  'RUN_SLOT_ASK_MIN=4000 run-slot close -n -v | grep -q "^keep	old	asked me"'
 
 # --- w8: an open (overdue) wt w8 keeps its chat up for the tell
 printf 'old\tfeat/x\t2026-11-06T17:43\tCI on rebased #8918\t1793979805\n' \
