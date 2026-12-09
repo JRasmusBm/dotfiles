@@ -2,7 +2,9 @@
 #
 # wt-tell <worktree> <key> <ping> <prompt> — tell the worktree's
 # Claude (its `cli` pane), busy or not, <prompt>, once per worktree
-# and key ($LOCAL_CONFIG/wt-told). No session (or tmux down, as
+# and key ($LOCAL_CONFIG/wt-told). A key names one message: a used
+# one sends nothing, exit 0, stderr says so. Key `-` is a fresh one
+# (hand:<epoch>.<pid>, for a hand relay). No session (or tmux down, as
 # after a reboot) or no Claude in its cli window: starts it with
 # `claude --continue` there (a failed one pings, never a fresh chat:
 # `claude-pane failed`; the session `run-slot close` closed there,
@@ -148,7 +150,17 @@ if test "${1:-}" = --settle; then
   exit 0
 fi
 
-_ctx "$1" "$2"
+_k="$2"
+test "$_k" != - || _k="hand:$(date +%s).$$"
+_ctx "$1" "$_k"
+# A used key: nothing sent, and the caller learns it (a hand relay
+# re-using one lost its text silently, 12-08). Exit 0: scripts gate on
+# the key, and wt-cold reads a failed tell as a ping.
+_used() {
+  echo "not sent: $_slug already has a tell under key $_key ($1);" \
+    "a new message needs a new key (- makes one)" >&2
+  exit 0
+}
 _msg="$3" _prompt="$4"
 test -n "$_root" && test -n "$_key" && test -n "$_prompt" \
   || { sed -n '3,6s/^# \{0,1\}//p' "$0" >&2; exit 2; }
@@ -178,10 +190,12 @@ case "$_key" in
       -v id="tell:$(basename "$_root"):$_key" \
       '$2 == id && now - $1 < 259200 { f = 1 } END { exit !f }' \
       "$LOCAL_CONFIG/run-slots/pending" 2>/dev/null || exit 0 ;;
-  *) ! _told_k "$_key" || exit 0 ;;
+  *) ! _told_k "$_key" || _used "told, read" ;;
 esac
 # Sent and not read yet: --settle has it.
-! _sent_k || exit 0
+! _sent_k || _used "sent $(date -r "$(awk -F '\t' -v r="$_root" \
+  -v k="$_key" '$1 == r && $2 == k { t = $5 } END { print t + 0 }' \
+  "$_sent")" '+%m-%d %H:%M'), not read yet"
 # $1: a run-slot id, revive per worktree (two tells, one revive) or
 # tell per key. A pumped rerun keeps WT_TELL_NO_REVIVE.
 _rerun() {

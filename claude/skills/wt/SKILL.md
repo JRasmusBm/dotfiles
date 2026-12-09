@@ -78,7 +78,9 @@ worktree or `wt add` with free text leaves the board out of sync.
 ## Telling another agent
 
 When and what: the flow skill's telling-another-agent node.
-`wt-tell` mechanics (keys, revive, busy): the script's header.
+`wt-tell` mechanics (keys, revive, busy): the script's header. A
+key names one message: a hand relay passes `-` (a fresh key) and
+reads the one line wt-tell prints; `not sent` means it wasn't.
 
 ## Inbox
 

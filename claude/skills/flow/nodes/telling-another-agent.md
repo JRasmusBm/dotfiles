@@ -14,7 +14,8 @@ already runs.
   owns: a shared break gets one owner, told to the others. No
   polling. ~5 lanes at once, so later ones start from merged code.
 - Is its session live? A live one gets the message now, queued if
-  it's busy. A closed chat needs reviving first (`wt-tell`). A busy
+  it's busy. A closed chat needs reviving first (`wt-tell`, key `-`;
+  did its one line say sent or queued?). A busy
   answer is not a no: is there a way that queues instead of a retry?
 - Is what I pass on settled, and by whom? Rasmus asking or
   thinking aloud is not a decision to relay.
