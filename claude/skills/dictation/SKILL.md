@@ -24,6 +24,9 @@ editing the spoon.
   (missing venv or models), or it is muted or in a call.
 - **Count false triggers:** `grep -c ignored` in the log, plus acted
   starts you didn't say.
+- **"Dictation failed" after a Homebrew ggml upgrade:** whisper-cli
+  fails with "Library not loaded: libggml.0.dylib". Fix: `brew upgrade
+  whisper.cpp` (the formula was renamed from whisper-cpp).
 - **"CopyQ not responding" / CopyQ seems crashed:** usually a hung
   server, not a crash (no `.ips` report; `open -a CopyQ` fails with
   -1712; `pgrep -lx CopyQ` shows it alive with stuck `eval` children).
