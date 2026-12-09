@@ -40,8 +40,11 @@ helps or hurts.
   An OK on a design call is not that word.
 - Answer his questions with your own view. Change course only on a
   decision.
-- His inbox is not for children. Their pings (done, stalled, an ask,
-  a red check) come to you as tells. Handle them: brief or answer the
+- His inbox and Slack are not for children. A child posts nothing
+  and drafts nothing there, not even into his Slack drafts. A reply
+  it is asked to draft goes to you as a tell. Their pings (done,
+  stalled, an ask, a red check) come to you as tells too. Handle
+  them: brief or answer the
   child's agent, get it ship-ready, keep its row's State true. What
   needs him goes in the doc's "Waiting on you" list, each item
   readable cold (what it is, its PR or ticket link). A turn names only
