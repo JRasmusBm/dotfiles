@@ -359,15 +359,23 @@ if ! _busy "$_chat"; then
   }
 fi
 _rc_close "$_pane"
+# Check, send and record under one lock: the checks above ran without
+# it, and runs of one key at once all passed them (12-09: run-slot
+# pumps each delivered the same pending tell, ten messages in a minute).
+_lock
+if _told_k "$_key" || _sent_k; then
+  _unlock
+  _used "sent by another run just now"
+fi
 # Its socket refused it, or its record is unreadable: retrying won't
 # help, so it is not delivered, loudly, once, and nobody retries.
 _mid="$(claude-msg "$_chat" "$_prompt$(_w8_open)")" || {
+  _unlock
   _why="claude-msg could not hand it to chat $_chat"
   _msg="${_msg:+$_msg: }not delivered: $_why"
   _undelivered
   exit 0
 }
-_lock
 printf '%s\t%s\t%s\t%s\t%s\t0\n' "$_root" "$_key" "$_chat" "$_mid" \
   "$(date +%s)" >> "$_sent"
 _unlock
