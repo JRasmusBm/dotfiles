@@ -66,9 +66,9 @@ GIT_COMMITTER_DATE=2026-12-03T10:00:00Z git -C "$_t/repo" \
 out=$(run a "$_t/stale.jsonl")
 check "a stale chat gets the diff at its next prompt" \
   'printf %s "$out" | grep -q "^+Ask only when something is new"'
-check "... names the commit and says to run the skill again" \
+check "... names the commit and opens with: run the skill again" \
   'printf %s "$out" | grep -q "ask only on news" &&
-   printf %s "$out" | grep -q "Run Skill(demo) again"'
+   printf %s "$out" | grep -q "^Before anything else, run Skill(demo) again"'
 check "... once: the next prompt gets nothing" \
   '[ -z "$(run a "$_t/stale.jsonl")" ]'
 check "a chat that never loaded the skill gets nothing" \
@@ -119,6 +119,6 @@ check "a commit dated before the copy but pulled after: the diff" \
 git -C "$_t/repo" -c user.name=t -c user.email=t@t commit -qam huge
 out=$(run f "$_t/lag.jsonl")
 check "a huge diff is left out, the nudge stays" \
-  '[ ${#out} -lt 9000 ] && printf %s "$out" | grep -q "Run Skill(demo) again"'
+  '[ ${#out} -lt 9000 ] && printf %s "$out" | head -1 | grep -q "run Skill(demo) again"'
 
 exit $_fail
