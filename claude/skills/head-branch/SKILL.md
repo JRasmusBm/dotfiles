@@ -23,7 +23,10 @@ helps or hurts.
 ## How
 
 - Each change is built off base, in its own worktree, then
-  cherry-picked onto head. Built that way, it can ship alone.
+  cherry-picked onto head as soon as it loads: he reviews only what
+  is on head, so nothing is "in review" before it's there. A pick
+  blocked by head being behind base: update head (rebase on base),
+  unasked, then pick.
 - When a change can't ship alone (it needs another unshipped change,
   or half-exposes something), say so. Then ship them together, or
   ship one first.
