@@ -114,7 +114,8 @@ PROJECT = re.compile(r'/project/[^/\s]*?([0-9a-f]{8,})(?:/|$)')
 HEADING = re.compile(r'^\s*#|:\s*$')
 DONE = ('completed', 'canceled', 'duplicate')
 # Post-merge and parking sections: wt owns them, `# P0` leaves them be.
-KEEP = {'PROD REVIEW', 'TO ANNOUNCE', 'BLOCKED', 'NEEDS FOCUS', 'SNOOZED'}
+KEEP = {'SHIPPING', 'PROD REVIEW', 'TO ANNOUNCE', 'BLOCKED', 'NEEDS FOCUS',
+        'SNOOZED'}
 TEMPLATE = """\
 # Priorities, rank = line order. Each is folded with its lines: dd/p
 # moves it whole, zo opens it. Delete one to drop it (capture won't add

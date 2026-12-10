@@ -97,7 +97,7 @@ Now: <count> calls wait on him; building <what>
   maps to a row whose ship branch carries it; one that maps nowhere
   gets a ticket that turn.
 - Ship: `WT_NO_ATTACH=1 wt fix <child ticket url>`, cherry-pick onto
-  base, PR, ship.
+  base, PR, ship, then `wt w8 --on merge:#N` (board: SHIPPING).
 - A ship branch never names the parent: ship hooks move the ticket
   the branch names.
 - After the merge the row's State is the ticket's status, not

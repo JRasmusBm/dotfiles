@@ -38,8 +38,9 @@ agent. One tmux server, `default`, holds every session: never
   carries it), `wt w8 --on ci|cr|merge|deploy:#N` (my PR's event:
   wt-pr-watch's tell on CI green or a CodeRabbit review with no new
   threads ends it, `wt merged` a merge, `wt w8 done` a deploy;
-  overdue only past 3x its
-  p90), `wt w8 <estimate> "<what>"` (`wt w8 done` when it arrives;
+  overdue only past 3x its p90; a merge wait, the one once a ship
+  queue has the PR, parks the row under SHIPPING), `wt w8 <estimate>
+  "<what>"` (never for a shipping PR; `wt w8 done` when it arrives;
   other tells don't end it), `wt sz <when>` (nothing else schedules
   a wake-up).
 - My next step needs real focus (manual setup, a direction check):
