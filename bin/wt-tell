@@ -12,7 +12,8 @@
 # once Claude is up and keeps the session open until then: exit 0,
 # though not yet told, so the caller stops retrying. A worktree no
 # chat ran in: the chat that made it (<repo>.creators) is told
-# instead, else a fresh chat starts there with the tell as its prompt. WT_TELL_SID names
+# instead, else a fresh chat starts there with the tell as its prompt;
+# a head's child never tells its head (head-status shows it). WT_TELL_SID names
 # the chat instead (a main checkout's: there `--continue` opens the
 # wrong one, so without a sid it gets the ping below; a chat whose
 # checkout is gone gets it too). Reviving and
@@ -279,8 +280,14 @@ _chatless() {
   done
 }
 if test -n "$_revive" && test -z "$_sid" && _chatless; then
+  # A head's child (<repo>.children): never its head, which sees it
+  # through head-status, not tells (each one a turn that does
+  # nothing; one to the head's first chat id resumed it beside the
+  # live one). A fresh chat here takes it.
   _cr="$(awk -F '\t' -v s="$_slug" '$1 == s { c = $2 } END { print c }' \
     "$LOCAL_CONFIG/worktrees/$_repo.creators" 2>/dev/null)"
+  ! awk -F '\t' -v s="$_slug" '$1 == s { f = 1 } END { exit !f }' \
+    "$LOCAL_CONFIG/worktrees/$_repo.children" 2>/dev/null || _cr=""
   if test -n "$_cr" && { claude-pane "$_cr" >/dev/null 2>&1 \
     || test -d "$(claude-pane cwd "$_cr" 2>/dev/null)"; }; then
     RUN_SLOT_PENDING="$_pending" WT_TELL_SID="$_cr" exec wt-tell \
