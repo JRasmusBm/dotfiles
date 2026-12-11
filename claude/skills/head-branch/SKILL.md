@@ -30,12 +30,14 @@ helps or hurts.
   in head are for those, never for a child's ticket.
 - A child's change is picked onto head as soon as it loads: he
   reviews only what is on head, so nothing is "in review" before
-  it's there. Only the head session commits to and pushes head. A
-  child puts its pick on a local branch off head, checks it loads
-  and its tests pass, then sends the sha to the head session
-  (SendMessage to its session name), which cherry-picks it. A pick
-  that conflicts because head is behind base waits for the code
-  restack (below).
+  it's there. The cherry-pick into head is the child's task: it
+  picks its commits onto a local branch off head's current tip,
+  resolves any conflict, checks it loads and its tests pass, then
+  sends the sha (SendMessage to the head session). Only the head
+  session moves and pushes head, and only mechanically: it lands the
+  sha with `git merge --ff-only`, or replays it if head moved; a
+  conflict there goes back to the child with head's new tip. Head
+  never ports, resolves or checks a child's commits itself.
 - When a change can't ship alone (it needs another unshipped change,
   or half-exposes something), say so. Then ship them together, or
   ship one first.
