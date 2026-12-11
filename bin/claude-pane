@@ -157,22 +157,8 @@ _failed() {
   return 1
 }
 
-# A chat handed on to a fresh one (claude-fresh) is found as that one;
-# so is one restarted by hand in its worktree (a bare `claude`, no
-# successor row): the chat live there now. Else a tell to the old id
-# (a head's children name it in <repo>.creators) resumed it beside
-# the live one. Not a main checkout: its chats share the cwd.
-_next() {
-  _s="$(claude-fresh next "$1" 2>/dev/null || echo "$1")"
-  _w="$(_cwd "$_s" 2>/dev/null)" || _w=""
-  case "$_w" in */.worktrees/?*)
-    if ! _live "$_s" >/dev/null; then
-      _map | awk -F '\t' -v d="$_w" '$3 == d { print $2; f = 1; exit }
-        END { exit !f }' && return
-    fi ;;
-  esac
-  echo "$_s"
-}
+# A chat handed on to a fresh one (claude-fresh) is found as that one.
+_next() { claude-fresh next "$1" 2>/dev/null || echo "$1"; }
 
 case "${1:-}" in
   "") sed -n '3,18s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;

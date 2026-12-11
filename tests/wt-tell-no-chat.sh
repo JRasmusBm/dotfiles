@@ -120,6 +120,20 @@ check "the creator's chat gets the message" \
   "grep -q '^$_cr|For worktree $_w, which you made.*do ci' '$FAKE/msg'"
 check "no chat starts in the worktree" "! test -e '$FAKE/claude.log'"
 
+echo "# no chat, a head's child: a fresh chat here, never the head"
+reset
+shell_pane
+printf 'w\t%s\n' "$_cr" > "$LOCAL_CONFIG/worktrees/repo.creators"
+printf 'w\thead\n' > "$LOCAL_CONFIG/worktrees/repo.children"
+tmux new-session -d -s main -n cli sh
+export FAKE_PANE="$(tmux display-message -p -t '=main:cli' '#{pane_id}')"
+tell ci
+sleep 1
+rm -f "$LOCAL_CONFIG/worktrees/repo.children"
+check "the head's chat is not told" "! test -e '$FAKE/msg'"
+check "the head's chat is not revived" "! grep -q '^revive' '$FAKE/slot' 2>/dev/null"
+check "a fresh chat here has the tell" "grep -q 'do ci' '$FAKE/claude.log'"
+
 echo "# no chat, no creator: a fresh chat starts with the tell"
 reset
 shell_pane
