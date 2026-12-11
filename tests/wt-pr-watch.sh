@@ -10,9 +10,9 @@
 # deferrals?" and pings me once per PR; RAS-134: a ping that never
 # reached my inbox is not counted, so the next such round pings;
 # RAS-158: a `wt w8 --on ci:#N` ends on CI green, a `--on cr:#N` on a
-# CodeRabbit review with no new threads; RAS-172: CI, CodeRabbit and
-# stale tells only for a row under SHIPPING or READY TO DEPLOY, or one
-# whose --on w8 waits on that event). A temp repo with one worktree on
+# CodeRabbit review with no new threads; RAS-174: every agent tell,
+# those and a person's review included, only for a row under SHIPPING
+# or READY TO DEPLOY). A temp repo with one worktree on
 # branch b; gh and wt-tell are fakes first on PATH (gh answers `pr
 # list` by running its --jq over $FAKE/prs.json, and `api --paginate
 # .../pulls/<path>` over $FAKE/api/<path, / as _>.json, with jq; notify is
@@ -101,8 +101,10 @@ _pr() {
       "$_n" "$_w" "$_cs" "$_id"
   done | jq -s --arg s "$_s" '[{number: 7, headRefName: "b",
     headRefOid: $s, labels: [],
-    latestReviews: (if env.CR then [{author: {login: "coderabbitai"},
-      submittedAt: env.CR}] else [] end),
+    latestReviews: ((if env.CR then [{author: {login: "coderabbitai"},
+      submittedAt: env.CR}] else [] end)
+      + (if env.PERSON then [{author: {login: "alice"},
+      submittedAt: env.PERSON}] else [] end)),
     statusCheckRollup: .}]' > "$FAKE/prs.json"
 }
 _run() { : > "$FAKE/tells"; ( cd "$_t/r" && wt-pr-watch ) >/dev/null 2>&1; }
@@ -276,9 +278,8 @@ check 'asks the agent again' 'grep -q "round 7 on this PR" "$FAKE/tells"'
 check 'one ping per PR' 'test "$(pinged "#7:")" = 1'
 
 echo '# RAS-158: a wt w8 --on ci:#7 waits; CI runs, then goes green'
-echo '# (the row in progress: the w8 still gets its tells)'
 unset CR
-_row 'IN PROGRESS'
+_row 'READY TO DEPLOY'
 _w8f="$LOCAL_CONFIG/worktrees/r.waiting"
 printf 'b\tb\t2099-01-01T00:00\tCI on #7\t4242\t%s\tci:#7\n' "$_t/r" \
   > "$_w8f"
@@ -329,7 +330,38 @@ check 'it says no new threads' \
   'grep -q "opened no new threads: the event" "$FAKE/tells"'
 check 'the review is marked seen' 'grep -q "cr:7:520" "$LOCAL_CONFIG/wt-told"'
 
+echo '# RAS-174: in progress, a w8 --on ci:#7 sees CI go green: no tell'
+_row 'IN PROGRESS'
+printf 'b\tb\t2099-01-01T00:00\tCI on #7\t4545\t%s\tci:#7\n' "$_t/r" \
+  > "$_w8f"
+_pr s25 types:check-services:pass
+_run
+check 'no w8 tell' 'test ! -s "$FAKE/tells"'
+check 'the w8 still waits' 'grep -q "^b	" "$_w8f"'
+
+echo '# RAS-174: in progress, a w8 --on cr:#7 sees a clean review: no tell'
+printf 'b\tb\t2099-01-01T00:00\tCR on #7\t4646\t%s\tcr:#7\n' "$_t/r" \
+  > "$_w8f"
+export CR=2026-11-19T14:00:00Z
+_pr s26 test:check-services:run
+_review 530 s26; _thread 530 'Thanks' reply
+_run
+check 'no w8 tell' 'test ! -s "$FAKE/tells"'
+
+echo '# RAS-174: a person reviews after the push: told only once shipping'
+unset CR
+export PERSON=2026-11-20T10:00:00Z
+_pr s27 types:check-services:pass
+_run
+check 'in progress: no tell' 'test ! -s "$FAKE/tells"'
+check 'none recorded' '! grep -q "feedback:7:" "$LOCAL_CONFIG/wt-told"'
+_row SHIPPING
+_run
+check 'shipping: told' 'test "$(told feedback:7:$PERSON)" = 1'
+unset PERSON
+
 echo '# RAS-172: an in-progress draft fails CI: no tell until it ships'
+_row 'IN PROGRESS'
 : > "$_w8f"
 unset CR
 _row 'IN PROGRESS'

@@ -36,8 +36,9 @@ agent. One tmux server, `default`, holds every session: never
   <worktree|ticket|#pr>` (never free text: nothing lifts it; a PR or
   a worktree's PR lifts it when it merges, closes or another PR
   carries it), `wt w8 --on ci|cr|merge|deploy:#N` (my PR's event:
-  wt-pr-watch's tell on CI green or a CodeRabbit review with no new
-  threads ends it, `wt merged` a merge, `wt w8 done` a deploy;
+  on a READY TO DEPLOY or SHIPPING row, wt-pr-watch's tell on CI
+  green or a CodeRabbit review with no new threads ends it, elsewhere
+  only its ceiling; wt-pr-watch tells nothing before the ship word; `wt merged` a merge, `wt w8 done` a deploy;
   overdue only past 3x its p90; a merge wait, the one once a ship
   queue has the PR, parks the row under SHIPPING), `wt w8 <estimate>
   "<what>"` (never for a shipping PR; `wt w8 done` when it arrives;

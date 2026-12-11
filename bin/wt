@@ -1555,9 +1555,10 @@ _wt_snooze() {
 # hours`) or a time (`15:30`, `tomorrow 9am`). `--on <event>:#N` waits
 # on PR #N's event instead (ci, cr, merge, deploy; <what> defaults to
 # it): it ends on the event, and its deadline is a ceiling of 3x that
-# event's p90 (_w8_p90). wt-pr-watch tells the agent on CI green
-# (`ci`) and on a CodeRabbit review of the head with no new threads
-# (`cr`), and that tell ends the wait; a `merge` one (the ship queue
+# event's p90 (_w8_p90). On a row under # READY TO DEPLOY or
+# # SHIPPING, wt-pr-watch tells the agent on CI green (`ci`) and on a
+# CodeRabbit review of the head with no new threads (`cr`), and that
+# tell ends the wait; elsewhere only its ceiling tells; a `merge` one (the ship queue
 # has it) parks the row under # SHIPPING, ticket Ready to deploy, and
 # `wt merged` ends it and moves the row on;
 # a `deploy` one ends on `wt w8 done`, else its ceiling. Until then
