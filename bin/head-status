@@ -59,8 +59,9 @@ ticket with no live child and no open PR); then RESTACK CONFLICT (the
 code restack's
 conflict on this head tip) or IN BASE, STILL ON HEAD (commits base
 has, with the code restack's state); HOTSPOT per child that bounced
-twice landing; then RESTACK DUE, the only cue for agents: orphans, a
-restack conflict or a hotspot, shown until the day's
+twice landing; then JUDGMENT DUE, the only cue for agents: orphans
+(→ orphan subagent), a restack conflict or a hotspot (→ restack
+subagent), shown until the day's
 first overview outside `sync` (a .due-<head> stamp), so judgment
 waits for the morning's catch-up. A child stays listed
 until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
@@ -857,10 +858,13 @@ def overview(st):
     today = time.strftime('%Y-%m-%d', time.localtime(NOW))
     if (conflict or st['orphans'] or st['hotspots']) and read(due) < today:
         hot = len(st['hotspots'])
-        print(f'RESTACK DUE: {len(st["orphans"])} orphans'
+        who = ' and '.join(
+            n for n, on in (('orphan', st['orphans']),
+                            ('restack', conflict or hot)) if on)
+        print(f'JUDGMENT DUE: {len(st["orphans"])} orphans'
               f'{", a restack conflict" if conflict else ""}'
               f'{f", {hot} hotspots" if hot else ""}'
-              f' → orphan and restack subagents')
+              f' → {who} subagent{"s" if " and " in who else ""}')
         if not os.environ.get('HEAD_STATUS_SYNC'):
             write(due, today)
 
