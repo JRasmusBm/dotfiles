@@ -1,7 +1,12 @@
 #!/bin/sh
 #
 # wt-pr-watch [repo] — for each open PR of mine with a worktree, tell
-# its agent (wt-tell: idle Claude, else it starts one) once per event:
+# its agent (wt-tell: idle Claude, else it starts one) once per event.
+# The CI, CodeRabbit and stale tells go only to a row under # SHIPPING
+# or # READY TO DEPLOY, or to one whose `wt w8 --on ci:#N` (CI tells)
+# or `--on cr:#N` (CodeRabbit tells) waits on that PR: before the ship
+# they only interrupt work in progress. Elsewhere they are neither sent
+# nor recorded, so a row that moves to SHIPPING gets its head's then.
 #   - a types or lint job failed on the head commit, at once, while
 #     the other checks still run (they take 10-15 minutes more; the
 #     fix took 3): the tell names the jobs and their error lines.
@@ -11,15 +16,15 @@
 #     per head sha), naming only failures no early tell named. The
 #     fix push usually replaced that sha by then: one turn, not two.
 #     Or
-#   - a person reviewed after the last push (once per newest review).
-#     Other bots get no tell.
+#   - a person reviewed after the last push (once per newest review),
+#     on any row. Other bots get no tell.
 #   - CodeRabbit reviewed the head commit and opened new threads: the
 #     tell gives their count and titles, once per review. A re-review
 #     with no new threads sends nothing: a tell per push only re-read
 #     the PR mid-fix and burned tokens. From its 3rd such round, one
 #     still opening Critical or Major threads asks "split it, or ship
 #     with deferrals?", and pings me too (once per PR, counted once
-#     the row is in my inbox).
+#     the row is in my inbox; on any row).
 #   - CodeRabbit covered the head commit without a review object (one
 #     that finds nothing leaves none): its summary comment names the
 #     head as reviewed once its check passed. Once per head sha
@@ -113,9 +118,10 @@ _w8_on() {
     '$1 == s && $7 == e { print $5; exit }' "$_board.waiting" 2>/dev/null
 }
 
-# _coderabbit <worktree> <pr> <sha> — tell each CodeRabbit review of
-# <sha> that opened threads, once per review (cr:<pr>:<review id>); one
-# that opened none is marked told here. Fails while a tell was not
+# _coderabbit <worktree> <pr> <sha> [quiet] — tell each CodeRabbit
+# review of <sha> that opened threads, once per review
+# (cr:<pr>:<review id>); one that opened none is marked told here.
+# quiet: no agent tell and none recorded, only the rounds ping below. Fails while a tell was not
 # taken, so the caller retries next run. A round is a CodeRabbit
 # review that opened threads, any sha; from round 3 on, one still
 # opening a Critical or Major adds the rounds and their Majors and asks
@@ -192,6 +198,7 @@ rounds, Majors $_majors. Split it, or ship with deferrals?" )
           && echo "$1	cr-rounds:$2" >> "$_told"
       fi
     fi
+    test -z "${4:-}" || continue
     wt-tell "$1" "cr:$2:$_id" \
       "#$2 CodeRabbit opened $_n, no agent session" \
       "$(flow-lead red-check) CodeRabbit reviewed PR #$2 and opened \
@@ -228,9 +235,16 @@ git worktree list --porcelain | awk '
     printf '%s\n' "$_prs" | awk -F'\t' -v b="$_branch" '$2 == b' \
       | while IFS="$(printf '\t')" read -r _pr _ _sha _fail _pend _fb _stale \
           _fast _cr _checks _crok; do
+        _sec="$(awk -v b="$_branch" -v s="$(basename "$_wt")" \
+          '/^# / { h = substr($0, 3); next } $0 == b || $0 == s {
+            print h; exit }' "$_board" 2>/dev/null)"
+        _citell="" _crtell="" _ship=""
+        case "$_sec" in SHIPPING|"READY TO DEPLOY") _ship=1 ;; esac
+        test -z "$_ship$(_w8_on "$_wt" "ci:#$_pr")" || _citell=1
+        test -z "$_ship$(_w8_on "$_wt" "cr:#$_pr")" || _crtell=1
         _told_early="$(awk -F'\t' -v w="$_wt" -v k="$_pr:$_sha" \
           '$1 == w && $2 == k { print $3; exit }' "$_early" 2>/dev/null)"
-        if test "$_fast" != - && test "$_pend" != 0 \
+        if test -n "$_citell" && test "$_fast" != - && test "$_pend" != 0 \
           && test -z "$_told_early"; then
           _names="$(printf '%s\n' "$_fast" | tr ';' '\n' \
             | sed 's/=[0-9]*$//' | sort -u | paste -sd, -)"
@@ -251,7 +265,8 @@ thread writes no code. Push, and tell me what it was." \
           n = split(f, b, ",")
           for (i = 1; i <= n; i++) if (!(b[i] in told)) o = o "," b[i]
           print substr(o, 2) }')"
-        if test "$_fail" != - && test "$_pend" = 0 && test -n "$_new"; then
+        if test -n "$_citell" && test "$_fail" != - && test "$_pend" = 0 \
+          && test -n "$_new"; then
           _also=""
           test -z "$_told_early" \
             || _also=", besides the $_told_early I told you about"
@@ -276,11 +291,17 @@ newer than your last push ($_fb). Please read it, address what is right, push, a
 threads."
         fi
         if test "$_cr" != - \
-          && ! grep -qxF "$_wt	cr-seen:$_pr:$_cr" "$_told" 2>/dev/null \
-          && _coderabbit "$_wt" "$_pr" "$_sha"; then
-          echo "$_wt	cr-seen:$_pr:$_cr" >> "$_told"
+          && ! grep -qxF "$_wt	cr-seen:$_pr:$_cr" "$_told" 2>/dev/null; then
+          if test -n "$_crtell"; then
+            ! _coderabbit "$_wt" "$_pr" "$_sha" \
+              || echo "$_wt	cr-seen:$_pr:$_cr" >> "$_told"
+          elif ! grep -qxF "$_wt	cr-quiet:$_pr:$_cr" "$_told" 2>/dev/null
+          then
+            ! _coderabbit "$_wt" "$_pr" "$_sha" quiet \
+              || echo "$_wt	cr-quiet:$_pr:$_cr" >> "$_told"
+          fi
         fi
-        if test "$_crok" != - \
+        if test -n "$_crtell" && test "$_crok" != - \
           && ! grep -qxF "$_wt	cr-head:$_pr:$_sha" "$_told" 2>/dev/null \
           && ! grep -qxF "$_wt	cr-run:$_pr:$_sha:$_crok" "$_told" \
             2>/dev/null; then
@@ -305,7 +326,7 @@ $_sha and opened no new threads; its check passed. Carry on." \
           test "$_cov" = 2 \
             || echo "$_wt	cr-run:$_pr:$_sha:$_crok" >> "$_told"
         fi
-        if test "$_stale" = stale; then
+        if test -n "$_ship" && test "$_stale" = stale; then
           wt-tell "$_wt" "stale:$_pr:$_sha" \
             "#$_pr marked stale, closes in 7 days, no agent session" \
             "$(flow-lead waiting) The stale bot marked PR #$_pr stale; \
