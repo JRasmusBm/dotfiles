@@ -50,6 +50,9 @@
   followTags = true
 [rebase]
   autostash = true
+[rerere]
+  enabled = true
+  autoupdate = true
 [includeIf "gitdir:~/projects/career/netlight/"]
   path = ~/projects/career/netlight/.gitconfig
 [credential "https://github.com"]
