@@ -261,31 +261,36 @@ def git_state(hpath, base, repo, head):
     head adds over base goes to the newest head commit that added it; a
     commit is in base when under SAME of its lines are left (review
     edits that base kept and head didn't leave a few). A commit's patch
-    doesn't change, so its parse is kept in .commits-<head>.json."""
-    with cf.ThreadPoolExecutor(2) as ex:
-        dfut = ex.submit(sh, 'git', '-C', hpath, 'diff', '--no-color',
-                         '--no-renames', '-U0', base, 'HEAD')
-        log = sh('git', '-C', hpath, 'log', '--no-merges', '--reverse',
-                 '--format=%H\x1f%h\x1f%at\x1f%s', f'{base}..HEAD')
-        commits = []
-        for ln in log.splitlines():
-            sha, short, at, subj = ln.split('\x1f', 3)
-            m = SCOPE.match(subj)
-            commits.append({'sha': sha, 'short': short, 'at': int(at),
-                            'subj': subj, 'ticket': ticket_of(subj),
-                            'area': m.group(1).lower() if m else None,
-                            'left': 0})
-        fn = cache_path(repo, f'.commits-{head}.json')
-        try:
-            kept = json.load(open(fn))
-        except (OSError, ValueError):
-            kept = {}
-        new = [c['sha'] for c in commits if c['sha'] not in kept]
-        if new:
-            kept.update(patches(hpath, new))
+    doesn't change, so its parse is kept in .commits-<head>.json. The
+    diff covers only the files head commits touch: base moves on, and
+    its whole diff (MBs a week) timed sync out."""
+    log = sh('git', '-C', hpath, 'log', '--no-merges', '--reverse',
+             '--format=%H\x1f%h\x1f%at\x1f%s', f'{base}..HEAD')
+    commits = []
+    for ln in log.splitlines():
+        sha, short, at, subj = ln.split('\x1f', 3)
+        m = SCOPE.match(subj)
+        commits.append({'sha': sha, 'short': short, 'at': int(at),
+                        'subj': subj, 'ticket': ticket_of(subj),
+                        'area': m.group(1).lower() if m else None,
+                        'left': 0})
+    fn = cache_path(repo, f'.commits-{head}.json')
+    try:
+        kept = json.load(open(fn))
+    except (OSError, ValueError):
+        kept = {}
+    new = [c['sha'] for c in commits if c['sha'] not in kept]
+    if new:
+        kept.update(patches(hpath, new))
+    files = sorted({f for c in commits
+                    for f in kept.get(c['sha'], [[]])[0]})
+    diff = sh('git', '-C', hpath, 'diff', '--no-color', '--no-renames',
+              '-U0', base, 'HEAD', '--', *files,
+              env=dict(os.environ, GIT_LITERAL_PATHSPECS='1')) \
+        if files else ''
     left = {}
     f = None
-    for ln in dfut.result().splitlines():
+    for ln in diff.splitlines():
         if ln.startswith('+++ '):
             f = ln[6:]
         elif f and ln.startswith('+'):
