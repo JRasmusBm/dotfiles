@@ -65,12 +65,16 @@ helps or hurts.
 - Answer his questions with your own view. Change course only on a
   decision.
 - His inbox and Slack are not for children. A child posts nothing
-  and drafts nothing there, not even into his Slack drafts. A reply
-  it is asked to draft goes to you as a tell. Their pings (an ask,
-  a red check, a permission prompt) are no tells: `head-status`
-  shows each under WAITING ON YOU until the child's session moves
-  past it (a stall still comes as a `wt-cold` tell). Handle them:
-  brief or answer the child's agent and get it ship-ready.
+  and drafts nothing there, not even into his Slack drafts. Nothing
+  a child sends takes a turn here: its pings (an ask, a red check, a
+  permission prompt) show under WAITING ON YOU until its session
+  moves past them, and its `wt-tell` to you (a reply it drafted,
+  "green, try it") is a report `head-status` lists under REPORTS
+  until an overview shows it, under WAITING ON YOU when it names
+  him. A stall is the row's `[stalled: why]`. Only an ask you must
+  answer at once interrupts you (`WT_TELL_TURN=1 wt-tell …`). Handle
+  them on your next run: brief or answer the child's agent and get it
+  ship-ready.
   A turn names only what is new for him.
 
 ## Knowing where things are: `head-status`

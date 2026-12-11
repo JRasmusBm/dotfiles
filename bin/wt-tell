@@ -13,7 +13,8 @@
 # though not yet told, so the caller stops retrying. A worktree no
 # chat ran in: the chat that made it (<repo>.creators) is told
 # instead, else a fresh chat starts there with the tell as its prompt;
-# a head's child never tells its head (head-status shows it). WT_TELL_SID names
+# a head's child is never rerouted to its head, and a child's own tell
+# to its head is a report row head-status shows. WT_TELL_SID names
 # the chat instead (a main checkout's: there `--continue` opens the
 # wrong one, so without a sid it gets the ping below; a chat whose
 # checkout is gone gets it too). Reviving and
@@ -182,6 +183,36 @@ _pending="${RUN_SLOT_PENDING:-}"
 # from elsewhere): told if the tell dies waiting.
 _from="${WT_TELL_FROM-${TMUX_PANE:-}}"
 unset RUN_SLOT_PENDING WT_TELL_FROM
+# A head's child telling its head takes no turn there: its report is a
+# row in <repo>.pings (class report, the newest per child) that
+# head-status shows on the head's next run, as notify does with a
+# child's ping. The sender is the pane's worktree (else the cwd's).
+# hand:/w8 keys and WT_TELL_TURN=1 (an ask the head must answer now)
+# still tell.
+_report() {
+  case "$_key:${WT_TELL_TURN:-}" in hand:*|w8:*|w8over:*|*:1) return 1 ;;
+  esac
+  _wd="$PWD"
+  test -z "$_from" || _wd="$(tmux display-message -p -t "$_from" \
+    '#{pane_current_path}' 2>/dev/null || echo "$PWD")"
+  case "$_wd" in */.worktrees/?*) ;; *) return 1 ;; esac
+  _ch="${_wd#*/.worktrees/}" _ch="${_ch%%/*}"
+  _cf="$LOCAL_CONFIG/worktrees/$_repo"
+  awk -F '\t' -v s="$_slug" '$1 == s { f = 1 } END { exit !f }' \
+    "$_cf.heads" 2>/dev/null || return 1
+  awk -F '\t' -v c="$_ch" -v h="$_slug" '$1 == c && $2 == h { f = 1 }
+    END { exit !f }' "$_cf.children" 2>/dev/null || return 1
+  _one() { printf '%s' "$1" | tr '\t\r\n' '   '; }
+  _now="$(date +%s)"
+  { awk -F '\t' -v s="$_ch" -v old="$((_now - 1209600))" \
+      '!($1 == s && $4 == "report") && $3 >= old' "$_cf.pings" 2>/dev/null
+    printf '%s\t%s\t%s\treport\t%s\t%s\n' "$_ch" "$_slug" "$_now" \
+      "$(_one "${_msg:-$_key}")" "$(_one "$_prompt")"
+  } > "$_cf.pings.$$" && mv "$_cf.pings.$$" "$_cf.pings"
+  echo "not told: $_slug is your head; head-status shows your report" \
+    "on its next run (WT_TELL_TURN=1 if it must answer now)" >&2
+}
+test -n "$_pending" || ! _report || exit 0
 _why=""
 case "$_key" in
   w8:*|w8over:*)
