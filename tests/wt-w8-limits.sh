@@ -2,7 +2,7 @@
 #
 # tests/wt-w8-limits.sh [BIN] — `wt w8` never wakes an agent past the
 # hour-long prompt cache: a deadline over 55 minutes is refused;
-# `--on ci|cr` is refused off a # READY TO DEPLOY or # SHIPPING row
+# `--on ci|cr` is refused off a # OWNER REVIEW or # SHIPPING row
 # (nothing tells it there) and its ceiling is 3x its p90 at most 55
 # minutes; `--on merge|deploy` has no ceiling. Temp repo and
 # LOCAL_CONFIG; tmux, Linear, gh and the other neighbours are logging
@@ -73,7 +73,7 @@ w8 --on ci:#7 && _rc=0 || _rc=$?
 check 'ci refused in team review' 'test "$_rc" != 0'
 
 echo '# on a shipping row, their ceiling is at most 55 minutes'
-for s in SHIPPING 'READY TO DEPLOY'; do
+for s in SHIPPING 'OWNER REVIEW'; do
   board "$s"
   for e in ci cr; do
     w8 done

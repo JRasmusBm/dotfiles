@@ -11,7 +11,7 @@ else
 fi
 
 # Board sections in order: a missing one is added before the next.
-_WT_SECTIONS='P0|IN PROGRESS|READY TO DEPLOY|SHIPPING|PROD REVIEW|PAUSED'
+_WT_SECTIONS='P0|IN PROGRESS|OWNER REVIEW|SHIPPING|PROD REVIEW|PAUSED'
 _WT_SECTIONS="$_WT_SECTIONS|BLOCKED|SNOOZED|TO ANNOUNCE|NEEDS FOCUS"
 _WT_SECTIONS="$_WT_SECTIONS|TEAM REVIEW"
 
@@ -1512,7 +1512,8 @@ _wt_block() {
 # wake` every minute, so it wakes within a minute of its time (08:00 for
 # a date alone). A block stays, and unblocking wakes it. Linear is left
 # alone: snoozing is when I plan to look at it again, not a state the
-# team shares.
+# team shares. A row under # SHIPPING stays there: the date is when it
+# ships (/ship-tomorrow), and the board reads SHIPPING <date>.
 _wt_snooze() {
   _require_worktree
   _self="$(basename "$(git rev-parse --show-toplevel)")"
@@ -1545,7 +1546,7 @@ _wt_snooze() {
   _w8_drop "$_self"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_self" "$_branch" "$_until" \
     "${_from:--}" "$(date +%s)" "$(_main_root)" >> "$(_snoozed_file)"
-  _board_move "$_branch" "$_self" 'SNOOZED'
+  test "$_from" = SHIPPING || _board_move "$_branch" "$_self" 'SNOOZED'
   _nf_drop "$_self"
   _notif_clear "$(git rev-parse --show-toplevel)"
   echo "wt: snoozed until $(echo "$_until" | tr T ' ')" >&2
@@ -1557,7 +1558,7 @@ _wt_snooze() {
 # minutes is refused: the prompt cache lives an hour, and an agent
 # woken after it pays about 2x to rewrite its context. `--on
 # <event>:#N` waits on PR #N's event instead (<what> defaults to it):
-# - `ci`, `cr`: only on a row under # READY TO DEPLOY or # SHIPPING,
+# - `ci`, `cr`: only on a row under # OWNER REVIEW or # SHIPPING,
 #   the only rows wt-pr-watch tells on CI green (`ci`) or on a
 #   CodeRabbit review of the head with no new threads (`cr`); that
 #   tell ends the wait. Elsewhere refused: nothing tells it. Its
@@ -1571,7 +1572,7 @@ _wt_snooze() {
 # too, wt-sync tells its agent to check now (wt-tell, retried); until
 # that lands the row is STALLED with "overdue: <what>" (wt-cold
 # --overdue, listed repos). `wt w8 done` (the event arrived), `ip`,
-# `rt`, `rd`, `rp`, `ra`, `sz`, `done`, `rm` and its deadline tell end
+# `rt`, `rd`, `sh`, `rp`, `ra`, `sz`, `done`, `rm` and its deadline tell end
 # the wait; any other tell leaves it open and reminds the agent of it.
 # A wait on CI or a review is refused while the branch's PR conflicts
 # with its base (pr-push-check).
@@ -1594,9 +1595,9 @@ _wt_w8() {
     case "$_on" in
       ci:*|cr:*)
         case "$(_board_section "$(git branch --show-current)" "$_self")" in
-          SHIPPING|'READY TO DEPLOY') ;;
+          SHIPPING|'OWNER REVIEW') ;;
           *)
-            echo "wt: not shipping (# READY TO DEPLOY or # SHIPPING), so" \
+            echo "wt: not shipping (# OWNER REVIEW or # SHIPPING), so" \
               "nothing tells $_on: end the turn" >&2
             exit 1
             ;;
@@ -2159,7 +2160,7 @@ _wt_clean() {
 }
 
 _usage() {
-  echo "Usage: wt [.|:|open|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|rp|rm|done|cancel|clean|resume|forget|dedup|move|e]" >&2
+  echo "Usage: wt [.|:|open|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|sh|rp|rm|done|cancel|clean|resume|forget|dedup|move|e]" >&2
 }
 
 # An agent's `wt add|fix|feat <free text>` makes a worktree with no
@@ -2209,7 +2210,8 @@ case "${1:-}" in
   wake) shift; _wt_wake "$@" ;;
   ip) _wt_park 'IN PROGRESS' 'In Progress' ;;
   rt) _wt_park 'TEAM REVIEW' 'Team review' ;;
-  rd) _wt_park 'READY TO DEPLOY' 'Ready to deploy' ;;
+  rd) _wt_park 'OWNER REVIEW' 'Ready to deploy' ;;
+  sh) _wt_park 'SHIPPING' 'Ready to deploy' ;;
   merged)
     # Already on its way to production (the repo's hook says so, e.g.
     # a ship queue deploying it): nothing waits on me but checking it
@@ -2224,9 +2226,9 @@ case "${1:-}" in
     test -z "$_m_pr" || _m_ship="$(timeout 30 jrb-hook . shipping \
       "$_m_pr" 2>/dev/null)" || _m_ship=""
     case "$_m_sec:$_m_ship" in
-      'PROD REVIEW':*|'TO ANNOUNCE':*|'READY TO DEPLOY':) ;;
+      'PROD REVIEW':*|'TO ANNOUNCE':*|SHIPPING:) ;;
       *:y) _wt_park 'PROD REVIEW' 'Needs live verification' ;;
-      *) _wt_park 'READY TO DEPLOY' 'Ready to deploy' ;;
+      *) _wt_park 'SHIPPING' 'Ready to deploy' ;;
     esac
     # The merge a `wt w8 --on merge:#N` waits on.
     _wf="$(_waiting_file)"

@@ -58,8 +58,8 @@ one gh call. Run it in head's worktree (or a child's); its header
 has the full usage.
 
 - Catch up: `head-status` prints the overview, one line per live
-  child under STALLED, WAITING ON YOU and the board's sections
-  (READY TO DEPLOY, SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
+  child under STALLED, WAITING ON YOU (asks and OWNER REVIEW) and
+  the board's sections (SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
   BLOCKED, SNOOZED, PAUSED), then ORPHANS and IN BASE, STILL ON
   HEAD.
 - Find X: `head-status <sel>` prints a card per match, batched.
@@ -69,7 +69,7 @@ has the full usage.
   overview above the cards.
 - Route feedback: `head-status touches:<file>` or `@area` names the
   child whose commit owns what he commented on; tell that child.
-- The ship asks: `head-status rd` is the ready list. Bring him one
+- The ship asks: `head-status on-me` lists them (`ship word?`). Bring him one
   line per child, `#PR (TICKET), what it does: what his try needs`.
 - ORPHANS are head commits with no ship path (no ticket, or one with
   no live child and no open PR): give each a ticket that turn.

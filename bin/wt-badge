@@ -4,7 +4,8 @@
 # (`wt` order file), as coloured text. Blocked wins, then an
 # active `wt w8` (`w8 15:40 <what…>`, red `overdue` once past
 # its deadline; the reason is cut to $WT_BADGE_W8_LEN, 24),
-# then the section. A worktree on a priority (`prio rank`) gets
+# then the section (`shipping <date>` when snoozed to ship then).
+# A worktree on a priority (`prio rank`) gets
 # `P<rank-1>` first (P0, P1, …); in the board's `# P0` section, the section shown is
 # the one it came from. Prints nothing outside a worktree.
 # Usage: wt-badge [dir]
@@ -69,8 +70,11 @@ fi
 case "$_section" in
   'IN PROGRESS') _c=yellow ;;
   'TEAM REVIEW') _c=cyan ;;
-  'READY TO DEPLOY') _c=green ;;
-  SHIPPING) _c=green ;;
+  'OWNER REVIEW') _c=green ;;
+  SHIPPING) _c=green
+    _at="$(awk -F '\t' -v s="$_slug" '$1 == s { print $3; exit }' \
+      "$_cfg.snoozed" 2>/dev/null | tr T ' ')"
+    _section="$_section${_at:+ $_at}" ;;
   'PROD REVIEW') _c=magenta ;;
   'TO ANNOUNCE') _c=blue ;;
   BLOCKED) _c=red ;;

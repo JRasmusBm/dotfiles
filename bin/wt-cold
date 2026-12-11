@@ -51,7 +51,7 @@ Each item is in exactly one state, checked in this order:
              or for a bare "done" the agent's last question, else its
              section and PR state
              else the one touch it needs, read from PR, disk and section:
-             for an open PR, or a merged one READY TO DEPLOY, the
+             for an open PR, or a merged one under SHIPPING, the
              repo's own line (`jrb-hook next`) when it has one (a line
              starting "waiting: " makes the item WAITING instead); a
              NEEDS FOCUS row's text only while the worktree's head and
@@ -500,7 +500,9 @@ def judge(b, it, st, seen=()):
     until = parse_when(sz[2] if 'T' in sz[2] else sz[2] + 'T08:00') \
         if sz and len(sz) > 2 else None
     if until and until > NOW:
-        it.update(state='SNOOZED', why=f'until {sz[2].replace("T", " ")}')
+        at = sz[2].replace('T', ' ')
+        it.update(state='SNOOZED', why=f'ships {at}'
+                  if sec == 'SHIPPING' else f'until {at}')
         return
     if sec == 'SNOOZED' and not sz:
         it.update(state='SNOOZED', why='under SNOOZED, no date: wt sz')
@@ -693,9 +695,10 @@ def judge(b, it, st, seen=()):
         why = f"merged {day(pr and pr.get('mergedAt'))}: announce"
     elif sec == 'PROD REVIEW':
         why = 'verify in prod'
-    elif sec == 'READY TO DEPLOY':
-        why = closed and hook_next(b, it, pr) \
-            or ('merged: ship it' if closed else 'ready to deploy: ship?')
+    elif sec == 'SHIPPING' and closed:
+        why = hook_next(b, it, pr) or 'merged: ship it'
+    elif sec == 'OWNER REVIEW':
+        why = 'owner review: ship?'
     elif dirty or ahead:
         why = f'{dirty} dirty files, {ahead} commits, no PR, {agent}: ' \
               'brief or drop'

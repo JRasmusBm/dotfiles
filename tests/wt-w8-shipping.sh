@@ -2,7 +2,7 @@
 #
 # tests/wt-w8-shipping.sh [BIN] — a ship word's wait shows on the board:
 # `wt w8 --on merge:#N` parks the row under # SHIPPING (added right
-# after # READY TO DEPLOY, ticket Ready to deploy), again when the wait
+# after # OWNER REVIEW, ticket Ready to deploy), again when the wait
 # is already armed, and `wt merged` ends the wait and moves the row on.
 # Other waits leave the row where it is. Temp repo and LOCAL_CONFIG;
 # tmux, Linear, gh and the other neighbours are logging fakes.
@@ -44,7 +44,7 @@ done
 _of="$LOCAL_CONFIG/worktrees/app"
 _wf="$LOCAL_CONFIG/worktrees/app.waiting"
 printf '%s\n' '# IN PROGRESS' fix/jrb/x fix/jrb/y fix/jrb/z '' \
-  '# READY TO DEPLOY' fix/jrb/r '' '# PROD REVIEW' '' '# BLOCKED' \
+  '# OWNER REVIEW' fix/jrb/r '' '# PROD REVIEW' '' '# BLOCKED' \
   > "$_of"
 insec() { awk -v s="# $1" -v r="$2" '/^# /{c=$0} $0==r{f=(c==s)}
   END{exit !f}' "$_of"; }
@@ -56,9 +56,9 @@ echo '# w8 --on merge parks under SHIPPING'
 wt_ x w8 --on merge:#7 && _rc=0 || _rc=$?
 check 'w8 passes' 'test "$_rc" = 0'
 check 'row under SHIPPING' 'insec SHIPPING fix/jrb/x'
-check 'SHIPPING right after READY TO DEPLOY' \
-  'test "$(heads)" = "# IN PROGRESS|# READY TO DEPLOY|# SHIPPING|# PROD REVIEW|# BLOCKED|"'
-check 'READY TO DEPLOY row stays' 'insec "READY TO DEPLOY" fix/jrb/r'
+check 'SHIPPING right after OWNER REVIEW' \
+  'test "$(heads)" = "# IN PROGRESS|# OWNER REVIEW|# SHIPPING|# PROD REVIEW|# BLOCKED|"'
+check 'OWNER REVIEW row stays' 'insec "OWNER REVIEW" fix/jrb/r'
 check 'ticket Ready to deploy' \
   'grep -q "^lin state Ready to deploy ABC-1" "$FAKE/calls"'
 check 'waits on the merge' 'test "$(waits x)" = "merge:#7"'
@@ -93,11 +93,26 @@ wt_ x merged
 check 'row under PROD REVIEW' 'insec "PROD REVIEW" fix/jrb/x'
 check 'merge wait ended, deploy wait on' 'test "$(waits x)" = "deploy:#7"'
 
-echo '# merged, nothing deploys it: READY TO DEPLOY'
+echo '# merged, nothing deploys it: SHIPPING'
 rm "$FAKE/ship"
 wt_ y merged
-check 'row under READY TO DEPLOY' 'insec "READY TO DEPLOY" fix/jrb/y'
+check 'row stays under SHIPPING' 'insec SHIPPING fix/jrb/y'
 check 'no wait left' 'test -z "$(waits y)"'
+
+echo '# wt rd parks under OWNER REVIEW, wt sh under SHIPPING'
+wt_ z rd
+check 'rd: row under OWNER REVIEW' 'insec "OWNER REVIEW" fix/jrb/z'
+wt_ z sh
+check 'sh: row under SHIPPING' 'insec SHIPPING fix/jrb/z'
+
+echo '# snoozed while SHIPPING: the row stays, the date shows'
+wt_ z sz tomorrow
+check 'row still under SHIPPING' 'insec SHIPPING fix/jrb/z'
+check 'snooze recorded' \
+  'awk -F "\t" "\$1 == \"z\" && \$4 == \"SHIPPING\"" \
+    "$_of.snoozed" | grep -q .'
+check 'badge reads shipping <date>' \
+  '(cd "$_r/.worktrees/z" && wt-badge) | grep -q "shipping [0-9]"'
 
 test "$_fail" = 0 && { echo "all passed"; exit 0; }
 cat "$_t/err"

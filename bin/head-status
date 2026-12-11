@@ -14,15 +14,16 @@ Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
                    that number (two match: error naming both)
   stalled, on-me, orphans, or a board section as `wt` names it:
-  in-progress (ip), ready-to-deploy (rd), shipping, prod-review (rp),
+  in-progress (ip), owner-review (rd), shipping, prod-review (rp),
   to-announce (ra), blocked (rb), snoozed (sz), paused     a group
   all              every live child, in overview order
   @area            children with a head commit scoped `type(area):`
   touches:<file>   children with a head commit touching a path that
                    contains <file>
 
-Overview groups, in order: STALLED, WAITING ON YOU, then the board
-sections READY TO DEPLOY, SHIPPING, IN PROGRESS, PROD REVIEW, TO
+Overview groups, in order: STALLED, WAITING ON YOU (asks and OWNER
+REVIEW, the ship word's wait), then the board sections SHIPPING (with
+its date when snoozed to ship then), IN PROGRESS, PROD REVIEW, TO
 ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS (head commits not
 in base with no live ship path: no ticket, or a ticket with no live
 child and no open PR) and IN BASE, STILL ON HEAD: the head commits
@@ -80,12 +81,13 @@ SAME = 0.4
 RESTING = {'SNOOZED', 'BLOCKED', 'PAUSED'}
 TICKET = re.compile(r'\b[A-Z][A-Z0-9]*-[0-9]+\b')
 SCOPE = re.compile(r'^(?:\[[^\]]*\]\s*)?[a-z]+\(([^)]+)\)')
-GROUPS = ['STALLED', 'WAITING ON YOU', 'READY TO DEPLOY', 'SHIPPING',
-          'IN PROGRESS', 'PROD REVIEW', 'TO ANNOUNCE', 'BLOCKED', 'SNOOZED',
+GROUPS = ['STALLED', 'WAITING ON YOU', 'SHIPPING', 'IN PROGRESS',
+          'PROD REVIEW', 'TO ANNOUNCE', 'BLOCKED', 'SNOOZED',
           'PAUSED']
 SEL_GROUPS = {g.lower().replace(' ', '-'): g for g in GROUPS}
 SEL_GROUPS.update({'on-me': 'WAITING ON YOU', 'ip': 'IN PROGRESS',
-                   'rd': 'READY TO DEPLOY', 'rp': 'PROD REVIEW',
+                   'owner-review': 'WAITING ON YOU',
+                   'rd': 'WAITING ON YOU', 'rp': 'PROD REVIEW',
                    'ra': 'TO ANNOUNCE', 'rb': 'BLOCKED', 'sz': 'SNOOZED'})
 FOLDS = {'IN PROGRESS', 'BLOCKED', 'SNOOZED'}
 ASK_TO_ME = re.compile(r'\b(jrb|rasmus|ship word|your word|your call|'
@@ -545,6 +547,9 @@ def judge(ch):
         s = stall('merged', merged)
         return s or ('SHIPPING', f'{prs} merged, deploying', wk(merged),
                      None)
+    if sec == 'SHIPPING' and ch['rest'].startswith('snoozed to '):
+        return 'SHIPPING', f'{prs} ships {ch["rest"][11:]}'.strip(), \
+            idle, None
     if sec == 'SHIPPING':
         s = stall('ship', moved, f' since {ago(wk(moved))}')
         return s or ('SHIPPING', f'{prs} shipping {ci}'.strip(), idle, None)
@@ -557,14 +562,14 @@ def judge(ch):
                                 ag and ag['ask']) if x)
     asks = on_me or ch['nf'] or (ag and (ag['ask'] or ASK_TO_ME.search(text)))
     ready = st == 'OPEN' and ci == 'green' and (
-        sec == 'READY TO DEPLOY' or re.search(r'ship|ready', text, re.I))
-    if ready or asks or sec == 'NEEDS FOCUS':
+        sec == 'OWNER REVIEW' or re.search(r'ship|ready', text, re.I))
+    if ready or asks or sec in ('NEEDS FOCUS', 'OWNER REVIEW'):
         s = stall('ask', ag['last'] if ag else moved)
-        g = 'READY TO DEPLOY' if ready else 'WAITING ON YOU'
         if s:
-            return 'STALLED', f'{g.lower()}: {s[1]}', s[2], 'ask'
-        return g, f'{prs} {ci}'.strip() if ready else \
-            f'{prs} {ci} ask'.replace('  ', ' ').strip(), idle, None
+            return 'STALLED', f'waiting on you: {s[1]}', s[2], 'ask'
+        word = ready or sec == 'OWNER REVIEW' and not asks
+        say = f'{prs} {ci} ' + ('ship word?' if word else 'ask')
+        return 'WAITING ON YOU', say.replace('  ', ' ').strip(), idle, None
     if ag and not ag['mid']:
         s = stall('forgotten', ag['last'])
         if s:

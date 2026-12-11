@@ -2,8 +2,8 @@
 #
 # wt-pr-watch [repo] — for each open PR of mine with a worktree, tell
 # its agent (wt-tell: idle Claude, else it starts one) once per event,
-# only while its row is under # READY TO DEPLOY or # SHIPPING: I gave
-# the ship word and it is shipping. Before that the tells only
+# only while its row is under # OWNER REVIEW or # SHIPPING: done, it
+# waits on my ship word or ships. Before that the tells only
 # interrupt work in progress, so `wt w8 --on ci|cr` is refused there.
 # Events elsewhere are neither sent nor recorded, so a row that moves
 # to SHIPPING gets its head's then.
@@ -240,7 +240,7 @@ git worktree list --porcelain | awk '
           '/^# / { h = substr($0, 3); next } $0 == b || $0 == s {
             print h; exit }' "$_board" 2>/dev/null)"
         _ship=""
-        case "$_sec" in SHIPPING|"READY TO DEPLOY") _ship=1 ;; esac
+        case "$_sec" in SHIPPING|"OWNER REVIEW") _ship=1 ;; esac
         _told_early="$(awk -F'\t' -v w="$_wt" -v k="$_pr:$_sha" \
           '$1 == w && $2 == k { print $3; exit }' "$_early" 2>/dev/null)"
         if test -n "$_ship" && test "$_fast" != - && test "$_pend" != 0 \

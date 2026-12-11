@@ -3,7 +3,7 @@
 # tests/wt-cold-next.sh [BIN] — scenarios for bin/wt-cold reading a
 # repo's own next move (RAS-141): an open PR's why is `jrb-hook next`'s
 # line when the hook prints one, else the generic ladder; a merged PR
-# READY TO DEPLOY asks the hook too; a NEEDS FOCUS row's text gives way
+# SHIPPING asks the hook too; a NEEDS FOCUS row's text gives way
 # to the computed why once the worktree's head or the freeze differ from
 # what `wt fx` wrote it under, or the PR's checks moved; a row without
 # them (written before) shows the computed why. jrb-hook and gh are
@@ -102,11 +102,11 @@ check('no hook line: the ladder', why('IN PROGRESS', opn())
 merged = dict(number=7, state='MERGED')
 w.RETIRE = False
 say('merged = live: verify it')
-check('merged READY TO DEPLOY: the hook line',
-      why('READY TO DEPLOY', merged) == 'merged = live: verify it')
+check('merged SHIPPING: the hook line',
+      why('SHIPPING', merged) == 'merged = live: verify it')
 say('')
-check('merged READY TO DEPLOY, no hook: ship it',
-      why('READY TO DEPLOY', merged) == 'merged: ship it')
+check('merged SHIPPING, no hook: ship it',
+      why('SHIPPING', merged) == 'merged: ship it')
 w.RETIRE = True
 
 say('abc ready: merge it')
