@@ -92,10 +92,10 @@ ASK_TO_ME = re.compile(r'\b(jrb|rasmus|ship word|your word|your call|'
                        r'your ok|waits? (on|for) you)\b', re.I)
 
 
-def sh(*cmd, cwd=None):
+def sh(*cmd, cwd=None, stdin=None):
     try:
         return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                              errors='replace').stdout
+                              errors='replace', input=stdin).stdout
     except OSError:
         return ''
 
@@ -190,18 +190,59 @@ def keep(ln):
     return s if len(s) >= 8 and re.search(r'[A-Za-z0-9]{3}', s) else None
 
 
-def git_state(hpath, base):
+def patches(hpath, shas):
+    """sha -> [files, distinctive added lines, those lines as
+    file NUL line], from one `git log -p` of <shas>."""
+    out, cur, f = {}, None, None
+    for ln in sh('git', '-C', hpath, 'log', '-p', '--no-color',
+                 '--no-renames', '-U0', '--no-walk=unsorted', '--stdin',
+                 '--format=\x01%H', stdin='\n'.join(shas)).splitlines():
+        if ln.startswith('\x01'):
+            cur = out[ln[1:]] = [[], 0, []]
+            f = None
+        elif cur is None:
+            continue
+        elif ln.startswith('--- '):
+            f = ln[6:] if ln.startswith('--- a/') else None
+        elif ln.startswith('+++ '):
+            f = ln[6:] if ln.startswith('+++ b/') else f
+            if f and f not in cur[0]:
+                cur[0].append(f)
+        elif f and ln.startswith('+'):
+            k = keep(ln[1:])
+            if k:
+                cur[1] += 1
+                cur[2].append(f + '\0' + k)
+    return out
+
+
+def git_state(hpath, base, repo, head):
     """Head commits (oldest first) and which of them are in base. Each line
     head adds over base goes to the newest head commit that added it; a
     commit is in base when under SAME of its lines are left (review
-    edits that base kept and head didn't leave a few)."""
+    edits that base kept and head didn't leave a few). A commit's patch
+    doesn't change, so its parse is kept in .commits-<head>.json."""
     with cf.ThreadPoolExecutor(2) as ex:
         dfut = ex.submit(sh, 'git', '-C', hpath, 'diff', '--no-color',
                          '--no-renames', '-U0', base, 'HEAD')
-        lfut = ex.submit(sh, 'git', '-C', hpath, 'log', '-p', '--no-color',
-                         '--no-renames', '--no-merges', '-U0', '--reverse',
-                         '--format=\x01%H\x1f%h\x1f%at\x1f%s',
-                         f'{base}..HEAD')
+        log = sh('git', '-C', hpath, 'log', '--no-merges', '--reverse',
+                 '--format=%H\x1f%h\x1f%at\x1f%s', f'{base}..HEAD')
+        commits = []
+        for ln in log.splitlines():
+            sha, short, at, subj = ln.split('\x1f', 3)
+            m = SCOPE.match(subj)
+            commits.append({'sha': sha, 'short': short, 'at': int(at),
+                            'subj': subj, 'ticket': ticket_of(subj),
+                            'area': m.group(1).lower() if m else None,
+                            'left': 0})
+        fn = cache_path(repo, f'.commits-{head}.json')
+        try:
+            kept = json.load(open(fn))
+        except (OSError, ValueError):
+            kept = {}
+        new = [c['sha'] for c in commits if c['sha'] not in kept]
+        if new:
+            kept.update(patches(hpath, new))
     left = {}
     f = None
     for ln in dfut.result().splitlines():
@@ -212,39 +253,24 @@ def git_state(hpath, base):
             if k:
                 left.setdefault(f, {})
                 left[f][k] = left[f].get(k, 0) + 1
-    commits, c, f = [], None, None
     adders = {}
-    for ln in lfut.result().splitlines():
-        if ln.startswith('\x01'):
-            sha, short, at, subj = ln[1:].split('\x1f', 3)
-            c = {'sha': sha, 'short': short, 'at': int(at), 'subj': subj,
-                 'ticket': ticket_of(subj), 'files': [], 'lines': 0,
-                 'left': 0}
-            m = SCOPE.match(subj)
-            c['area'] = m.group(1).lower() if m else None
-            commits.append(c)
-            f = None
-        elif c is None:
-            continue
-        elif ln.startswith('--- '):
-            f = ln[6:] if ln.startswith('--- a/') else None
-        elif ln.startswith('+++ '):
-            f = ln[6:] if ln.startswith('+++ b/') else f
-            if f and f not in c['files']:
-                c['files'].append(f)
-        elif f and ln.startswith('+') and f in left:
-            k = keep(ln[1:])
-            if k:
-                c['lines'] += 1
-            if k and k in left[f]:
+    for c in commits:
+        c['files'], c['lines'], adds = kept.get(c['sha'], [[], 0, []])
+        for a in adds:
+            f, k = a.split('\0', 1)
+            if k in left.get(f, ()):
                 adders.setdefault((f, k), []).append(c)
-        elif f and ln.startswith('+') and keep(ln[1:]):
-            c['lines'] += 1
     for (f, k), cs in adders.items():
         for c in cs[-left[f][k]:]:
             c['left'] += 1
     for c in commits:
         c['inbase'] = c['left'] < SAME * max(1, c['lines'])
+    if new:
+        os.makedirs(os.path.dirname(fn), exist_ok=True)
+        with open(f'{fn}.{os.getpid()}', 'w') as fh:
+            json.dump({c['sha']: kept[c['sha']] for c in commits
+                       if c['sha'] in kept}, fh)
+        os.replace(f'{fn}.{os.getpid()}', fn)
     return commits
 
 
@@ -257,19 +283,29 @@ def gh_repo(root):
 
 
 def prs(root, since):
-    """My PRs, open ones with CI, closed ones updated since <since>: one
-    GraphQL request, its searches split by date to stay under 100."""
+    """My PRs, open ones with CI counts, closed ones updated since
+    <since>: one GraphQL request, its searches split by date to stay
+    under 100. A closed PR doesn't change, so they are kept in
+    .prs.json next to the M-w caches, and only those closed since the
+    last run (a day's margin) are asked for again."""
     repo = gh_repo(root)
     if not repo:
         return []
+    fn = cache_path(os.path.basename(root), '.prs.json')
+    try:
+        kept = json.load(open(fn))
+    except (OSError, ValueError):
+        kept = {}
+    if kept.get('repo') != repo or kept.get('from', NOW) > since:
+        kept = {'repo': repo, 'from': since, 'upto': since + D, 'prs': {}}
     base = f'is:pr author:@me repo:{repo}'
     f = ('number headRefName title state isDraft mergedAt updatedAt')
-    ci = (' commits(last:1){nodes{commit{statusCheckRollup{state '
-          'contexts(first:80){nodes{... on CheckRun{name status '
-          'conclusion} ... on StatusContext{context state}}}}}}}')
+    ci = (' commits(last:1){nodes{commit{statusCheckRollup{contexts'
+          '(first:0){checkRunCountsByState{state count} '
+          'statusContextCountsByState{state count}}}}}}')
     qs = [('o', f'{base} is:open', f + ci)]
     day = datetime.fromtimestamp(NOW).date()
-    start = datetime.fromtimestamp(since).date()
+    start = datetime.fromtimestamp(kept['upto'] - D).date()
     i = 0
     while day >= start:
         lo = max(start, day - timedelta(days=3))
@@ -285,14 +321,31 @@ def prs(root, since):
         data = json.loads(out)['data']
     except (ValueError, KeyError, TypeError):
         print('head-status: gh gave no PRs', file=sys.stderr)
-        return []
+        return list(kept['prs'].values())
     res = []
     for k, v in data.items():
         if v['issueCount'] > len(v['nodes']):
             print(f'head-status: {k}: {v["issueCount"]} PRs, saw '
                   f'{len(v["nodes"])}', file=sys.stderr)
-        res += [p for p in v['nodes'] if p]
-    return res
+        for p in v['nodes']:
+            if not p:
+                continue
+            if k == 'o':
+                kept['prs'].pop(str(p['number']), None)
+                res.append(p)
+            else:
+                kept['prs'][str(p['number'])] = p
+    kept['upto'] = NOW
+    os.makedirs(os.path.dirname(fn), exist_ok=True)
+    with open(f'{fn}.{os.getpid()}', 'w') as fh:
+        json.dump(kept, fh)
+    os.replace(f'{fn}.{os.getpid()}', fn)
+    return res + list(kept['prs'].values())
+
+
+FAILED = {'FAILURE', 'TIMED_OUT', 'ERROR', 'ACTION_REQUIRED',
+          'STARTUP_FAILURE'}
+RUNNING = {'IN_PROGRESS', 'QUEUED', 'PENDING', 'WAITING'}
 
 
 def ci_state(pr):
@@ -304,16 +357,13 @@ def ci_state(pr):
         return 'no CI'
     if not roll:
         return 'no CI'
-    run = fail = False
-    for c in roll['contexts']['nodes']:
-        st = c.get('status')
-        concl = (c.get('conclusion') or c.get('state') or '').upper()
-        if st and st != 'COMPLETED':
-            run = True
-        elif concl in ('FAILURE', 'TIMED_OUT', 'ERROR', 'ACTION_REQUIRED',
-                       'STARTUP_FAILURE'):
-            fail = True
-    return 'CI red' if fail else 'CI running' if run else 'green'
+    n = roll['contexts']
+    runs = {c['state'] for c in n['checkRunCountsByState'] if c['count']}
+    sts = {c['state'] for c in n['statusContextCountsByState']
+           if c['count']}
+    if (runs | sts) & FAILED:
+        return 'CI red'
+    return 'CI running' if runs & RUNNING else 'green'
 
 
 def pr_by_ticket(allprs, slugs):
@@ -546,7 +596,7 @@ def collect():
     with cf.ThreadPoolExecutor(8) as ex:
         since = min(map(int, sh('git', '-C', hpath, 'log', '--format=%at',
                                  f'{base}..HEAD').split() or [NOW - 14 * D]))
-        gfut = ex.submit(git_state, hpath, base)
+        gfut = ex.submit(git_state, hpath, base, repo, head)
         pfut = ex.submit(prs, root, since)
         bd = board(repo)
         reg = side(repo, 'registry')
@@ -819,6 +869,30 @@ def cache_path(repo, head):
     return os.path.join(base, 'head-status', repo, head)
 
 
+def sync_one(root, slug):
+    path = os.path.join(root, '.worktrees', slug)
+    try:
+        p = subprocess.run(
+            [sys.executable, os.path.abspath(__file__), '--full', 'all'],
+            cwd=path, capture_output=True, text=True, timeout=50)
+    except subprocess.TimeoutExpired:
+        print(f'head-status sync: {slug} timed out', file=sys.stderr)
+        return
+    out = p.stdout
+    if p.returncode and 'is no head' in p.stderr:
+        out = (f'stale head entry: {slug} has no worktree: drop it '
+               f'from {os.path.basename(root)}.heads\n')
+    elif p.returncode or not out:
+        print(f'head-status sync: {slug}: {p.stderr.strip()}',
+              file=sys.stderr)
+        return
+    fn = cache_path(os.path.basename(root), slug)
+    os.makedirs(os.path.dirname(fn), exist_ok=True)
+    with open(fn + '.tmp', 'w') as fh:
+        fh.write(out)
+    os.replace(fn + '.tmp', fn)
+
+
 def sync():
     repos = os.environ.get('WT_SYNC_REPOS')
     if repos is None:
@@ -826,29 +900,12 @@ def sync():
             repos = open(os.path.expanduser('~/.config/wt-sync-repos')).read()
         except OSError:
             repos = ''
-    for root in repos.split():
-        wtd = os.path.join(CONF, 'worktrees')
-        for r in tsv(os.path.join(wtd, os.path.basename(root) + '.heads')):
-            path = os.path.join(root, '.worktrees', r[0])
-            if not os.path.isdir(path):
-                continue
-            try:
-                p = subprocess.run(
-                    [sys.executable, os.path.abspath(__file__), '--full',
-                     'all'], cwd=path, capture_output=True, text=True,
-                    timeout=50)
-            except subprocess.TimeoutExpired:
-                print(f'head-status sync: {r[0]} timed out', file=sys.stderr)
-                continue
-            if p.returncode or not p.stdout:
-                print(f'head-status sync: {r[0]}: {p.stderr.strip()}',
-                      file=sys.stderr)
-                continue
-            fn = cache_path(os.path.basename(root), r[0])
-            os.makedirs(os.path.dirname(fn), exist_ok=True)
-            with open(fn + '.tmp', 'w') as fh:
-                fh.write(p.stdout)
-            os.replace(fn + '.tmp', fn)
+    wtd = os.path.join(CONF, 'worktrees')
+    jobs = [(root, r[0]) for root in repos.split()
+            for r in tsv(os.path.join(wtd, os.path.basename(root) + '.heads'))
+            if os.path.isdir(os.path.join(root, '.worktrees', r[0]))]
+    with cf.ThreadPoolExecutor(8) as ex:
+        list(ex.map(lambda j: sync_one(*j), jobs))
 
 
 def main():
