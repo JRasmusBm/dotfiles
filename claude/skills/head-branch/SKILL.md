@@ -29,13 +29,14 @@ helps or hurts.
   its pick on a local branch off head, checks it loads and its
   tests pass, then sends the sha to the head session (SendMessage
   to its session name). The head session cherry-picks it. A pick
-  blocked by head being behind base: the head session updates head
-  (rebase on base), unasked, then picks.
+  blocked by head being behind base: restack first (below), then
+  pick.
 - When a change can't ship alone (it needs another unshipped change,
   or half-exposes something), say so. Then ship them together, or
   ship one first.
 - Head runs the stack he tries things on, so don't break it: commit
-  only code that loads, and rebase only when no one is trying it.
+  only code that loads, and never rebase in head's worktree (a
+  restack runs beside it, below).
 - A design call: build it on head so he tries it (flow skill, the
   doc), and route what he OKs to the right child PR.
 - Children ship only on his explicit word. That's the point of head:
@@ -76,9 +77,25 @@ has the full usage.
 - The ship asks: `head-status on-me` lists them (`ship word?`). Bring him one
   line per child, `#PR (TICKET), what it does: what his try needs`.
 - ORPHANS are head commits with no ship path (no ticket, or one with
-  no live child and no open PR): give each a ticket that turn.
+  no live child and no open PR). Any listed: spawn a subagent that
+  turn, unasked. Per orphan it drops it (dead, or base has it),
+  hands it to the live child whose area it is (brief that child),
+  or starts a new child for it. It returns `<sha> drop|<ticket>`
+  lines; the restack applies them (drop, or reword the subject to
+  name the ticket), or the next one if this one is done.
 - IN BASE, STILL ON HEAD counts commits whose change base already
-  has: a restack drops those commits, never a child. A child leaves
+  has. Nonzero, or head behind base: spawn the restack subagent
+  that turn, unasked, beside the orphan one. It needs nothing from
+  him:
+  1. In its own worktree, on a side branch `<head>-restack`, rebase
+     on base, dropping the in-base commits and applying the orphan
+     lines. Resolve conflicts; the result must load and its tests
+     pass.
+  2. Report the sha. The head session, unasked, lands picks made
+     since onto it, then in head's
+     worktree `git reset --hard <sha>`, `git push --force-with-lease`
+     and restarts the stack (`dev down`, `dev up --tunnel`).
+  A restack drops commits, never a child. A child leaves
   head-status only on `wt done` / `wt cancel`.
 - M-w on head shows `head-status --full all` as a launchd job last
   wrote it (every minute), then head's doc. `*` on a ticket in the
