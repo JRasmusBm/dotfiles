@@ -806,8 +806,9 @@ _wt_open() {
 # head ($LOCAL_CONFIG/worktrees/<repo>.heads, one slug per line; `wt
 # head off` unmarks it, children too). A `wt fix|feat` run in a
 # head's worktree records the new one as its child (<repo>.children:
-# child<TAB>head), and `notify` and `wt-cold` route the child's pings
-# to the head's agent instead of my inbox (RAS-142).
+# child<TAB>head): `notify` keeps the child's pings out of my inbox
+# for `head-status` to show the head (RAS-182), and `wt-cold` tells
+# the head its stalls (RAS-142).
 _heads_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).heads"
 }
@@ -825,7 +826,7 @@ _wt_head() {
         | sponge "$_cf"
       echo "wt: $_hs is no head; its children ping you again" ;;
     "") echo "$_hs" >> "$_hf"
-      echo "wt: $_hs is a head; children started here ping its agent" ;;
+      echo "wt: $_hs is a head; children started here ping it in head-status" ;;
     *) echo "Usage: wt head [off]" >&2; exit 1 ;;
   esac
 }

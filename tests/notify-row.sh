@@ -16,7 +16,7 @@ test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
 unset TMUX TMUX_PANE
 export LOCAL_CONFIG="$_t/cfg" FAKE="$_t/fake"
 mkdir -p "$LOCAL_CONFIG/worktrees" "$FAKE/bin"
-for c in tmux osascript afplay focus-log lin wt-tell claude-pane; do
+for c in tmux hs osascript afplay focus-log lin wt-tell claude-pane; do
   printf '#!/bin/sh\necho "%s $*" >> "$FAKE/calls"\nexit 1\n' "$c" \
     > "$FAKE/bin/$c"
 done
@@ -98,24 +98,24 @@ check 'back in the section it came from' \
     "$LOCAL_CONFIG/worktrees/app")" = "# IN PROGRESS"'
 check 'its agent is not told' '! grep -q "^wt-tell" "$FAKE/calls"'
 
-echo '# a head child (RAS-142)'
+echo '# a head child (RAS-182)'
 for b in c h; do git -C "$_t/app" worktree add -q -b "$b" \
   "$_t/app/.worktrees/$b"; done
 printf 'c\th\n' > "$LOCAL_CONFIG/worktrees/app.children"
-printf '#!/bin/sh\necho "wt-tell $*" >> "$FAKE/calls"\nexit "${TELL_RC:-0}"\n' \
-  > "$FAKE/bin/wt-tell"
+_pings="$LOCAL_CONFIG/worktrees/app.pings"
 : > "$_inbox"; : > "$FAKE/calls"
-_bg() { i=0; while test $i -lt 50; do eval "$1" && return 0; sleep 0.1
-  i=$((i + 1)); done; return 1; }
 (cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=blocked notify t 'which one?')
-_told="^wt-tell $_t/app/.worktrees/h child:c:.*which one?"
-check 'its ask is told to the head' \
-  '_bg "grep -q \"\$_told\" \"$FAKE/calls\""'
-check 'and stays out of my inbox' '! grep -q "which one?" "$_inbox"'
+(cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=blocked notify t 'this one?')
+(cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=fail notify t 'red')
+check 'its pings are kept for head-status, newest per class' \
+  'test "$(cut -f1,2,4,6 "$_pings" | tr "\t\n" ",;")" = \
+   "c,h,blocked,this one?;c,h,fail,red;"'
+check 'the head is not told' '! grep -q "^wt-tell" "$FAKE/calls"'
+check 'and they stay out of my inbox' '! grep -q "one?\|red" "$_inbox"'
+(cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=fyi notify t 'done')
+check 'an fyi is dropped' '! grep -q done "$_pings" "$_inbox"'
 (cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=env notify t 'VPN down')
 check 'its env ping is mine' 'grep -q "VPN down" "$_inbox"'
-(cd "$_t/app/.worktrees/c" && TELL_RC=1 NOTIFY_CLASS=fail notify t 'red')
-check 'a tell nothing took lands in my inbox' '_bg "grep -q red \"$_inbox\""'
 rm -rf "$_t/app/.worktrees/h"
 (cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=blocked notify t 'gone?')
 check 'head gone: its ask is mine' 'grep -q "gone?" "$_inbox"'
