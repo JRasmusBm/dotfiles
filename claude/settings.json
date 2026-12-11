@@ -126,6 +126,11 @@
           },
           {
             "type": "command",
+            "command": "~/.bin/find-scope-gate hook",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "~/.bin/docker-slot hook",
             "timeout": 310
           }

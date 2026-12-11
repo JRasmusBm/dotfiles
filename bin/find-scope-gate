@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""find-scope-gate: no find/bfs/fd walking node_modules from a wide root.
+
+Blocks a Bash tool command that runs find, bfs or fd (also inside a
+pipeline, a compound command, `$(…)` or `sh -c '…'`) from a wide root:
+/ or an ancestor of $HOME, $HOME itself, ~/projects, a `.worktrees`
+dir, or a checkout holding a `.worktrees` dir. The start path is each
+path argument, else the cwd (the tool call's, moved by a literal
+`cd <dir>`). It passes when the command prunes node_modules (any arg
+naming node_modules next to -prune, -not, !, bfs -exclude or fd
+-E/--exclude) or caps the depth at 0-2 (-maxdepth, fd -d/--max-depth).
+Quoted text and heredoc bodies don't count; an unparsable command
+passes.
+
+  find-scope-gate hook   PreToolUse hook for Bash: exit 2 + stderr to
+                         block, exit 0 to pass
+"""
+
+import json
+import os
+import re
+import shlex
+import sys
+
+FINDERS = {"find", "gfind", "bfs", "fd", "fdfind"}
+WRAPPERS = {"sudo", "time", "nice", "nohup", "exec", "env", "command",
+            "builtin", "caffeinate"}
+SHELLS = {"sh", "bash", "zsh", "dash"}
+PRUNE_FLAGS = {"-prune", "-not", "!", "-exclude", "-E", "--exclude"}
+DEPTH_FLAGS = {"-maxdepth", "-d", "--max-depth", "--maxdepth"}
+FD_VALUE_OPTS = {
+    "-d", "--max-depth", "--maxdepth", "--min-depth", "--exact-depth",
+    "-E", "--exclude", "-e", "--extension", "-t", "--type", "-S",
+    "--size", "-j", "--threads", "--changed-within", "--changed-before",
+    "--change-newer-than", "--change-older-than", "-o", "--owner",
+    "--ignore-file", "-c", "--color", "--max-results", "--format",
+    "--path-separator", "--batch-size", "--and", "--base-directory",
+    "--search-path",
+}
+FIND_LEAD_OPTS = {"-H", "-L", "-P", "-E", "-X", "-s", "-x", "-d", "-O0",
+                  "-O1", "-O2", "-O3"}
+HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+
+MESSAGE = (
+    "find-scope-gate: `{cmd}` walks {root}, with node_modules across "
+    "every worktree under it (IO, fseventsd, Spotlight, RAM). Narrow "
+    "it: use the Grep/Glob tools, start from the directory you need, "
+    "add -maxdepth 1|2, or prune: "
+    "find <dir> -name node_modules -prune -o … -print."
+)
+
+
+def strip_heredocs(cmd):
+    out, tags = [], []
+    for line in cmd.split("\n"):
+        if tags:
+            if line.strip() == tags[0]:
+                tags.pop(0)
+            continue
+        out.append(line)
+        tags = [m.group(2) for m in HEREDOC.finditer(line)]
+    return "\n".join(out)
+
+
+def tokens(cmd):
+    cmd = strip_heredocs(cmd).replace("\n", ";").replace("`", ";")
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()<>")
+    lex.whitespace_split = True
+    lex.commenters = "#"
+    return list(lex)
+
+
+def is_op(tok):
+    return tok != "" and all(c in ";&|()<>" for c in tok)
+
+
+def segments(toks):
+    seg, skip = [], False
+    for tok in toks:
+        if skip:
+            skip = False
+        elif is_op(tok) and ("<" in tok or ">" in tok):
+            skip = True
+        elif is_op(tok):
+            if seg:
+                yield seg
+            seg = []
+        else:
+            seg.append(tok)
+    if seg:
+        yield seg
+
+
+def strip_wrappers(seg):
+    while seg:
+        if re.match(r"^[A-Za-z_]\w*=", seg[0]):
+            seg = seg[1:]
+        elif os.path.basename(seg[0]) in WRAPPERS:
+            if seg[0] == "command" and seg[1:2] and seg[1] in ("-v", "-V"):
+                return []
+            seg = seg[1:]
+            while seg and seg[0].startswith("-"):
+                seg = seg[1:]
+        else:
+            return seg
+    return seg
+
+
+def find_paths(args):
+    i = 0
+    while i < len(args) and args[i] in FIND_LEAD_OPTS:
+        i += 1
+    if i < len(args) and args[i] == "-f":
+        return [args[i + 1]] if i + 1 < len(args) else []
+    paths = []
+    while i < len(args) and not re.match(r"^[-!(]", args[i]):
+        paths.append(args[i])
+        i += 1
+    return paths or ["."]
+
+
+def fd_paths(args):
+    positional, searched, base, i = [], [], None, 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-x", "--exec", "-X", "--exec-batch"):
+            break
+        if a == "--":
+            positional += args[i + 1:]
+            break
+        if a == "--search-path" and i + 1 < len(args):
+            searched.append(args[i + 1])
+        elif a == "--base-directory" and i + 1 < len(args):
+            base = args[i + 1]
+        if a in FD_VALUE_OPTS:
+            i += 2
+            continue
+        if not a.startswith("-"):
+            positional.append(a)
+        i += 1
+    return searched + positional[1:] or ["."], base
+
+
+def depth_capped(args):
+    for i, a in enumerate(args):
+        m = re.match(r"^(--max-?depth)=(\d+)$", a)
+        if m:
+            return int(m.group(2)) <= 2
+        if a in DEPTH_FLAGS and i + 1 < len(args):
+            if args[i + 1].isdigit():
+                return int(args[i + 1]) <= 2
+    return False
+
+
+def prunes(args):
+    names = any("node_modules" in a for a in args)
+    flags = any(a in PRUNE_FLAGS or a.startswith("--exclude=")
+                for a in args)
+    return names and flags
+
+
+def resolve(path, cwd):
+    home = os.environ.get("HOME", "")
+    path = re.sub(r"^\$\{?HOME\}?(?=/|$)", home, path)
+    path = os.path.expanduser(path)
+    if "$" in path:
+        return None
+    if not os.path.isabs(path):
+        if cwd is None:
+            return None
+        path = os.path.join(cwd, path)
+    return os.path.realpath(path)
+
+
+def wide(path):
+    home = os.path.realpath(os.environ.get("HOME", "/"))
+    if path == "/" or path == home or home.startswith(path + "/"):
+        return True
+    if path == os.path.join(home, "projects"):
+        return True
+    if os.path.basename(path) == ".worktrees":
+        return True
+    return os.path.isdir(os.path.join(path, ".worktrees"))
+
+
+def check(cmd, cwd, depth=0):
+    try:
+        toks = tokens(cmd)
+    except ValueError:
+        return None
+    for seg in segments(toks):
+        seg = strip_wrappers(seg)
+        if not seg:
+            continue
+        name, args = os.path.basename(seg[0]), seg[1:]
+        if name == "cd":
+            target = args[0] if args else "~"
+            cwd = None if target == "-" else resolve(target, cwd)
+            continue
+        if name in SHELLS and "-c" in args and depth < 3:
+            i = args.index("-c")
+            if i + 1 < len(args):
+                hit = check(args[i + 1], cwd, depth + 1)
+                if hit:
+                    return hit
+            continue
+        if name not in FINDERS:
+            continue
+        if prunes(args) or depth_capped(args):
+            continue
+        if name.startswith("fd"):
+            paths, base = fd_paths(args)
+            here = resolve(base, cwd) if base else cwd
+        else:
+            paths, here = find_paths(args), cwd
+        for p in paths:
+            r = resolve(p, here)
+            if r is not None and wide(r):
+                return " ".join(seg)[:80], r
+    return None
+
+
+def hook():
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    cmd = (data.get("tool_input") or {}).get("command") or ""
+    if not re.search(r"\b(g?find|bfs|fd|fdfind)\b", cmd):
+        return 0
+    hit = check(cmd, data.get("cwd") or os.getcwd())
+    if not hit:
+        return 0
+    print(MESSAGE.format(cmd=hit[0], root=hit[1]), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["hook"]:
+        sys.exit(hook())
+    print(__doc__.strip())
