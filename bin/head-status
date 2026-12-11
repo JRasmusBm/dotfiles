@@ -32,7 +32,8 @@
                                  rerere on and resolve it: the next
                                  minute's restack replays that
                                  resolution. No live child: the commit
-                                 is an orphan (ORPHANS).
+                                 is an orphan (ORPHANS). IN BASE,
+                                 STILL ON HEAD says which it waits on.
   head-status land <sha>         run in a child: land <sha>, prepared
                                  on a branch off head's tip, onto
                                  head. Fast-forward, else replay its
@@ -64,10 +65,9 @@ and OWNER REVIEW, the ship word's wait), then the board sections
 SHIPPING (with its date when snoozed to ship then), IN PROGRESS,
 PROD REVIEW, TO ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS
 (head commits not in base with no live ship path: no ticket, or a
-ticket with no live child and no open PR); then RESTACK CONFLICT (the
-code restack's conflict on this head tip and the child it told) or IN
-BASE, STILL ON HEAD (commits base
-has, with the code restack's state); HOTSPOT per child that bounced
+ticket with no live child and no open PR); then IN BASE, STILL ON
+HEAD (commits base has, with the code restack's state: on a conflict,
+the child it told or the orphan it waits on); HOTSPOT per child that bounced
 twice landing; REPORTS, children's tells to head not yet shown; then
 JUDGMENT DUE, the only cue for agents: orphans
 (→ orphan subagent), a hotspot (→ restack subagent; a restack
@@ -869,13 +869,11 @@ def overview(st):
                     n = f' ×{len(shas)}' if len(shas) > 1 else ''
                     print(cut(f' {shas[0]}{n} {s}'))
     mark = st['mark'].split(' ', 2)
-    conflict = mark[0] == 'conflict' and mark[1] == st['tip'] and mark[2]
-    if conflict:
-        print(cut(f'RESTACK CONFLICT: {conflict}'))
-    elif st['inbase']:
-        why = st['mark'] if mark[0] == 'skipped' else 'within a minute'
-        print(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
-              f'restack: {why}')
+    if st['inbase']:
+        why = mark[2] if mark[0] == 'conflict' and mark[1] == st['tip'] \
+            else st['mark'] if mark[0] == 'skipped' else 'within a minute'
+        print(cut(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
+                  f'restack: {why}'))
     for t, b in sorted(st['hotspots'].items()):
         print(cut(f'HOTSPOT {t}: bounced {b["n"]}× landing, overlaps '
                   f'{", ".join(b.get("overlaps") or []) or "no ticket"}: '
@@ -1079,8 +1077,7 @@ def sync_one(root, slug):
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status ship-word: {slug}: hook failed',
               file=sys.stderr)
-    if re.search(r'^(IN BASE, STILL ON HEAD|RESTACK CONFLICT): ', out,
-                 re.M):
+    if re.search(r'^IN BASE, STILL ON HEAD: ', out, re.M):
         p = subprocess.run([sys.executable, os.path.abspath(__file__),
                             'restack'],
                            cwd=os.path.join(root, '.worktrees', slug),
@@ -1233,13 +1230,15 @@ def restack():
         onto = sh('git', '-C', hpath, 'rev-parse', base).strip()
         new, bad = replay(hpath, onto, keep, rerere=True)
         if bad:
-            was = f'conflict {old} {bad["short"]} '
-            told = re.search(r' · told (\S+)$', read(mark)) \
-                if read(mark).startswith(was) else None
-            who = told.group(1) if told else tell_owner(
-                root, repo, kids, head, base, bad)
-            write(mark, f'{was}{bad["subj"]} on {base} · ' + (
-                f'told {who}' if who else 'no live child: an orphan'))
+            told = f'(conflict in {bad["short"]}, told)'
+            if read(mark) == f'conflict {old} waits on {bad["ticket"]} ' \
+                    f'{told}' or tell_owner(root, repo, kids, head, base,
+                                           bad):
+                why = f'waits on {bad["ticket"]} {told}'
+            else:
+                why = (f'waits on orphan {bad["short"]} (conflict, no '
+                       'live child)')
+            write(mark, f'conflict {old} {why}')
             return
         note = move_head(hpath, branch, old, new, 'head-status restack')
         if note:

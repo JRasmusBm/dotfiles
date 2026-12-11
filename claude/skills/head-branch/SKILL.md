@@ -88,8 +88,8 @@ has the full usage.
   child under WAITING ON YOU (asks, pings and OWNER REVIEW) and the
   board's sections (SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
   BLOCKED, SNOOZED, PAUSED), a stalled child marked `[stalled: why]`
-  at the top of its group; then ORPHANS, RESTACK CONFLICT or IN
-  BASE, STILL ON HEAD, HOTSPOT, and JUDGMENT DUE.
+  at the top of its group; then ORPHANS, IN BASE, STILL ON HEAD,
+  HOTSPOT, and JUDGMENT DUE.
 - Find X: `head-status <sel>` prints a card per match, batched.
   Selectors: a ticket (`ABC-12`, or a bare `12`), a group (`stalled`,
   `on-me`, `rd`, `rp`, `ra`, … as `wt` names the sections), `all`,
@@ -110,8 +110,8 @@ has the full usage.
   it with rerere, and tells (once) the live child whose ticket the
   commit names to rebase its own branch onto base with rerere on
   and resolve it; the next minute's restack replays that recorded
-  resolution (RESTACK CONFLICT names who was told). No live child:
-  the commit is an orphan, under ORPHANS.
+  resolution (IN BASE, STILL ON HEAD names who it waits on). No
+  live child: the commit is an orphan, under ORPHANS.
 - ORPHANS are head commits with no ship path (no ticket, or one with
   no live child and no open PR; in-base ones the code restack
   drops). HOTSPOT: a child bounced twice landing, overlapping the

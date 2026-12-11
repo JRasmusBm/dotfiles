@@ -317,14 +317,12 @@ check 'a dirty head is left alone, and says why' \
 git -C "$_h" checkout -q c.txt
 head-status restack
 head-status > "$_t/conflict" 2>&1
-check 'a conflict leaves head and shows RESTACK CONFLICT' \
+check 'a conflict with no live child leaves head, waits on the orphan' \
   'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
    test -z "$(git -C "$_h" status --porcelain -uno)" &&
-   grep -q "^RESTACK CONFLICT: [0-9a-f]* feat(delta): another three \
-(XYZ-3) on origin/main" "$_t/conflict"'
-check 'no live child: an orphan, no judgment cue of its own' \
-  'grep -q "^RESTACK CONFLICT: .* · no live child: an orphan" \
-   "$_t/conflict" && ! grep -q "restack conflict" "$_t/conflict"'
+   grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: waits on \
+orphan [0-9a-f]* (conflict, no live child)" "$_t/conflict" &&
+   ! grep -qi "restack conflict" "$_t/conflict"'
 
 printf '#!/bin/sh\nprintf "%%s|" "$@" >> "$FAKE/tell"; echo >> "$FAKE/tell"\n' \
   > "$FAKE/bin/wt-tell"
@@ -339,7 +337,8 @@ check 'a conflict tells the child that owns the commit, once' \
    grep -q "^$_r/.worktrees/xyz-3-key|restack:abc-1-head:[0-9a-f]*|" \
      "$FAKE/tell" && grep -q "(g.txt).*rerere.enabled=true rebase" \
      "$FAKE/tell" &&
-   grep -q "^RESTACK CONFLICT: .* · told xyz-3-key" "$_t/told"'
+   grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: waits on \
+XYZ-3 (conflict in [0-9a-f]*, told)" "$_t/told"'
 
 _x="$(git -C "$_h" log --format=%H --grep=XYZ-3 -1)"
 git -C "$_r" worktree add -q --detach "$_t/scratch" origin/main
