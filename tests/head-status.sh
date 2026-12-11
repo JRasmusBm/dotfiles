@@ -4,15 +4,18 @@
 # into groups from the board, the children's sessions and one gh call;
 # a commit squash-merged into base counts as in base, a commit whose
 # content base lacks and that no child or open PR carries is an
-# orphan; selectors pick cards. Temp repo, HOME and LOCAL_CONFIG; gh
-# is a fake that prints one GraphQL answer.
+# orphan; selectors pick cards; sync restacks in code (drops in-base
+# commits, skips a dirty head, stops on a conflict). Temp repo, HOME
+# and LOCAL_CONFIG; gh is a fake that prints one GraphQL answer, tmux
+# and dev fakes stand in for a running stack.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
 _bin="${1:-$_root/bin}"
 _t="$(cd "$(mktemp -d /tmp/hst.XXXX)" && pwd -P)"
 test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
-export HOME="$_t/home" LOCAL_CONFIG="$_t/cfg" FAKE="$_t/fake"
+export HOME="$_t/home" LOCAL_CONFIG="$_t/cfg" FAKE="$_t/fake" \
+  XDG_CACHE_HOME="$_t/cache"
 mkdir -p "$HOME" "$LOCAL_CONFIG/worktrees" "$FAKE/bin"
 export PATH="$FAKE/bin:$_bin:$PATH"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
@@ -32,8 +35,7 @@ git -C "$_r" worktree add -q -b feat/me/abc-1-head "$_r/.worktrees/abc-1-head"
 _h="$_r/.worktrees/abc-1-head"
 put() { printf '%s\n' "$2" > "$_h/$1"; git -C "$_h" add "$1"
   git -C "$_h" commit -q -m "$3"; }
-GIT_COMMITTER_DATE="$(date -v-1d +%s) +0000" \
-  put a.txt 'const shippedLine = "squash merged";' 'feat(alpha): one (ABC-2)'
+put a.txt 'const shippedLine = "squash merged";' 'feat(alpha): one (ABC-2)'
 put b.txt 'const readyLine = "waits for the word";' \
   'feat(beta): ready to ship (ABC-3)'
 put c.txt 'const strayLine = "nobody ships this";' 'chore: a stray tweak'
@@ -122,6 +124,7 @@ cat "$_t/out"
 grp() { awk -v g="$1" '/^[A-Z]/ { on = index($0, g) == 1 } on' "$_t/out"; }
 check 'one gh call' 'test "$(grep -c "api graphql" "$FAKE/calls")" = 1'
 touch "$FAKE/open-only"
+rm "$_t"/cache/head-status/app/.due-*
 head-status > "$_t/out2" 2>&1
 rm "$FAKE/open-only"
 check 'closed PRs are kept: a run gh gives only open ones says the same' \
@@ -148,7 +151,14 @@ check 'shipped ticket with a lost commit is an orphan' \
 check 'ticket with no child nor PR is an orphan' \
   'grp ORPHANS | grep -q "XYZ-3 (no PR)"'
 check 'squash-merged ABC-2 and ABC-4 v1 count as in base' \
-  'grep -q "^RESTACK DUE (last $(date -v-1d +%Y-%m-%d)): 2 head commits base has, 3 orphans" "$_t/out"'
+  'grep -q "^IN BASE, STILL ON HEAD: 2 commits, code restack: within" \
+   "$_t/out"'
+check 'orphans cue the agents: RESTACK DUE' \
+  'grep -qx "RESTACK DUE: 3 orphans → orphan and restack subagents" \
+   "$_t/out"'
+head-status > "$_t/again" 2>&1
+check 'RESTACK DUE: once a day, outside sync' \
+  '! grep -q "^RESTACK DUE" "$_t/again"'
 check 'the head ticket is no child' '! grep -q "ABC-1 " "$_t/out"'
 
 head-status abc-3 > "$_t/card" 2>&1
@@ -201,13 +211,17 @@ for _x in $(grep "^## " "$_t/all" | cut -d" " -f2); do
 done
 check '* on an overview ID lands on its card' 'test "$_jump" = ok'
 
-mkdir -p "$_t/cache"
+printf '#!/bin/sh\nprintf "s1\\tbe\\t%%s\\n" "%s"\n' "$_h" \
+  > "$FAKE/bin/tmux"
+printf '#!/bin/sh\necho "$DEV_SESSION $*" >> "$FAKE/dev"\n' \
+  > "$FAKE/bin/dev"
+chmod +x "$FAKE/bin/tmux" "$FAKE/bin/dev"
 mkdir "$_r/.worktrees/abc-7-old-head"
 echo abc-7-old-head >> "$_w/app.heads"
 git -C "$_r" worktree add -q -b other "$_r/.worktrees/abc-12-moved-head"
 echo abc-12-moved-head >> "$_w/app.heads"
 printf 'abc-12-moved-head\tfeat/me/abc-12-moved-head\n' >> "$_w/app.registry"
-WT_SYNC_REPOS="$_r" XDG_CACHE_HOME="$_t/cache" head-status sync \
+WT_SYNC_REPOS="$_r" head-status sync \
   2> "$_t/sync.err"
 _sync=$?
 check 'sync writes --full all to the cache' \
@@ -220,4 +234,42 @@ check 'a head entry whose worktree moved branch: says so, not "drop it"' \
   'grep -qx "stale head entry: abc-12-moved-head: worktree is on other, \
 not its head branch feat/me/abc-12-moved-head: \`wt head off\` there if \
 done" "$_t/cache/head-status/app/abc-12-moved-head"'
+
+subjs() { git -C "$_h" log --format=%s origin/main..HEAD; }
+check 'sync restacks in code: the in-base commits are gone' \
+  '! subjs | grep -q "(ABC-2)\|(ABC-5)" &&
+   test "$(subjs | wc -l | tr -d " ")" = 6 &&
+   test "$(git -C "$_h" merge-base HEAD origin/main)" = \
+     "$(git -C "$_r" rev-parse main)" &&
+   test -z "$(git -C "$_h" status --porcelain -uno)"'
+check 'the rest keep their authors' \
+  'test "$(git -C "$_h" log -1 --format=%an)" = t'
+for _i in 1 2 3 4 5 6 7 8 9 10; do
+  test -s "$FAKE/dev" && break; sleep 0.2; done
+check 'the running stack restarts' 'grep -qx "s1 restart" "$FAKE/dev"'
+head-status > "$_t/after" 2>&1
+check 'nothing in base left on head' '! grep -q "^IN BASE" "$_t/after"'
+
+git -C "$_r" checkout -q main
+printf '%s\n' 'const readyLine = "waits for the word";' > "$_r/b.txt"
+printf '%s\n' 'const otherKey = "base wrote it first";' > "$_r/g.txt"
+git -C "$_r" add b.txt g.txt
+git -C "$_r" commit -q -m 'feat(beta): ready to ship (ABC-3) (#3)'
+git -C "$_r" update-ref refs/remotes/origin/main main
+_old="$(git -C "$_h" rev-parse HEAD)"
+echo dirt >> "$_h/c.txt"
+head-status restack
+head-status > "$_t/dirty" 2>&1
+check 'a dirty head is left alone, and says why' \
+  'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
+   grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: skipped \
+(uncommitted changes)" "$_t/dirty"'
+git -C "$_h" checkout -q c.txt
+head-status restack
+head-status > "$_t/conflict" 2>&1
+check 'a conflict leaves head and shows RESTACK CONFLICT' \
+  'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
+   test -z "$(git -C "$_h" status --porcelain -uno)" &&
+   grep -q "^RESTACK CONFLICT: [0-9a-f]* feat(delta): another three \
+(XYZ-3) on origin/main" "$_t/conflict"'
 exit $_fail

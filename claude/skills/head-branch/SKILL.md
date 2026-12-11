@@ -22,21 +22,25 @@ helps or hurts.
 
 ## How
 
-- Each change is built off base, in its own worktree, then picked
-  onto head as soon as it loads: he reviews only what is on head,
-  so nothing is "in review" before it's there. Only the head
-  session commits to and pushes head, never a child. A child puts
-  its pick on a local branch off head, checks it loads and its
-  tests pass, then sends the sha to the head session (SendMessage
-  to its session name). The head session cherry-picks it. A pick
-  blocked by head being behind base: restack first (below), then
-  pick.
+- A ticket's work (code, checks, builds, pushes, its PR) happens
+  in its child, built off base in its own worktree; head tells the
+  child, or starts one with `wt` if none is live. Head's own jobs
+  are only picking shas, restacks and routing tells: subagents in
+  head are for those, never for a child's ticket.
+- A child's change is picked onto head as soon as it loads: he
+  reviews only what is on head, so nothing is "in review" before
+  it's there. Only the head session commits to and pushes head. A
+  child puts its pick on a local branch off head, checks it loads
+  and its tests pass, then sends the sha to the head session
+  (SendMessage to its session name), which cherry-picks it. A pick
+  that conflicts because head is behind base waits for the code
+  restack (below).
 - When a change can't ship alone (it needs another unshipped change,
   or half-exposes something), say so. Then ship them together, or
   ship one first.
 - Head runs the stack he tries things on, so don't break it: commit
-  only code that loads, and never rebase in head's worktree (a
-  restack runs beside it, below).
+  only code that loads, and never rebase in head's worktree (the
+  code restack moves it, below).
 - A design call: build it on head so he tries it (flow skill, the
   doc), and route what he OKs to the right child PR.
 - Children ship only on his explicit word. That's the point of head:
@@ -65,8 +69,8 @@ has the full usage.
 - Catch up: `head-status` prints the overview, one line per live
   child under STALLED, WAITING ON YOU (asks and OWNER REVIEW) and
   the board's sections (SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
-  BLOCKED, SNOOZED, PAUSED), then ORPHANS and RESTACK DUE (or IN
-  BASE, STILL ON HEAD once restacked today).
+  BLOCKED, SNOOZED, PAUSED), then ORPHANS, RESTACK CONFLICT or IN
+  BASE, STILL ON HEAD, and RESTACK DUE.
 - Find X: `head-status <sel>` prints a card per match, batched.
   Selectors: a ticket (`ABC-12`, or a bare `12`), a group (`stalled`,
   `on-me`, `rd`, `rp`, `ra`, … as `wt` names the sections), `all`,
@@ -76,25 +80,30 @@ has the full usage.
   child whose commit owns what he commented on; tell that child.
 - The ship asks: `head-status on-me` lists them (`ship word?`). Bring him one
   line per child, `#PR (TICKET), what it does: what his try needs`.
+- Tokens are the cost: what's mechanical stays in code, and only
+  judgment reaches an agent, once a day. The code restack
+  (`head-status sync`, every minute) drops head's in-base commits
+  within a minute of a merge, replays the rest onto base, resets
+  head's worktree, pushes and restarts a running stack; it waits
+  while head is dirty, mid-git-operation or its session mid-turn
+  (IN BASE, STILL ON HEAD says why). A conflict leaves head alone:
+  RESTACK CONFLICT.
 - ORPHANS are head commits with no ship path (no ticket, or one with
-  no live child and no open PR). head-status decides when, at most
-  once a day: RESTACK DUE (not yet restacked today, and commits
-  base has or orphans) means spawn the orphan and restack subagents
-  that turn, in parallel, unasked. Per orphan it drops it (dead, or base has it),
-  hands it to the live child whose area it is (brief that child),
-  or starts a new child for it. It returns `<sha> drop|<ticket>`
-  lines; the restack applies them (drop, or reword the subject to
-  name the ticket), or the next one if this one is done.
-- The restack subagent (on RESTACK DUE, or a pick blocked by head
-  behind base) needs nothing from him:
+  no live child and no open PR; in-base ones the code restack
+  drops). RESTACK DUE (orphans or a restack conflict, the first
+  catch-up of the day) means spawn the orphan and restack
+  subagents that turn, in parallel, unasked. Per orphan it drops
+  it (dead), hands it to the live child whose area it is (brief
+  that child), or starts a new child for it. It returns
+  `<sha> drop|<ticket>` lines; the restack applies them (drop, or
+  reword the subject to name the ticket).
+- The restack subagent (on RESTACK DUE only) needs nothing from him:
   1. In its own worktree, on a side branch `<head>-restack`, rebase
-     on base, dropping the in-base commits and applying the orphan
-     lines. Resolve conflicts; the result must load and its tests
-     pass.
+     on base, applying the orphan lines and resolving the conflict;
+     the result must load and its tests pass.
   2. Report the sha. The head session, unasked, lands picks made
-     since onto it, then in head's
-     worktree `git reset --hard <sha>`, `git push --force-with-lease`
-     and restarts the stack (`dev down`, `dev up --tunnel`).
+     since onto it, then in head's worktree `git reset --hard <sha>`,
+     `git push --force-with-lease` and `dev restart`.
   A restack drops commits, never a child. A child leaves
   head-status only on `wt done` / `wt cancel`.
 - M-w on head shows `head-status --full all` as a launchd job last

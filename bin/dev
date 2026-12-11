@@ -11,6 +11,9 @@
 #                    DEV_WAIT_URLS; --tunnel sets DEV_TUNNEL=1
 #   dev down         rebuild `run` as a single fresh shell, release
 #                    the lease
+#   dev restart      a running stack only: down, then up with the
+#                    flags its last `dev up` had (DEV_SESSION names
+#                    the session from outside tmux)
 #   dev trust [file] show .jrb/dev (or file) and trust its digest
 #   dev ls           list tagged dev panes across all sessions
 #   dev :            fzf a session with dev panes, switch to its `run`
@@ -251,6 +254,7 @@ _dev_up() {
   _detach_if_inside_run up $_args
   _start_expire "$_s"
   mkdir -p "$(_log_dir)"
+  echo "$_args" > "$(_log_dir)/up.args"
   echo "$$" > "$(_up_pidfile)"
   # A failed start hands the lease straight back, not after GRACE.
   trap '_rc=$?; rm -f "$(_up_pidfile)"
@@ -366,6 +370,14 @@ processes stopped"
   POOL_OWNER="$_s" pool release --quiet || true
 }
 
+_dev_restart() {
+  _s="$(_session)"
+  _has_stack "$_s" || exit 0
+  "$(_self)" down
+  # shellcheck disable=SC2046
+  exec "$(_self)" up $(cat "$(_log_dir)/up.args" 2>/dev/null)
+}
+
 _has_stack() {
   tmux list-panes -s -t "=$1" -F '#{@dev}' 2>/dev/null | $_grep -q .
 }
@@ -446,14 +458,15 @@ _dev_logs() {
 }
 
 _usage() {
-  echo "Usage: dev [up [--wait] [--tunnel]|down|trust|ls|:|logs <tag>]" \
-    >&2
+  echo "Usage: dev [up [--wait] [--tunnel]|down|restart|trust|ls|:|\
+logs <tag>]" >&2
   exit 1
 }
 
 case "${1:-}" in
   up) shift; _dev_up "$@" ;;
   down) _dev_down ;;
+  restart) _dev_restart ;;
   touch) exit 0 ;; # focus hooks of tmux servers started before the pool
   _expire) _dev_expire "${2:-}" ;;
   trust) shift; _dev_trust "$@" ;;

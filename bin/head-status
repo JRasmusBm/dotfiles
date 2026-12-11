@@ -7,8 +7,21 @@
   head-status <sel>[,<sel>...]   a card per matching child, batched
   head-status --full <sel>...    the overview, then those cards
   head-status sync               write `--full all` of every head to
-                                 its M-w cache (launchd com.jrasmusbm.
-                                 head-status-sync, every minute)
+                                 its M-w cache, then restack each head
+                                 with in-base commits (launchd
+                                 com.jrasmusbm.head-status-sync, every
+                                 minute)
+  head-status restack            drop head's in-base commits and
+                                 replay the rest onto base in memory
+                                 (merge-tree); if it applies cleanly
+                                 and nobody is mid-change on head (no
+                                 uncommitted changes, git operation or
+                                 head session mid-turn), move head
+                                 (compare-and-swap), reset its
+                                 worktree, push with lease if it has
+                                 an upstream, and `dev restart` its
+                                 running stack. A conflict leaves head
+                                 alone until head moves.
 
 Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
@@ -26,12 +39,12 @@ REVIEW, the ship word's wait), then the board sections SHIPPING (with
 its date when snoozed to ship then), IN PROGRESS, PROD REVIEW, TO
 ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS (head commits not
 in base with no live ship path: no ticket, or a ticket with no live
-child and no open PR); then RESTACK DUE, the head session's cue to
-spawn the restack and orphan subagents, at most once a day (nimble
-enough, cheap in tokens): head has commits base has, or orphans, and
-hasn't restacked today (its oldest commit's committer date, which a
-rebase restamps). Restacked today: IN BASE, STILL ON HEAD only
-counts those commits. A child stays listed
+child and no open PR); then RESTACK CONFLICT (the code restack's
+conflict on this head tip) or IN BASE, STILL ON HEAD (commits base
+has, with the code restack's state); then RESTACK DUE, the only cue
+for agents: orphans or a restack conflict, shown until the day's
+first overview outside `sync` (a .due-<head> stamp), so judgment
+waits for the morning's catch-up. A child stays listed
 until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
 time in state, what it does.
 
@@ -98,10 +111,11 @@ ASK_TO_ME = re.compile(r'\b(jrb|rasmus|ship word|your word|your call|'
                        r'your ok|waits? (on|for) you)\b', re.I)
 
 
-def sh(*cmd, cwd=None, stdin=None):
+def sh(*cmd, cwd=None, stdin=None, env=None):
     try:
         return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                              errors='replace', input=stdin).stdout
+                              errors='replace', input=stdin,
+                              env=env).stdout
     except OSError:
         return ''
 
@@ -603,11 +617,6 @@ def collect():
     root, repo, head, base, kids = locate()
     hpath = os.path.join(root, '.worktrees', head)
     with cf.ThreadPoolExecutor(8) as ex:
-        # A rebase restamps every commit it moves, so head's oldest
-        # commit date is when it last restacked.
-        restacked = min(map(int, sh('git', '-C', hpath, 'log',
-                                    '--format=%ct', f'{base}..HEAD')
-                            .split() or [NOW]))
         since = min(map(int, sh('git', '-C', hpath, 'log', '--format=%at',
                                  f'{base}..HEAD').split() or [NOW - 14 * D]))
         gfut = ex.submit(git_state, hpath, base, repo, head)
@@ -685,7 +694,8 @@ def collect():
             'chs': chs,
             'orphans': orphans, 'nochild': nochild,
             'inbase': sum(c['inbase'] for c in commits),
-            'restacked': restacked,
+            'tip': sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip(),
+            'mark': read(cache_path(repo, f'.restack-{head}')),
             'tickets': len([t for t in bytk if t])}
 
 
@@ -774,15 +784,22 @@ def overview(st):
                 for s, shas in seen.items():
                     n = f' ×{len(shas)}' if len(shas) > 1 else ''
                     print(cut(f' {shas[0]}{n} {s}'))
-    last = time.strftime('%Y-%m-%d', time.localtime(st['restacked']))
-    if last < time.strftime('%Y-%m-%d', time.localtime(NOW)) and \
-            (st['inbase'] or st['orphans']):
-        print(f'RESTACK DUE (last {last}): {st["inbase"]} head commits base '
-              f'has, {len(st["orphans"])} orphans → restack and orphan '
-              f'subagents')
+    mark = st['mark'].split(' ', 2)
+    conflict = mark[0] == 'conflict' and mark[1] == st['tip'] and mark[2]
+    if conflict:
+        print(cut(f'RESTACK CONFLICT: {conflict}'))
     elif st['inbase']:
-        print(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, restacked '
-              f'today, next one tomorrow')
+        why = st['mark'] if mark[0] == 'skipped' else 'within a minute'
+        print(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
+              f'restack: {why}')
+    due = cache_path(st['repo'], f'.due-{st["head"]}')
+    today = time.strftime('%Y-%m-%d', time.localtime(NOW))
+    if (conflict or st['orphans']) and read(due) < today:
+        print(f'RESTACK DUE: {len(st["orphans"])} orphans'
+              f'{", a restack conflict" if conflict else ""} → orphan and '
+              f'restack subagents')
+        if not os.environ.get('HEAD_STATUS_SYNC'):
+            write(due, today)
 
 
 def card(st, c):
@@ -885,6 +902,20 @@ def select(st, sels):
     return picked
 
 
+def read(fn):
+    try:
+        return open(fn).read().strip()
+    except OSError:
+        return ''
+
+
+def write(fn, text):
+    os.makedirs(os.path.dirname(fn), exist_ok=True)
+    with open(f'{fn}.{os.getpid()}', 'w') as fh:
+        fh.write(text)
+    os.replace(f'{fn}.{os.getpid()}', fn)
+
+
 def cache_path(repo, head):
     base = os.environ.get('XDG_CACHE_HOME') or os.path.expanduser(
         '~/.cache')
@@ -914,7 +945,8 @@ def sync_one(root, slug):
             p = subprocess.run(
                 [sys.executable, os.path.abspath(__file__), '--full', 'all'],
                 cwd=os.path.join(root, '.worktrees', slug),
-                capture_output=True, text=True, timeout=50)
+                capture_output=True, text=True, timeout=50,
+                env=dict(os.environ, HEAD_STATUS_SYNC='1'))
         except subprocess.TimeoutExpired:
             print(f'head-status sync: {slug} timed out', file=sys.stderr)
             return
@@ -923,11 +955,115 @@ def sync_one(root, slug):
             print(f'head-status sync: {slug}: {p.stderr.strip()}',
                   file=sys.stderr)
             return
-    fn = cache_path(os.path.basename(root), slug)
-    os.makedirs(os.path.dirname(fn), exist_ok=True)
-    with open(fn + '.tmp', 'w') as fh:
-        fh.write(out)
-    os.replace(fn + '.tmp', fn)
+    write(cache_path(os.path.basename(root), slug), out)
+    if re.search(r'^IN BASE, STILL ON HEAD: ', out, re.M):
+        p = subprocess.run([sys.executable, os.path.abspath(__file__),
+                            'restack'],
+                           cwd=os.path.join(root, '.worktrees', slug),
+                           capture_output=True, text=True)
+        if p.returncode:
+            print(f'head-status restack: {slug}: {p.stderr.strip()}',
+                  file=sys.stderr)
+
+
+BUSY = ('rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'MERGE_HEAD',
+        'REVERT_HEAD')
+
+
+def replay(hpath, onto, commits):
+    """Cherry-pick commits onto `onto` in memory (merge-tree, no
+    worktree): (new tip, None), or (None, the commit that conflicts).
+    A commit left empty is dropped, as a rebase does."""
+    meta = {}
+    raw = sh('git', '-C', hpath, 'log', '--no-walk=unsorted', '--date=raw',
+             '--format=%H%x00%an%x00%ae%x00%ad%x00%B%x01',
+             *[c['sha'] for c in commits])
+    for rec in raw.split('\x01'):
+        f = rec.lstrip('\n').split('\x00', 4)
+        if len(f) == 5:
+            meta[f[0]] = f[1:]
+    tip = onto
+    for c in commits:
+        p = subprocess.run(['git', '-C', hpath, 'merge-tree', '--write-tree',
+                            f'--merge-base={c["sha"]}^', tip, c['sha']],
+                           capture_output=True, text=True)
+        tree = p.stdout.split('\n', 1)[0]
+        if p.returncode:
+            return None, c
+        if tree == sh('git', '-C', hpath, 'rev-parse',
+                      f'{tip}^{{tree}}').strip():
+            continue
+        name, email, date, msg = meta[c['sha']]
+        tip = sh('git', '-C', hpath, 'commit-tree', tree, '-p', tip,
+                 stdin=msg, env=dict(os.environ, GIT_AUTHOR_NAME=name,
+                                     GIT_AUTHOR_EMAIL=email,
+                                     GIT_AUTHOR_DATE=date)).strip()
+    return tip, None
+
+
+def dev_session(hpath):
+    for ln in sh('tmux', 'list-panes', '-a', '-F',
+                 '#{session_name}\t#{@dev}\t#{pane_current_path}'
+                 ).splitlines():
+        s, tag, cwd = (ln.split('\t') + ['', ''])[:3]
+        if tag and (cwd + '/').startswith(hpath.rstrip('/') + '/'):
+            return s
+    return None
+
+
+def restack():
+    """Drop head's in-base commits and replay the rest onto base, when
+    nobody is mid-change on head. Writes the outcome to the
+    .restack-<head> mark the overview reads."""
+    root, repo, head, base, _ = locate()
+    hpath = os.path.join(root, '.worktrees', head)
+    mark = cache_path(repo, f'.restack-{head}')
+    branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
+    old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+    if not branch or read(mark).startswith(f'conflict {old} '):
+        return
+    commits = git_state(hpath, base, repo, head)
+    if not any(c['inbase'] for c in commits):
+        return
+    gd = sh('git', '-C', hpath, 'rev-parse', '--absolute-git-dir').strip()
+    ag = agent(hpath)
+    why = 'a git operation in progress' if any(
+        os.path.exists(os.path.join(gd, b)) for b in BUSY) else \
+        'uncommitted changes' if sh('git', '-C', hpath, 'status',
+                                    '--porcelain', '-uno').strip() else \
+        'head session mid-turn' if ag and ag['mid'] and \
+        NOW - ag['last'] < STALLS['hung'][0] else ''
+    if why:
+        write(mark, f'skipped ({why}), retries every minute')
+        return
+    keep = [c for c in commits if not c['inbase']]
+    onto = sh('git', '-C', hpath, 'rev-parse', base).strip()
+    new, bad = replay(hpath, onto, keep)
+    if bad:
+        write(mark, f'conflict {old} {bad["short"]} {bad["subj"]} '
+              f'on {base}')
+        return
+    if subprocess.run(['git', '-C', hpath, 'update-ref', '-m',
+                       'head-status restack', f'refs/heads/{branch}', new,
+                       old]).returncode:
+        return
+    sh('git', '-C', hpath, 'reset', '-q', '--hard', new)
+    note = f'restacked {old[:9]} → {new[:9]}, ' \
+        f'{len(commits) - len(keep)} commits dropped'
+    if sh('git', '-C', hpath, 'rev-parse', '-q', '--verify',
+          f'refs/remotes/origin/{branch}').strip():
+        p = subprocess.run(['git', '-C', hpath, 'push', '-q',
+                            f'--force-with-lease={branch}', 'origin',
+                            branch], capture_output=True, text=True)
+        note += ', push failed' if p.returncode else ', pushed'
+    s = dev_session(hpath)
+    if s:
+        with open(os.path.join(gd, 'head-restack-dev.log'), 'w') as log:
+            subprocess.Popen(['dev', 'restart'], cwd=hpath,
+                             env=dict(os.environ, DEV_SESSION=s),
+                             stdout=log, stderr=log, start_new_session=True)
+        note += f', restarting {s}\'s stack'
+    write(mark, note)
 
 
 def sync():
@@ -952,6 +1088,9 @@ def main():
         return
     if args == ['sync']:
         sync()
+        return
+    if args == ['restack']:
+        restack()
         return
     full = '--full' in args
     args = [a for a in args if a != '--full']
