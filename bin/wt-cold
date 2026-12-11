@@ -51,7 +51,8 @@ Each item is in exactly one state, checked in this order:
              section and PR state
              else the one touch it needs, read from PR, disk and section:
              for an open PR, or a merged one READY TO DEPLOY, the
-             repo's own line (`jrb-hook next`) when it has one; a
+             repo's own line (`jrb-hook next`) when it has one (a line
+             starting "waiting: " makes the item WAITING instead); a
              NEEDS FOCUS row's text only while the worktree's head and
              the freeze (`freeze active`) are what `wt fx` wrote it
              under and its PR's checks haven't moved since the row was
@@ -661,6 +662,9 @@ def judge(b, it, st, seen=()):
                     'mergeStateStatus', '-q', '.mergeStateStatus',
                     cwd=b.root).strip()
         c, _ = ci(pr)
+        if line.startswith('waiting: '):
+            it.update(state='WAITING', why=f'#{n} {line[9:]}')
+            return
         if line:
             why = f'#{n} {line}'
         elif pr.get('isDraft'):
