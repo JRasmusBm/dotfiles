@@ -106,7 +106,8 @@ has the full usage.
   head's worktree, pushes and restarts a running stack; it waits
   while head is dirty or mid-git-operation, not on its session
   (IN BASE, STILL ON HEAD says why). A push a pre-push hook stops
-  with a fix commit gets one more push; one still refused shows as
+  with a fix commit gets one more push, the fix folded into the
+  commit it formats (never an orphan); one still refused shows as
   NOT PUSHED and sync retries it every minute. A restack conflict
   is the owning child's, never head's: the code leaves head alone,
   retries it with rerere, and tells (once) the live child whose

@@ -8,11 +8,15 @@
   head-status --full <sel>...    the overview, then those cards
   head-status sync               write `--full all` of every head to
                                  its M-w cache, then restack each head
-                                 with in-base commits (launchd
+                                 with in-base commits, hook fixes or
+                                 an owed push (launchd
                                  com.jrasmusbm.head-status-sync, every
                                  minute)
   head-status restack            drop head's in-base commits and
-                                 replay the rest onto base in memory
+                                 replay the rest onto base in memory,
+                                 a pre-push hook's fix commit folded
+                                 into the commit before it (only
+                                 fixes: onto head's own base)
                                  (merge-tree; a conflict retried in a
                                  scratch worktree with rerere, which
                                  applies a resolution recorded
@@ -26,7 +30,8 @@
                                  worktree, push with lease if it has
                                  an upstream (a pre-push hook that
                                  commits a fix and stops the push
-                                 gets one more; a failed push is
+                                 gets one more, the fix folded into
+                                 head's tip; a failed push is
                                  retried every minute, NOT PUSHED
                                  until it goes through), and `dev
                                  restart` its
@@ -72,7 +77,9 @@ PROD REVIEW, TO ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS
 (head commits not in base with no live ship path: no ticket, or a
 ticket with no live child and no open PR); then IN BASE, STILL ON
 HEAD (commits base has, with the code restack's state: on a conflict,
-the child it told or the orphan it waits on); NOT PUSHED while
+the child it told or the orphan it waits on); HOOK FIXES ON HEAD,
+pre-push hook commits the restack folds (they count as the ticket of
+the commit before them, never an orphan); NOT PUSHED while
 origin's head is behind head's tip, with why the last push failed;
 HOTSPOT per child that bounced
 twice landing; REPORTS, children's tells to head not yet shown; then
@@ -151,6 +158,9 @@ SAME = 0.4
 RESTING = {'SNOOZED', 'BLOCKED', 'PAUSED'}
 TICKET = re.compile(r'\b[A-Z][A-Z0-9]*-[0-9]+\b')
 SCOPE = re.compile(r'^(?:\[[^\]]*\]\s*)?[a-z]+\(([^)]+)\)')
+# A pre-push hook's fix commit (`style: prettier (pre-push)`): part of
+# the head commit before it, never a commit of its own.
+HOOK_FIX = re.compile(r'\(pre-push\)\s*$')
 GROUPS = ['WAITING ON YOU', 'SHIPPING', 'IN PROGRESS',
           'PROD REVIEW', 'TO ANNOUNCE', 'BLOCKED', 'SNOOZED',
           'PAUSED']
@@ -307,6 +317,9 @@ def git_state(hpath, base, repo, head):
                         'subj': subj, 'ticket': ticket_of(subj),
                         'area': m.group(1).lower() if m else None,
                         'left': 0})
+    for p, c in zip(commits, commits[1:]):
+        if HOOK_FIX.search(c['subj']):
+            c['fold'], c['ticket'] = True, p['ticket']
     fn = cache_path(repo, f'.commits-{head}.json')
     try:
         kept = json.load(open(fn))
@@ -814,6 +827,7 @@ def collect():
             'chs': chs,
             'orphans': orphans, 'nochild': nochild,
             'inbase': sum(c['inbase'] for c in commits),
+            'folds': sum(bool(c.get('fold')) for c in commits),
             'tip': sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip(),
             'mark': read(cache_path(repo, f'.restack-{head}')),
             'unpushed': owed_push(hpath, sh(
@@ -914,6 +928,10 @@ def overview(st):
             else st['mark'] if mark[0] == 'skipped' else 'within a minute'
         print(cut(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
                   f'restack: {why}'))
+    if st['folds']:
+        why = st['mark'] if mark[0] == 'skipped' else 'within a minute'
+        print(cut(f'HOOK FIXES ON HEAD: {st["folds"]} pre-push commits, '
+                  f'code restack folds each into the one before: {why}'))
     if st['unpushed']:
         pm = st['pushmark'].split(' ', 1)
         why = f'push failed: {pm[1]}; retries every minute' \
@@ -1126,7 +1144,8 @@ def sync_one(root, slug):
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status ship-word: {slug}: hook failed',
               file=sys.stderr)
-    if re.search(r'^(IN BASE, STILL ON HEAD|NOT PUSHED): ', out, re.M):
+    if re.search(r'^(IN BASE, STILL ON HEAD|HOOK FIXES ON HEAD|NOT PUSHED'
+                 r'): ', out, re.M):
         p = subprocess.run([sys.executable, os.path.abspath(__file__),
                             'restack'],
                            cwd=os.path.join(root, '.worktrees', slug),
@@ -1146,17 +1165,21 @@ def replay(hpath, onto, commits, rerere=False):
     worktree): (new tip, None), or (None, the commit that conflicts).
     With rerere, a conflict gets a second try where rerere's recorded
     resolutions apply (rerere_tree). A commit left empty is dropped,
-    as a rebase does."""
+    as a rebase does; one already on tip is kept as is; a pre-push
+    hook's fix (HOOK_FIX) is folded into the commit before it."""
     meta = {}
     raw = sh('git', '-C', hpath, 'log', '--no-walk=unsorted', '--date=raw',
-             '--format=%H%x00%an%x00%ae%x00%ad%x00%B%x01',
+             '--format=%H%x00%P%x00%an%x00%ae%x00%ad%x00%B%x01',
              *[c['sha'] for c in commits])
     for rec in raw.split('\x01'):
-        f = rec.lstrip('\n').split('\x00', 4)
-        if len(f) == 5:
+        f = rec.lstrip('\n').split('\x00', 5)
+        if len(f) == 6:
             meta[f[0]] = f[1:]
     tip = onto
     for c in commits:
+        if meta[c['sha']][0] == tip and not HOOK_FIX.search(c['subj']):
+            tip = c['sha']
+            continue
         p = subprocess.run(['git', '-C', hpath, 'merge-tree', '--write-tree',
                             '--name-only', f'--merge-base={c["sha"]}^', tip,
                             c['sha']], capture_output=True, text=True)
@@ -1169,12 +1192,28 @@ def replay(hpath, onto, commits, rerere=False):
         if tree == sh('git', '-C', hpath, 'rev-parse',
                       f'{tip}^{{tree}}').strip():
             continue
-        name, email, date, msg = meta[c['sha']]
+        if tip != onto and HOOK_FIX.search(c['subj']):
+            tip = fold(hpath, tip, tree)
+            continue
+        _, name, email, date, msg = meta[c['sha']]
         tip = sh('git', '-C', hpath, 'commit-tree', tree, '-p', tip,
                  stdin=msg, env=dict(os.environ, GIT_AUTHOR_NAME=name,
                                      GIT_AUTHOR_EMAIL=email,
                                      GIT_AUTHOR_DATE=date)).strip()
     return tip, None
+
+
+def fold(hpath, tip, tree):
+    """tip rewritten to hold tree (a hook's fix on top of it): its
+    parents, author and message kept."""
+    ps, name, email, date, msg = sh(
+        'git', '-C', hpath, 'log', '-1', '--date=raw',
+        '--format=%P%x00%an%x00%ae%x00%ad%x00%B', tip).split('\x00', 4)
+    return sh('git', '-C', hpath, 'commit-tree', tree,
+              *[a for p in ps.split() for a in ('-p', p)], stdin=msg,
+              env=dict(os.environ, GIT_AUTHOR_NAME=name,
+                       GIT_AUTHOR_EMAIL=email,
+                       GIT_AUTHOR_DATE=date)).strip()
 
 
 def rerere_tree(hpath, tip, c):
@@ -1269,7 +1308,7 @@ def restack():
     if not branch:
         return
     commits = git_state(hpath, base, repo, head)
-    if not any(c['inbase'] for c in commits):
+    if not any(c['inbase'] or c.get('fold') for c in commits):
         if owed_push(hpath, branch) and not busy(hpath):
             with head_lock(repo, head, 0) as got:
                 if got and owed_push(hpath, branch):
@@ -1287,7 +1326,9 @@ def restack():
         if sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip() != old:
             return
         keep = [c for c in commits if not c['inbase']]
-        onto = sh('git', '-C', hpath, 'rev-parse', base).strip()
+        onto = sh('git', '-C', hpath, 'rev-parse', base).strip() \
+            if len(keep) < len(commits) else \
+            sh('git', '-C', hpath, 'merge-base', base, old).strip()
         new, bad = replay(hpath, onto, keep, rerere=True)
         if bad:
             told = f'(conflict in {bad["short"]}, told)'
@@ -1302,8 +1343,10 @@ def restack():
             return
         note = move_head(hpath, branch, old, new, 'head-status restack')
         if note:
+            n = sum(bool(c.get('fold')) for c in keep)
             write(mark, f'restacked {old[:9]} → {new[:9]}, '
-                  f'{len(commits) - len(keep)} commits dropped{note}')
+                  f'{len(commits) - len(keep)} commits dropped'
+                  f'{f", {n} hook fixes folded" if n else ""}{note}')
 
 
 def busy(hpath):
@@ -1379,14 +1422,16 @@ def owed_push(hpath, branch):
 def push(hpath, branch):
     """Push head with lease; a note of how it went. A pre-push hook that
     commits a fix (a formatter) and stops the push gets one more push,
-    carrying the fix: the hook runs again on it, so its checks hold.
+    the fix folded into head's tip (the commit just landed or
+    replayed), so it never sits on head as a commit with no ticket:
+    the hook runs again on it, so its checks hold.
     A failure leaves `<tip> <reason>` in .push-<head> for the overview's
     NOT PUSHED line, and sync retries every minute; a push that goes
     through clears it."""
     root = os.path.dirname(os.path.dirname(hpath.rstrip('/')))
     mark = cache_path(os.path.basename(root),
                       f'.push-{os.path.basename(hpath.rstrip("/"))}')
-    first = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+    folded = ''
     for _ in range(2):
         tip = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
         p = subprocess.run(['git', '-C', hpath, 'push', '-q',
@@ -1395,13 +1440,20 @@ def push(hpath, branch):
         if not p.returncode:
             if os.path.exists(mark):
                 os.remove(mark)
-            return ', pushed' + (f' with the pre-push hook\'s fix '
-                                 f'{tip[:9]}' if tip != first else '')
+            return ', pushed' + (f' with the pre-push hook\'s fix folded '
+                                 f'into {folded[:9]}' if folded else '')
         now = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
         if now == tip or subprocess.run(
                 ['git', '-C', hpath, 'merge-base', '--is-ancestor', tip,
                  now]).returncode:
             break
+        folded = fold(hpath, tip, f'{now}^{{tree}}')
+        if subprocess.run(['git', '-C', hpath, 'update-ref', '-m',
+                           'head-status: fold the pre-push hook\'s fix',
+                           f'refs/heads/{branch}', folded, now]).returncode:
+            break
+        sh('git', '-C', hpath, 'reset', '-q', '--hard', folded)
+        now = folded
     lines = [ln.strip() for ln in p.stderr.splitlines() if ln.strip()]
     said = [ln for ln in lines if re.match(r'(pre-push|push-batch):', ln)
             and 'refused (git push --no-verify' not in ln]
