@@ -1,6 +1,6 @@
 ---
 name: wt
-description: "How my worktrees, board, notification inbox and Claude logins work: `wt` (add/fix/feat/review/rm/done/cancel/rt/rd/rp/ra/rb/fx/sz/w8/ip/merged/resume/clean/pin), the board order files, `wt-sync` and `wt-tell` tells, `notif`/`notify` and the M-i/M-k/M-u/M-o/M-y keys, `cswap` accounts, and one unit of work (ticket + branch + worktree + session + agent + board row). MUST load before running any `wt`, `notif` or `cswap` command, when starting (a code fix asked for mid-chat too, before the first `wt`), parking, blocking, finishing or splitting work ('this is blocked by X', 'it's done', 'do that in a follow-up', 'split it', 'once this ships', 'stack a PR on this one'), before answering where work is happening or what is on the board, before listing artifacts or when one reads \"not found\" or \"no access\" (a login swap), and before changing those scripts."
+description: "How my worktrees, board, notification inbox and Claude logins work: `wt` (add/fix/feat/review/rm/done/cancel/rt/rd/sh/rp/ra/rb/fx/sz/w8/ip/merged/resume/clean/pin), the board order files, `wt-sync` and `wt-tell` tells, `notif`/`notify` and the M-i/M-k/M-u/M-o/M-y keys, `cswap` accounts, and one unit of work (ticket + branch + worktree + session + agent + board row). MUST load before running any `wt`, `notif` or `cswap` command, when starting (a code fix asked for mid-chat too, before the first `wt`), parking, blocking, finishing or splitting work ('this is blocked by X', 'it's done', 'do that in a follow-up', 'split it', 'once this ships', 'stack a PR on this one'), before answering where work is happening or what is on the board, before listing artifacts or when one reads \"not found\" or \"no access\" (a login swap), and before changing those scripts."
 ---
 
 # wt, notifications, accounts
@@ -36,7 +36,7 @@ agent. One tmux server, `default`, holds every session: never
   <worktree|ticket|#pr>` (never free text: nothing lifts it; a PR or
   a worktree's PR lifts it when it merges, closes or another PR
   carries it), `wt w8 --on ci|cr|merge|deploy:#N` (my PR's event,
-  only while shipping: `ci`/`cr` only on a READY TO DEPLOY or
+  only while shipping: `ci`/`cr` only on an OWNER REVIEW or
   SHIPPING row, refused elsewhere as nothing tells them there;
   wt-pr-watch's tell on CI green or a CodeRabbit review with no new
   threads ends it, else overdue past its ceiling, 3x its p90 at most
@@ -46,15 +46,17 @@ agent. One tmux server, `default`, holds every session: never
   (55m at most: past the hour-long prompt cache a wake costs ~2x;
   never for a shipping PR; `wt w8 done` when it arrives; other tells
   don't end it), `wt sz <when>` (a date or time; nothing else
-  schedules a wake-up).
+  schedules a wake-up; a SHIPPING row stays put and
+  reads SHIPPING <date>: it ships then).
 - My next step needs real focus (manual setup, a direction check):
   `wt fx "<what I must do>"`.
-- Park: `wt rt` team review, `wt rd` ready to deploy (shipping), `wt rp` prod
+- Park: `wt rt` team review, `wt rd` owner review (done, waits on
+  my ship word), `wt sh` shipping (the word given), `wt rp` prod
   review, `wt ra` to announce, `wt ip` back in progress.
 - PR merged: you get told; run what `jrb-hook merged-hint` says.
   A deploy or rollout tell that says it is handled already: one line
   saying so, stop. Where
-  the merge is the release (a tooling repo), not READY TO DEPLOY: `wt
+  the merge is the release (a tooling repo), not SHIPPING: `wt
   rp`, `wt w8` until it should show, check it live, `wt done`
   (in a repo marked `wt.live`, `wt done` and `wt ra` refuse until
   repo-sync has the merge commit in the main checkout).

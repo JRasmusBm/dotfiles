@@ -12,7 +12,7 @@
 # RAS-158: a `wt w8 --on ci:#N` ends on CI green, a `--on cr:#N` on a
 # CodeRabbit review with no new threads; RAS-174: every agent tell,
 # those and a person's review included, only for a row under SHIPPING
-# or READY TO DEPLOY). A temp repo with one worktree on
+# or OWNER REVIEW). A temp repo with one worktree on
 # branch b; gh and wt-tell are fakes first on PATH (gh answers `pr
 # list` by running its --jq over $FAKE/prs.json, and `api --paginate
 # .../pulls/<path>` over $FAKE/api/<path, / as _>.json, with jq; notify is
@@ -279,7 +279,7 @@ check 'one ping per PR' 'test "$(pinged "#7:")" = 1'
 
 echo '# RAS-158: a wt w8 --on ci:#7 waits; CI runs, then goes green'
 unset CR
-_row 'READY TO DEPLOY'
+_row 'OWNER REVIEW'
 _w8f="$LOCAL_CONFIG/worktrees/r.waiting"
 printf 'b\tb\t2099-01-01T00:00\tCI on #7\t4242\t%s\tci:#7\n' "$_t/r" \
   > "$_w8f"

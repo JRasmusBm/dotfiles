@@ -57,7 +57,7 @@ git -C "$_r" update-ref refs/remotes/origin/main main
 _w="$LOCAL_CONFIG/worktrees"
 echo abc-1-head > "$_w/app.heads"
 for s in abc-3-ready abc-5-live abc-6-hung abc-7-done abc-8-merged \
-  abc-9-announce; do
+  abc-9-announce abc-10-ships; do
   mkdir -p "$_r/.worktrees/$s/.jrb"
   printf '%s\t%s\n' "$s" abc-1-head >> "$_w/app.children"
 done
@@ -65,7 +65,10 @@ printf '# ABC-3: the ready one\nWhat: shows a ready thing\n' \
   > "$_r/.worktrees/abc-3-ready/.jrb/doc.md"
 printf '%s\n' '# P0' feat/me/abc-3-ready feat/me/abc-6-hung \
   feat/me/abc-8-merged '# PROD REVIEW' feat/me/abc-5-live \
-  '# TO ANNOUNCE' feat/me/abc-9-announce > "$_w/app"
+  '# TO ANNOUNCE' feat/me/abc-9-announce '# SHIPPING' \
+  feat/me/abc-10-ships > "$_w/app"
+printf 'abc-10-ships\tfeat/me/abc-10-ships\t2099-01-02T08:00\tSHIPPING\n' \
+  > "$_w/app.snoozed"
 printf 'abc-7-done\tfeat/me/abc-7-done\tdeadbeef\t2026-12-01\tDone\n' \
   > "$_w/app.registry"
 
@@ -122,10 +125,12 @@ head-status > "$_t/out2" 2>&1
 rm "$FAKE/open-only"
 check 'closed PRs are kept: a run gh gives only open ones says the same' \
   'cmp -s "$_t/out" "$_t/out2"'
-check 'ABC-3 ready to deploy (pending status is no running CI)' \
-  'grp "READY TO DEPLOY" | grep -q "ABC-3 .*#3 .*green"'
+check 'ABC-3 waits on the ship word (pending status is no running CI)' \
+  'grp "WAITING ON YOU" | grep -q "ABC-3 .*#3 .*green ship word?"'
 check 'ABC-3 line says what it does' \
-  'grp "READY TO DEPLOY" | grep -q "the ready one"'
+  'grp "WAITING ON YOU" | grep -q "the ready one"'
+check 'snoozed under SHIPPING: its ship date' \
+  'grp SHIPPING | grep -q "ABC-10 .*ships 2099-01-02T08:00"'
 check 'ABC-5 on the board in PROD REVIEW' \
   'grp "PROD REVIEW" | grep -q "ABC-5 .*#12"'
 check 'ABC-6 mid-turn 4 days: stalled' \

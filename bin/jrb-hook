@@ -9,7 +9,7 @@
 #   preview <slug>         extra lines for the `wt :` preview
 #   shipping <pr>          print y when a merged PR is already on its
 #                          way to production (wt merged parks it in
-#                          PROD REVIEW, not READY TO DEPLOY)
+#                          PROD REVIEW, not SHIPPING)
 #   nodeploy <pr>          exit 0 when a merged PR needs no deploy
 #   merged-hint <pr>       a sentence added to the merge tell
 #   next <slug> <pr> <state> <head> <updatedAt> <checksAt>
