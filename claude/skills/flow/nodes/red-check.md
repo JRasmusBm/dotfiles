@@ -6,6 +6,17 @@
 - What does it tell me about the change? Does it lower my
   confidence (is-it-good node), or only block the merge? A review
   comment: is it real, and would a user notice the difference?
+- Shipping: who decided it, Rasmus or me? His word: how hard can
+  I push to roll forward before giving up? My own call: does this
+  finding shake the confidence I shipped on, so I stop sooner? Can
+  I roll forward safely, or am I patching blind? Stopping is
+  always open: out of shipping (draft again, `wt ip`), and ask him
+  what I need (waiting node).
+- Did CI finish on this head, or did a later push cancel it?
+  Cancelled is unknown, not green.
+- A minor review comment on a green head: would the push restart
+  CI and reviews while others wait on this (a red base)? Then ship
+  the head, reply "follow-up", resolve, fix on another branch.
 - A finding: will this PR cause issues without the fix, or is the
   PR incomplete without it? Then fix it here, whatever the bot's
   label. Otherwise defer it, which still gets it fixed: a follow-up

@@ -5,8 +5,11 @@ Before asking Rasmus "is it good?", consider the following.
 - Can I find out (and thus make the change) safely without asking
   Rasmus? Include him if sensitive!
 - Does it work? (does-it-work node)
-- Did CI finish on this head, or did a later push cancel it?
-  Cancelled is unknown, not green.
+- Where does my confidence come from? This comes before shipping,
+  so before CI and the review bots: what did I check myself (the
+  changed files' checks, the tests, the does-it-work run)? Would
+  waiting on a draft's CI or review tell me more, or only cost
+  turns?
 - Does it fix a message (an error, a refusal, a log line)? Which
   other code produces that text: the message grepped, its
   formatter's callers, sibling tools? Does the failure's alert or
@@ -37,11 +40,9 @@ Before asking Rasmus "is it good?", consider the following.
   decisions, what was tested, as text) rather than a fresh
   write-up?
 - Am I highly confident it's an improvement (a step in the right
-  direction is fine), holistically and relative to the problem, with
-  CI (if present in the repo) green (including AI reviewers)? Then
-  ship it. A minor review comment on a green head: would the push
-  restart CI and reviews while others wait on this (a red base)?
-  Then ship the head, reply "follow-up", resolve, fix on another
-  branch.
+  direction is fine), holistically and relative to the problem?
+  Then I can decide to ship. Shipping is when CI and the review
+  bots come in, and I can ask for more reviews (the PR ready, the
+  row parked to ship: `wt rd`). From there: red-check node.
 - Not confident: is the design the problem? Back to the drawing board
   may be cheaper than more testing.
