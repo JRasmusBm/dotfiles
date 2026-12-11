@@ -5,7 +5,9 @@
 # a conflict with head's tip and the files (the second bounce names
 # the overlapping tickets, and the overview shows a HOTSPOT), refuses
 # a dirty head worktree, and queues two lands on one lock. Temp repo,
-# HOME and LOCAL_CONFIG; no origin remote, so no gh call and no push.
+# HOME and LOCAL_CONFIG; no origin remote until the push checks (a
+# local bare one, gh faked): a pre-push hook's fix commit gets one
+# more push, a refused push shows NOT PUSHED until restack retries it.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -93,5 +95,53 @@ check 'two lands at once both land, one after the other' \
   'grep -q "^landed" "$_t/o5" && grep -q "^landed" "$_t/o6" &&
    test -f "$_h/d.txt" && test -f "$_h/e.txt" &&
    test "$(git -C "$_h" rev-list --count "$_base"..HEAD)" = 4'
+
+# Pushes: an origin, and a pre-push hook like a formatter's: it fixes
+# a file marked "unformatted", commits the fix and stops the push.
+git init -q --bare "$_t/origin.git"
+git -C "$_r" remote add origin "$_t/origin.git"
+git -C "$_h" push -q origin feat/me/abc-1-head
+mkdir "$_t/hooks"
+cat > "$_t/hooks/pre-push" <<'HOOK'
+#!/bin/sh
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+test -f "$PUSH_REFUSE" && { echo "pre-push: lint found problems" >&2
+  echo "pre-push: refused (git push --no-verify skips these checks)" >&2
+  exit 1; }
+_bad="$(grep -l unformatted -- *.txt 2>/dev/null)"
+test -z "$_bad" && exit 0
+sed -i.bak s/unformatted/formatted/ $_bad && rm -f ./*.bak
+git add $_bad && git commit -q --no-verify -m "style: prettier (pre-push)"
+echo "pre-push: formatted, push again" >&2
+exit 1
+HOOK
+chmod +x "$_t/hooks/pre-push"
+mkdir "$_t/bin" && printf '#!/bin/sh\nexit 1\n' > "$_t/bin/gh"
+chmod +x "$_t/bin/gh" && PATH="$_t/bin:$PATH"  # no real gh call
+export GIT_CONFIG_VALUE_0="$_t/hooks" PUSH_REFUSE="$_t/refuse"
+remote() { git -C "$_r" rev-parse refs/remotes/origin/feat/me/abc-1-head; }
+
+child abc-7-zeta z.txt 'unformatted' 'feat(zeta): add z (ABC-7)'
+land abc-7-zeta
+check "a hook's fix commit is pushed with one more push" \
+  'grep -q "pushed with the pre-push hook.s fix" "$_t/out" &&
+   test "$(cat "$_h/z.txt")" = formatted && test "$(tip)" = "$(remote)"'
+
+touch "$_t/refuse"
+child abc-8-eta y.txt 'eta' 'feat(eta): add y (ABC-8)'
+land abc-8-eta
+(cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
+check 'a refused push says so and stays in the overview' \
+  'grep -q ", push failed" "$_t/out" && test "$(tip)" != "$(remote)" &&
+   grep -q "^NOT PUSHED: head .*push failed: pre-push: lint found \
+problems; retries every minute" "$_t/ov"'
+(cd "$_h" && head-status restack)
+check 'a retry still refused keeps head unpushed' \
+  'test "$(tip)" != "$(remote)"'
+rm "$_t/refuse"
+(cd "$_h" && head-status restack)
+(cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
+check 'the next restack pushes it and NOT PUSHED is gone' \
+  'test "$(tip)" = "$(remote)" && ! grep -q "^NOT PUSHED" "$_t/ov"'
 
 exit "$_fail"
