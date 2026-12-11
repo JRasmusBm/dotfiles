@@ -203,6 +203,9 @@ check '* on an overview ID lands on its card' 'test "$_jump" = ok'
 mkdir -p "$_t/cache"
 mkdir "$_r/.worktrees/abc-7-old-head"
 echo abc-7-old-head >> "$_w/app.heads"
+git -C "$_r" worktree add -q -b other "$_r/.worktrees/abc-12-moved-head"
+echo abc-12-moved-head >> "$_w/app.heads"
+printf 'abc-12-moved-head\tfeat/me/abc-12-moved-head\n' >> "$_w/app.registry"
 WT_SYNC_REPOS="$_r" XDG_CACHE_HOME="$_t/cache" head-status sync \
   2> "$_t/sync.err"
 _sync=$?
@@ -212,4 +215,8 @@ check 'a stale head entry: exit 0, quiet, named in its cache' \
   'test $_sync = 0 && ! test -s "$_t/sync.err" &&
    grep -qx "stale head entry: abc-7-old-head has no worktree: drop it from \
 app.heads" "$_t/cache/head-status/app/abc-7-old-head"'
+check 'a head entry whose worktree moved branch: says so, not "drop it"' \
+  'grep -qx "stale head entry: abc-12-moved-head: worktree is on other, \
+not its head branch feat/me/abc-12-moved-head: \`wt head off\` there if \
+done" "$_t/cache/head-status/app/abc-12-moved-head"'
 exit $_fail

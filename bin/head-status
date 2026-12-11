@@ -874,23 +874,38 @@ def cache_path(repo, head):
     return os.path.join(base, 'head-status', repo, head)
 
 
-def sync_one(root, slug):
+def stale(root, slug):
     path = os.path.join(root, '.worktrees', slug)
-    try:
-        p = subprocess.run(
-            [sys.executable, os.path.abspath(__file__), '--full', 'all'],
-            cwd=path, capture_output=True, text=True, timeout=50)
-    except subprocess.TimeoutExpired:
-        print(f'head-status sync: {slug} timed out', file=sys.stderr)
-        return
-    out = p.stdout
-    if p.returncode and 'is no head' in p.stderr:
-        out = (f'stale head entry: {slug} has no worktree: drop it '
-               f'from {os.path.basename(root)}.heads\n')
-    elif p.returncode or not out:
-        print(f'head-status sync: {slug}: {p.stderr.strip()}',
-              file=sys.stderr)
-        return
+    repo = os.path.basename(root)
+    top = sh('git', '-C', path, 'rev-parse', '--show-toplevel').strip() \
+        if os.path.isdir(path) else ''
+    if not top or os.path.realpath(top) != os.path.realpath(path):
+        return (f'stale head entry: {slug} has no worktree: drop it '
+                f'from {repo}.heads\n')
+    on = sh('git', '-C', path, 'branch', '--show-current').strip()
+    want = (side(repo, 'registry').get(slug) or [None, None])[1]
+    if want and on != want:
+        return (f'stale head entry: {slug}: worktree is on '
+                f'{on or "a detached HEAD"}, not its head branch {want}: '
+                '`wt head off` there if done\n')
+
+
+def sync_one(root, slug):
+    out = stale(root, slug)
+    if not out:
+        try:
+            p = subprocess.run(
+                [sys.executable, os.path.abspath(__file__), '--full', 'all'],
+                cwd=os.path.join(root, '.worktrees', slug),
+                capture_output=True, text=True, timeout=50)
+        except subprocess.TimeoutExpired:
+            print(f'head-status sync: {slug} timed out', file=sys.stderr)
+            return
+        out = p.stdout
+        if p.returncode or not out:
+            print(f'head-status sync: {slug}: {p.stderr.strip()}',
+                  file=sys.stderr)
+            return
     fn = cache_path(os.path.basename(root), slug)
     os.makedirs(os.path.dirname(fn), exist_ok=True)
     with open(fn + '.tmp', 'w') as fh:
