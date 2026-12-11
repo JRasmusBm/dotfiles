@@ -30,7 +30,8 @@ Each item is in exactly one state, checked in this order:
            logged like REMOVED
   SNOOZED  `wt sz` until a date, or BLOCKED on a worktree that is
   WAITING  `wt w8 <when> "<what>"` before its deadline, `wt w8 --on
-           <event>:#N` before its ceiling (an agent may poll
+           ci|cr:#N` before its ceiling, `--on merge|deploy:#N`
+           until its event (no ceiling; an agent may poll
            meanwhile); or the agent waits on a background agent or
            shell, for up to 60 minutes (no cap while a subagent keeps
            writing its transcript)
@@ -506,6 +507,10 @@ def judge(b, it, st, seen=()):
         return
 
     w8 = b.waiting.get(slug)
+    if w8 and len(w8) > 3 and not w8[2]:
+        it.update(state='WAITING', why=f'on {w8[3]}, no ceiling')
+        s['moved'] = NOW
+        return
     if w8 and len(w8) > 3:
         dl = parse_when(w8[2]) or 0
         if dl > NOW:

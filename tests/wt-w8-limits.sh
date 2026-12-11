@@ -1,10 +1,12 @@
 #!/bin/sh
 #
 # tests/wt-w8-limits.sh [BIN] — `wt w8` never wakes an agent past the
-# hour-long prompt cache: a deadline over 55 minutes is refused, an
-# event's ceiling is 3x its p90 at most 55 minutes, and `--on ci` on a
-# draft PR is refused (nothing tells it). Temp repo and LOCAL_CONFIG;
-# tmux, Linear, gh and the other neighbours are logging fakes.
+# hour-long prompt cache: a deadline over 55 minutes is refused;
+# `--on ci|cr` is refused off a # READY TO DEPLOY or # SHIPPING row
+# (nothing tells it there) and its ceiling is 3x its p90 at most 55
+# minutes; `--on merge|deploy` has no ceiling. Temp repo and
+# LOCAL_CONFIG; tmux, Linear, gh and the other neighbours are logging
+# fakes.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,9 +23,6 @@ for c in tmux notif notify tsp wt-tell lin jrb-hook gh pr-push-check; do
 done
 echo 'test "$1" = id && echo ABC-1; exit 0' >> "$FAKE/bin/lin"
 echo 'exit 1' >> "$FAKE/bin/pr-push-check"
-# PR #5 is a draft.
-echo 'case "$*" in *"view 5 "*isDraft*) echo true ;;
-  *isDraft*) echo false ;; esac' >> "$FAKE/bin/gh"
 export PATH="$FAKE/bin:$_bin:$PATH"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
   GIT_CONFIG_VALUE_0=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t \
@@ -36,7 +35,8 @@ git init -q -b main "$_t/app"
 _r="$_t/app"
 git -C "$_r" commit -q --allow-empty -m init
 git -C "$_r" worktree add -q -b fix/jrb/x "$_r/.worktrees/x"
-printf '%s\n' '# IN PROGRESS' fix/jrb/x > "$LOCAL_CONFIG/worktrees/app"
+board() { printf '%s\n' "# $1" fix/jrb/x > "$LOCAL_CONFIG/worktrees/app"; }
+board 'IN PROGRESS'
 _wf="$LOCAL_CONFIG/worktrees/app.waiting"
 w8() { (cd "$_r/.worktrees/x" && wt w8 "$@") 2>"$_t/err"; }
 mins() { echo $(( ($(gdate -d "$(awk -F '\t' '{ print $3 }' "$_wf")" \
@@ -59,22 +59,45 @@ check '2h refused' 'test "$_rc" != 0'
 w8 55m "the backfill" && _rc=0 || _rc=$?
 check '55m passes' 'test "$_rc" = 0'
 
-echo '# ceilings are at most 55 minutes'
-for e in cr merge deploy; do
+echo '# ci or cr off a shipping row is refused: nothing tells it'
+for e in ci cr; do
   w8 done
-  w8 --on "$e:#7"
-  check "$e ceiling <= 55m" 'test "$(mins)" -le 55'
+  w8 --on "$e:#7" && _rc=0 || _rc=$?
+  check "$e refused in progress" 'test "$_rc" != 0'
+  check "$e: says not shipping, end the turn" \
+    'grep -q "not shipping" "$_t/err" && grep -q "end the turn" "$_t/err"'
+  check "$e: nothing written" '! test -s "$_wf"'
 done
-w8 done
+board 'TEAM REVIEW'
 w8 --on ci:#7 && _rc=0 || _rc=$?
-check 'ready PR ci passes' 'test "$_rc" = 0'
+check 'ci refused in team review' 'test "$_rc" != 0'
 
-echo '# a draft'"'"'s CI is refused'
-w8 done
-w8 --on ci:#5 && _rc=0 || _rc=$?
-check 'draft ci refused' 'test "$_rc" != 0'
-check 'says end the turn' 'grep -q "End the turn" "$_t/err"'
-check 'nothing written' '! test -s "$_wf"'
+echo '# on a shipping row, their ceiling is at most 55 minutes'
+for s in SHIPPING 'READY TO DEPLOY'; do
+  board "$s"
+  for e in ci cr; do
+    w8 done
+    w8 --on "$e:#7" && _rc=0 || _rc=$?
+    check "$e passes under $s" 'test "$_rc" = 0'
+    check "$e ceiling <= 55m" 'test "$(mins)" -le 55'
+  done
+done
+
+echo '# merge and deploy have no ceiling'
+board 'IN PROGRESS'
+for e in deploy merge; do
+  w8 done
+  w8 --on "$e:#7" && _rc=0 || _rc=$?
+  check "$e passes" 'test "$_rc" = 0'
+  check "$e: empty deadline, its event kept" \
+    'awk -F "\t" -v e="$e:#7" '"'"'$3 == "" && $7 == e'"'"' "$_wf" \
+      | grep -q .'
+  check "$e: says no ceiling" 'grep -q "no ceiling" "$_t/err"'
+  w8 --on "$e:#7"
+  check "$e again: kept" \
+    'grep -q "already waiting on $e:#7 (no ceiling), kept" "$_t/err" \
+      && test "$(wc -l < "$_wf" | tr -d " ")" = 1'
+done
 
 test "$_fail" = 0 && { echo "all passed"; exit 0; }
 cat "$_t/err"

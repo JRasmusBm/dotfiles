@@ -4,9 +4,9 @@
 # its agent (wt-tell: idle Claude, else it starts one) once per event,
 # only while its row is under # READY TO DEPLOY or # SHIPPING: I gave
 # the ship word and it is shipping. Before that the tells only
-# interrupt work in progress, and a `wt w8 --on ci|cr` there runs to
-# its ceiling. Events elsewhere are neither sent nor recorded, so a
-# row that moves to SHIPPING gets its head's then.
+# interrupt work in progress, so `wt w8 --on ci|cr` is refused there.
+# Events elsewhere are neither sent nor recorded, so a row that moves
+# to SHIPPING gets its head's then.
 #   - a types or lint job failed on the head commit, at once, while
 #     the other checks still run (they take 10-15 minutes more; the
 #     fix took 3): the tell names the jobs and their error lines.

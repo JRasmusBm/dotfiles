@@ -727,7 +727,8 @@ def waiting(name):
     for f in glob.glob(os.path.join(CONF, 'worktrees', '*.waiting')):
         for r in rows(f):
             if r[0] == name and len(r) > 2:
-                return 'wt w8 until ' + r[2].replace('T', ' ')
+                return 'wt w8 until ' + r[2].replace('T', ' ') if r[2] \
+                    else 'wt w8 on ' + (r[3] if len(r) > 3 else '?')
     return None
 
 
