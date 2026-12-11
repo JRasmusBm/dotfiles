@@ -39,6 +39,7 @@ put a.txt 'const shippedLine = "squash merged";' 'feat(alpha): one (ABC-2)'
 put b.txt 'const readyLine = "waits for the word";' \
   'feat(beta): ready to ship (ABC-3)'
 put c.txt 'const strayLine = "nobody ships this";' 'chore: a stray tweak'
+put h.txt 'const tagLost = "subject lost its ticket";' 'feat(eps): lost its tag'
 put d.txt 'const leftOver = "never reached base";' \
   'fix(alpha): an extra the PR lost (ABC-4)'
 put e.txt 'const liveLine = "merged and deployed";' 'feat(gamma): live (ABC-5)'
@@ -104,7 +105,10 @@ sed "s/@OLD@/$OLD/g" <<'J' | $_c
 {"state":"FAILURE","count":0}],
 "statusContextCountsByState":[{"state":"PENDING","count":1}]}}}}]}}]},
 
-"c0":{"issueCount":4,"nodes":[{"number":8,"headRefName":"feat/me/abc-8-merged",
+"c0":{"issueCount":5,"nodes":[{"number":13,
+"headRefName":"feat/me/abc-11-tag","title":"[ABC-11] feat(eps): lost its tag",
+"state":"MERGED","isDraft":false,"mergedAt":"2026-12-09T09:00:00Z",
+"updatedAt":"2026-12-09T09:00:00Z"},{"number":8,"headRefName":"feat/me/abc-8-merged",
 "title":"x (ABC-8)","state":"MERGED","isDraft":false,"mergedAt":"@OLD@",
 "updatedAt":"@OLD@"},{"number":9,"headRefName":"feat/me/abc-9-announce",
 "title":"y (ABC-9)","state":"MERGED","isDraft":false,"mergedAt":"@OLD@",
@@ -149,13 +153,16 @@ check 'unticketed commit is an orphan' \
   'grp ORPHANS | grep -q "a stray tweak"'
 check 'shipped ticket with a lost commit is an orphan' \
   'grp ORPHANS | grep -q "ABC-4 (#11 merged)"'
+check 'a subject without its ticket takes it from its PR title' \
+  'grp ORPHANS | grep -q "ABC-11 (#13 merged)" &&
+   ! grp ORPHANS | grep -q "^ [0-9a-f]* feat(eps)"'
 check 'ticket with no child nor PR is an orphan' \
   'grp ORPHANS | grep -q "XYZ-3 (no PR)"'
 check 'squash-merged ABC-2 and ABC-4 v1 count as in base' \
   'grep -q "^IN BASE, STILL ON HEAD: 2 commits, code restack: within" \
    "$_t/out"'
 check 'orphans cue the agents: RESTACK DUE' \
-  'grep -qx "RESTACK DUE: 3 orphans → orphan and restack subagents" \
+  'grep -qx "RESTACK DUE: 4 orphans → orphan and restack subagents" \
    "$_t/out"'
 head-status > "$_t/again" 2>&1
 check 'RESTACK DUE: once a day, outside sync' \
@@ -244,7 +251,7 @@ done" "$_t/cache/head-status/app/abc-12-moved-head"'
 subjs() { git -C "$_h" log --format=%s origin/main..HEAD; }
 check 'sync restacks in code: the in-base commits are gone' \
   '! subjs | grep -q "(ABC-2)\|(ABC-5)" &&
-   test "$(subjs | wc -l | tr -d " ")" = 6 &&
+   test "$(subjs | wc -l | tr -d " ")" = 7 &&
    test "$(git -C "$_h" merge-base HEAD origin/main)" = \
      "$(git -C "$_r" rev-parse main)" &&
    test -z "$(git -C "$_h" status --porcelain -uno)"'

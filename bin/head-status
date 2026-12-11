@@ -413,6 +413,27 @@ def ci_state(pr):
     return 'CI running' if runs & RUNNING else 'green'
 
 
+def bare(subj):
+    """A subject without its ticket tags and (#PR), to match a commit
+    to its PR's title."""
+    s = re.sub(r'^\s*\[[^\]]*\]\s*', '', subj)
+    s = re.sub(r'(\s*\((?:[A-Za-z][A-Za-z0-9]*-\d+|#\d+)\))+\s*$', '', s)
+    return ' '.join(s.lower().split())
+
+
+def ticket_by_title(allprs):
+    """Bare PR title -> its ticket, for head commits whose subject
+    lost the ticket. A title two tickets share names neither."""
+    out = {}
+    for p in allprs:
+        t = ticket_of(p['title']) or ticket_of(
+            os.path.basename(p['headRefName']))
+        k = bare(p['title'])
+        if t and k:
+            out[k] = t if out.get(k, t) == t else None
+    return out
+
+
 def pr_by_ticket(allprs, slugs):
     """ticket -> its PR: the child's own branch first, open before
     closed, newest first."""
@@ -651,6 +672,10 @@ def collect():
             if t and not closed(slug):
                 children.setdefault(t, slug)
         commits = gfut.result()
+        allprs = pfut.result()
+        by_title = ticket_by_title(allprs)
+        for c in commits:
+            c['ticket'] = c['ticket'] or by_title.get(bare(c['subj']))
         bytk = {}
         for c in commits:
             bytk.setdefault(c['ticket'], []).append(c)
@@ -685,7 +710,6 @@ def collect():
                 if c['disk']}
         hfut = {t: ex.submit(doc_header, c['path']) for t, c in chs.items()
                 if c['disk']}
-        allprs = pfut.result()
         for t, c in chs.items():
             c['agent'] = afut[t].result() if t in afut else None
             c['header'] = hfut[t].result() if t in hfut else []
