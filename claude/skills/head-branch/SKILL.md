@@ -28,6 +28,14 @@ helps or hurts.
   own job shrinks to routing tells: landing on head and restacks
   are code, and subagents in head are for judgment only, never for
   a child's ticket.
+- Head holds no follow-up of its own: each goes, in the same turn,
+  to where code tracks it. A child's future step goes to that
+  child (`wt rb '#N'` lifts on merge, or `wt w8 --on …`; the plan
+  in its `.jrb/doc.md`). An ask for him (a `! tb`, a permission,
+  `gh pr ready`) goes on the child's doc `Open:` and Status lines,
+  so `head-status on-me` lists it. A config change is made now,
+  never "at next restart". Head's doc keeps only asks spanning
+  children. Test: could this chat be cleared now with nothing lost?
 - A child's change is picked onto head as soon as it loads: he
   reviews only what is on head, so nothing is "in review" before
   it's there. The cherry-pick into head is the child's task: it
