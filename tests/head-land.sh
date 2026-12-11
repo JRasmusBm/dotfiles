@@ -73,7 +73,7 @@ check 'the second bounce names the overlapping ticket' \
 (cd "$_h" && head-status) > "$_t/ov"
 check 'the overview shows the hotspot and cues the agents' \
   'grep -q "^HOTSPOT ABC-4: bounced 2× landing, overlaps ABC-2" "$_t/ov" &&
-   grep -q "^RESTACK DUE: .*1 hotspots" "$_t/ov"'
+   grep -q "^JUDGMENT DUE: .*1 hotspots → .*restack subagent" "$_t/ov"'
 
 echo dirty > "$_h/a.txt"
 child abc-5-delta d.txt 'delta' 'feat(delta): add d (ABC-5)'

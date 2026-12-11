@@ -161,12 +161,12 @@ check 'ticket with no child nor PR is an orphan' \
 check 'squash-merged ABC-2 and ABC-4 v1 count as in base' \
   'grep -q "^IN BASE, STILL ON HEAD: 2 commits, code restack: within" \
    "$_t/out"'
-check 'orphans cue the agents: RESTACK DUE' \
-  'grep -qx "RESTACK DUE: 4 orphans → orphan and restack subagents" \
+check 'orphans alone cue the orphan subagent: JUDGMENT DUE' \
+  'grep -qx "JUDGMENT DUE: 4 orphans → orphan subagent" \
    "$_t/out"'
 head-status > "$_t/again" 2>&1
-check 'RESTACK DUE: once a day, outside sync' \
-  '! grep -q "^RESTACK DUE" "$_t/again"'
+check 'JUDGMENT DUE: once a day, outside sync' \
+  '! grep -q "^JUDGMENT DUE" "$_t/again"'
 check 'the head ticket is no child' '! grep -q "ABC-1 " "$_t/out"'
 
 head-status abc-3 > "$_t/card" 2>&1

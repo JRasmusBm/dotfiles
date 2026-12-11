@@ -85,7 +85,7 @@ has the full usage.
   board's sections (SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
   BLOCKED, SNOOZED, PAUSED), a stalled child marked `[stalled: why]`
   at the top of its group; then ORPHANS, RESTACK CONFLICT or IN
-  BASE, STILL ON HEAD, HOTSPOT, and RESTACK DUE.
+  BASE, STILL ON HEAD, HOTSPOT, and JUDGMENT DUE.
 - Find X: `head-status <sel>` prints a card per match, batched.
   Selectors: a ticket (`ABC-12`, or a bare `12`), a group (`stalled`,
   `on-me`, `rd`, `rp`, `ra`, … as `wt` names the sections), `all`,
@@ -106,15 +106,19 @@ has the full usage.
 - ORPHANS are head commits with no ship path (no ticket, or one with
   no live child and no open PR; in-base ones the code restack
   drops). HOTSPOT: a child bounced twice landing, overlapping the
-  tickets it names. RESTACK DUE (orphans, a restack conflict or a
-  hotspot, the first catch-up of the day) means spawn the orphan
-  and restack subagents that turn, in parallel, unasked; a hotspot
-  goes to the restack one, to say ship together or one first. Per orphan it drops
+  tickets it names. JUDGMENT DUE (orphans, a restack conflict or a
+  hotspot, the first catch-up of the day) means spawn the subagents
+  its arrow names that turn, in parallel, unasked: orphans → the
+  orphan one; a conflict or hotspot → the restack one (a hotspot:
+  say ship together or one first). In-base commits never start
+  one: the code restack drops them. Per orphan the orphan one drops
   it (dead), hands it to the live child whose area it is (brief
   that child), or starts a new child for it. It returns
   `<sha> drop|<ticket>` lines; the restack applies them (drop, or
   reword the subject to name the ticket).
-- The restack subagent (on RESTACK DUE only) needs nothing from him:
+- The restack subagent starts only for a conflict, a hotspot, or
+  orphan lines the orphan one returned to apply; it needs nothing
+  from him:
   1. First `head-status restack`: the code drops in-base commits and
      replays the rest. Only when it reports a conflict, or orphan
      lines remain, does the agent work by hand: in its own worktree,
