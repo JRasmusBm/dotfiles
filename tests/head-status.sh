@@ -62,14 +62,14 @@ git -C "$_r" update-ref refs/remotes/origin/main main
 _w="$LOCAL_CONFIG/worktrees"
 echo abc-1-head > "$_w/app.heads"
 for s in abc-3-ready abc-5-live abc-6-hung abc-7-done abc-8-merged \
-  abc-9-announce abc-10-ships; do
+  abc-9-announce abc-10-ships abc-20-fresh; do
   mkdir -p "$_r/.worktrees/$s/.jrb"
   printf '%s\t%s\n' "$s" abc-1-head >> "$_w/app.children"
 done
 printf '# ABC-3: the ready one\nWhat: shows a ready thing\nWorkstream: W9\n' \
   > "$_r/.worktrees/abc-3-ready/.jrb/doc.md"
 printf '%s\n' '# P0' feat/me/abc-3-ready feat/me/abc-6-hung \
-  feat/me/abc-8-merged '# PROD REVIEW' feat/me/abc-5-live \
+  feat/me/abc-8-merged feat/me/abc-20-fresh '# PROD REVIEW' feat/me/abc-5-live \
   '# TO ANNOUNCE' feat/me/abc-9-announce '# SHIPPING' \
   feat/me/abc-10-ships > "$_w/app"
 printf 'abc-10-ships\tfeat/me/abc-10-ships\t2099-01-02T08:00\tSHIPPING\n' \
@@ -273,11 +273,18 @@ WT_SYNC_REPOS="$_r" head-status sync \
   2> "$_t/sync.err"
 _sync=$?
 rm "$FAKE/bin/jrb-hook"
-check 'sync tells the repo who waits on the ship word, live heads only' \
-  'test "$(cat "$FAKE/hook")" = "$_r ship-word abc-1-head ABC-3"'
-check 'sync hands the hook each child: ticket, workstream, worktree, title' \
-  'grep -qx "ABC-3	W9	$_r/.worktrees/abc-3-ready	the ready one" \
-     "$FAKE/hook.in" && grep -q "^ABC-5	-	" "$FAKE/hook.in"'
+check 'sync runs the children hook, live heads only' \
+  'test "$(cat "$FAKE/hook")" = "$_r children abc-1-head"'
+check 'sync hands the hook each child, its group as a selector last' \
+  'grep -qx "ABC-3	W9	$_r/.worktrees/abc-3-ready	the ready one	\
+waiting-on-you" "$FAKE/hook.in" &&
+   grep -q "^ABC-5	-	.*	prod-review$" "$FAKE/hook.in" &&
+   grep -q "^ABC-6	-	.*	in-progress$" "$FAKE/hook.in" &&
+   grep -q "^ABC-10	-	.*	shipping$" "$FAKE/hook.in"'
+check 'a child with no commit, PR or doc: not-started' \
+  'grep -q "^ABC-20	-	.*	not-started$" "$FAKE/hook.in"'
+check 'and a closed child: done' \
+  'grep -qx "ABC-7	-	$_r/.worktrees/abc-7-done	-	done" "$FAKE/hook.in"'
 check 'sync writes --full all to the cache' \
   'cmp -s "$_t/cache/head-status/app/abc-1-head" "$_t/all"'
 check 'a stale head entry: exit 0, quiet, named in its cache' \

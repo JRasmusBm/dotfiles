@@ -23,21 +23,22 @@
 #                          review bots
 #   stalled <what> <why>   the tick was killed at its cap 3 runs in a
 #                          row: raise it where someone acts on it
-#   ship-word <head> [<ticket>...]
-#                          head-status sync, every tick per head: the
-#                          head's children waiting on the ship word now
-#                          (none: no tickets), to mirror where the repo
-#                          tracks work; stdin: one line per child with a
+#   children <head>        head-status sync, every tick per head: its
+#                          children, to mirror where the repo tracks
+#                          work; stdin: one line per child with a
 #                          worktree, <ticket> TAB <workstream> TAB
-#                          <worktree> TAB <title> (workstream: its doc
-#                          header's `Workstream:` id, `-` none), to keep
-#                          a task per child there
+#                          <worktree> TAB <title> TAB <state>
+#                          (workstream: its doc header's `Workstream:`
+#                          id, `-` none; state: its head-status group
+#                          as a selector, or not-started), then one per
+#                          closed child, <ticket> TAB - TAB <worktree>
+#                          TAB - TAB done|canceled
 # No hook, untrusted, or an event the hook doesn't handle: exit 1,
 # printing nothing (untrusted warns once per call on stderr).
 
 _dir="$1" _event="$2"
 test -n "$_dir" && test -n "$_event" \
-  || { sed -n '3,36s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+  || { sed -n '3,37s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 shift 2
 _common="$(git -C "$_dir" rev-parse --path-format=absolute \
   --git-common-dir 2>/dev/null)" || exit 1

@@ -114,13 +114,17 @@ wt-sync-repos, as wt-sync), to $XDG_CACHE_HOME/head-status/<repo>/
 <head> (default ~/.cache): `wt doc` (M-w) on a head shows it. Cards
 start `## <ticket>` and name other tickets by bare number, so with
 iskeyword+=- a `*` on an overview ID lands on its card. Each head's
-sync then runs the repo's `jrb-hook <root> ship-word <head>
-<ticket>...`: every child waiting on the ship word (WAITING ON YOU,
-`ship word?`) now, so the repo can mirror it where it tracks work.
-Its stdin has one line per child with a worktree, `<ticket> TAB
-<workstream> TAB <worktree> TAB <title>`: the workstream id its doc
+sync then runs the repo's `jrb-hook <root> children <head>`, so the
+repo can mirror each child where it tracks work. Its stdin has one
+line per child with a worktree, `<ticket> TAB <workstream> TAB
+<worktree> TAB <title> TAB <state>`: the workstream id its doc
 header's `Workstream:` line names (`-`: none), so the repo can give
-each child a task there and write a move back into the header.
+each child a task there and write a move back into the header; the
+state is its group as a selector names it (waiting-on-you,
+shipping, in-progress, prod-review, to-announce, blocked, snoozed,
+paused), not-started for one in progress with no commit, PR or doc;
+then one line per child `wt done`/`wt cancel` closed, `<ticket> TAB
+- TAB <worktree> TAB - TAB done|canceled`.
 
 Stall limits: STALLS below (weekday time, as wt-cold counts it).
 """
@@ -713,6 +717,15 @@ def judge(ch):
     return out('IN PROGRESS', f'{prs} {ci}'.strip() or 'no PR', idle)
 
 
+def phase(ch):
+    """The child's group as a selector names it (`in-progress`, ...);
+    `not-started` for one in progress with no commit, PR or doc."""
+    if ch['group'] == 'IN PROGRESS' and not (
+            ch['commits'] or ch['pr'] or ch['header']):
+        return 'not-started'
+    return ch['group'].lower().replace(' ', '-')
+
+
 def what_of(ch):
     h = ch['header']
     if h:
@@ -748,11 +761,13 @@ def collect():
             return len(r) > 4 and r[4] in ('Done', 'Canceled') \
                 and slug not in bd
 
-        children = {}
+        children, ended = {}, {}
         for slug in kids:
             t = ticket_of(slug)
             if t and not closed(slug):
                 children.setdefault(t, slug)
+            elif t:
+                ended[t] = (slug, reg[slug][4].lower())
         commits = gfut.result()
         allprs = pfut.result()
         by_title = ticket_by_title(allprs)
@@ -825,6 +840,8 @@ def collect():
             orphans.append((t, pr, out))
     return {'repo': repo, 'head': head, 'base': base, 'commits': commits,
             'chs': chs,
+            'ended': {t: (os.path.join(root, '.worktrees', s), how)
+                      for t, (s, how) in ended.items() if t not in chs},
             'orphans': orphans, 'nochild': nochild,
             'inbase': sum(c['inbase'] for c in commits),
             'folds': sum(bool(c.get('fold')) for c in commits),
@@ -1135,14 +1152,12 @@ def sync_one(root, slug):
     write(cache_path(os.path.basename(root), slug), out)
     if gone:
         return
-    word = read(cache_path(os.path.basename(root), f'.ship-word-{slug}'))
     kids = read(cache_path(os.path.basename(root), f'.children-{slug}'))
     try:
-        subprocess.run(['jrb-hook', root, 'ship-word', slug]
-                       + word.split(), input=kids, text=True,
-                       capture_output=True, timeout=120)
+        subprocess.run(['jrb-hook', root, 'children', slug], input=kids,
+                       text=True, capture_output=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
-        print(f'head-status ship-word: {slug}: hook failed',
+        print(f'head-status children: {slug}: hook failed',
               file=sys.stderr)
     if re.search(r'^(IN BASE, STILL ON HEAD|HOOK FIXES ON HEAD|NOT PUSHED'
                  r'): ', out, re.M):
@@ -1570,15 +1585,13 @@ def main():
     args = [a for a in args if a != '--full']
     st = collect()
     if os.environ.get('HEAD_STATUS_SYNC'):
-        write(cache_path(st['repo'], f'.ship-word-{st["head"]}'),
-              '\n'.join(sorted(t for t, c in st['chs'].items()
-                                if c['group'] == 'WAITING ON YOU'
-                                and c['state'].endswith('ship word?'))))
         write(cache_path(st['repo'], f'.children-{st["head"]}'),
               ''.join(f'{t}\t{c["workstream"] or "-"}\t{c["path"]}\t'
-                      f'{" ".join(what_of(c).split())}\n'
+                      f'{" ".join(what_of(c).split())}\t{phase(c)}\n'
                       for t, c in sorted(st['chs'].items())
-                      if c['disk']))
+                      if c['disk'])
+              + ''.join(f'{t}\t-\t{p}\t-\t{how}\n'
+                        for t, (p, how) in sorted(st['ended'].items())))
     if full or not args:
         overview(st)
     if not args:
