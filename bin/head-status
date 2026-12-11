@@ -26,9 +26,12 @@ REVIEW, the ship word's wait), then the board sections SHIPPING (with
 its date when snoozed to ship then), IN PROGRESS, PROD REVIEW, TO
 ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS (head commits not
 in base with no live ship path: no ticket, or a ticket with no live
-child and no open PR), and RESTACK NOW when head has commits whose
-change base has: each of those two lines is the head session's cue
-to spawn that subagent. A child stays listed
+child and no open PR); then RESTACK DUE, the head session's cue to
+spawn the restack and orphan subagents, at most once a day (nimble
+enough, cheap in tokens): head has commits base has, or orphans, and
+hasn't restacked today (its oldest commit's committer date, which a
+rebase restamps). Restacked today: IN BASE, STILL ON HEAD only
+counts those commits. A child stays listed
 until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
 time in state, what it does.
 
@@ -600,6 +603,11 @@ def collect():
     root, repo, head, base, kids = locate()
     hpath = os.path.join(root, '.worktrees', head)
     with cf.ThreadPoolExecutor(8) as ex:
+        # A rebase restamps every commit it moves, so head's oldest
+        # commit date is when it last restacked.
+        restacked = min(map(int, sh('git', '-C', hpath, 'log',
+                                    '--format=%ct', f'{base}..HEAD')
+                            .split() or [NOW]))
         since = min(map(int, sh('git', '-C', hpath, 'log', '--format=%at',
                                  f'{base}..HEAD').split() or [NOW - 14 * D]))
         gfut = ex.submit(git_state, hpath, base, repo, head)
@@ -677,6 +685,7 @@ def collect():
             'chs': chs,
             'orphans': orphans, 'nochild': nochild,
             'inbase': sum(c['inbase'] for c in commits),
+            'restacked': restacked,
             'tickets': len([t for t in bytk if t])}
 
 
@@ -751,8 +760,7 @@ def overview(st):
                                 initial_indent=f' {k} ({len(ts)}): ',
                                 subsequent_indent='   '))
     if st['orphans']:
-        print('ORPHANS (head commits not in base, no live ship path) '
-              '→ orphan subagent')
+        print('ORPHANS (head commits not in base, no live ship path)')
         for t, pr, out in sorted(st['orphans'], key=lambda o: o[0] or ''):
             if t:
                 why = f'#{pr["number"]} {pr["state"].lower()}' if pr \
@@ -766,9 +774,15 @@ def overview(st):
                 for s, shas in seen.items():
                     n = f' ×{len(shas)}' if len(shas) > 1 else ''
                     print(cut(f' {shas[0]}{n} {s}'))
-    if st['inbase']:
-        print(f'RESTACK NOW: {st["inbase"]} head commits base has '
-              f'→ restack subagent')
+    last = time.strftime('%Y-%m-%d', time.localtime(st['restacked']))
+    if last < time.strftime('%Y-%m-%d', time.localtime(NOW)) and \
+            (st['inbase'] or st['orphans']):
+        print(f'RESTACK DUE (last {last}): {st["inbase"]} head commits base '
+              f'has, {len(st["orphans"])} orphans → restack and orphan '
+              f'subagents')
+    elif st['inbase']:
+        print(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, restacked '
+              f'today, next one tomorrow')
 
 
 def card(st, c):

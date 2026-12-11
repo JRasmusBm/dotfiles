@@ -32,7 +32,8 @@ git -C "$_r" worktree add -q -b feat/me/abc-1-head "$_r/.worktrees/abc-1-head"
 _h="$_r/.worktrees/abc-1-head"
 put() { printf '%s\n' "$2" > "$_h/$1"; git -C "$_h" add "$1"
   git -C "$_h" commit -q -m "$3"; }
-put a.txt 'const shippedLine = "squash merged";' 'feat(alpha): one (ABC-2)'
+GIT_COMMITTER_DATE="$(date -v-1d +%s) +0000" \
+  put a.txt 'const shippedLine = "squash merged";' 'feat(alpha): one (ABC-2)'
 put b.txt 'const readyLine = "waits for the word";' \
   'feat(beta): ready to ship (ABC-3)'
 put c.txt 'const strayLine = "nobody ships this";' 'chore: a stray tweak'
@@ -147,7 +148,7 @@ check 'shipped ticket with a lost commit is an orphan' \
 check 'ticket with no child nor PR is an orphan' \
   'grp ORPHANS | grep -q "XYZ-3 (no PR)"'
 check 'squash-merged ABC-2 and ABC-4 v1 count as in base' \
-  'grep -q "^RESTACK NOW: 2 head commits base has" "$_t/out"'
+  'grep -q "^RESTACK DUE (last $(date -v-1d +%Y-%m-%d)): 2 head commits base has, 3 orphans" "$_t/out"'
 check 'the head ticket is no child' '! grep -q "ABC-1 " "$_t/out"'
 
 head-status abc-3 > "$_t/card" 2>&1

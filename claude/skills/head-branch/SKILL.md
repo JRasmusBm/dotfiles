@@ -65,7 +65,8 @@ has the full usage.
 - Catch up: `head-status` prints the overview, one line per live
   child under STALLED, WAITING ON YOU (asks and OWNER REVIEW) and
   the board's sections (SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
-  BLOCKED, SNOOZED, PAUSED), then ORPHANS and RESTACK NOW.
+  BLOCKED, SNOOZED, PAUSED), then ORPHANS and RESTACK DUE (or IN
+  BASE, STILL ON HEAD once restacked today).
 - Find X: `head-status <sel>` prints a card per match, batched.
   Selectors: a ticket (`ABC-12`, or a bare `12`), a group (`stalled`,
   `on-me`, `rd`, `rp`, `ra`, … as `wt` names the sections), `all`,
@@ -76,16 +77,16 @@ has the full usage.
 - The ship asks: `head-status on-me` lists them (`ship word?`). Bring him one
   line per child, `#PR (TICKET), what it does: what his try needs`.
 - ORPHANS are head commits with no ship path (no ticket, or one with
-  no live child and no open PR). head-status decides when: its
-  ORPHANS group means spawn the orphan subagent that turn, unasked,
-  in parallel with the restack one. Per orphan it drops it (dead, or base has it),
+  no live child and no open PR). head-status decides when, at most
+  once a day: RESTACK DUE (not yet restacked today, and commits
+  base has or orphans) means spawn the orphan and restack subagents
+  that turn, in parallel, unasked. Per orphan it drops it (dead, or base has it),
   hands it to the live child whose area it is (brief that child),
   or starts a new child for it. It returns `<sha> drop|<ticket>`
   lines; the restack applies them (drop, or reword the subject to
   name the ticket), or the next one if this one is done.
-- RESTACK NOW (head has commits whose change base already has)
-  means spawn the restack subagent that turn, unasked. It needs
-  nothing from him:
+- The restack subagent (on RESTACK DUE, or a pick blocked by head
+  behind base) needs nothing from him:
   1. In its own worktree, on a side branch `<head>-restack`, rebase
      on base, dropping the in-base commits and applying the orphan
      lines. Resolve conflicts; the result must load and its tests
