@@ -105,30 +105,36 @@ has the full usage.
   within a minute of a merge, replays the rest onto base, resets
   head's worktree, pushes and restarts a running stack; it waits
   while head is dirty or mid-git-operation, not on its session
-  (IN BASE, STILL ON HEAD says why). A conflict leaves head alone:
-  RESTACK CONFLICT.
+  (IN BASE, STILL ON HEAD says why). A restack conflict is the
+  owning child's, never head's: the code leaves head alone, retries
+  it with rerere, and tells (once) the live child whose ticket the
+  commit names to rebase its own branch onto base with rerere on
+  and resolve it; the next minute's restack replays that recorded
+  resolution (RESTACK CONFLICT names who was told). No live child:
+  the commit is an orphan, under ORPHANS.
 - ORPHANS are head commits with no ship path (no ticket, or one with
   no live child and no open PR; in-base ones the code restack
   drops). HOTSPOT: a child bounced twice landing, overlapping the
-  tickets it names. JUDGMENT DUE (orphans, a restack conflict or a
-  hotspot, the first catch-up of the day) means spawn the subagents
-  its arrow names that turn, in parallel, unasked: orphans → the
-  orphan one; a conflict or hotspot → the restack one (a hotspot:
-  say ship together or one first). In-base commits never start
-  one: the code restack drops them. Per orphan the orphan one drops
+  tickets it names. JUDGMENT DUE (orphans or a hotspot, the first
+  catch-up of the day) means spawn the subagents its arrow names
+  that turn, in parallel, unasked: orphans → the orphan one; a
+  hotspot → the restack one (say ship together or one first).
+  In-base commits and restack conflicts never start one: the code
+  drops the first and the owning child resolves the second.
+  Once the orphan one gives a conflicting orphan an owner, that
+  child's flow resolves it. Per orphan the orphan one drops
   it (dead), hands it to the live child whose area it is (brief
   that child), or starts a new child for it. It returns
   `<sha> drop|<ticket>` lines; the restack applies them (drop, or
   reword the subject to name the ticket).
-- The restack subagent starts only for a conflict, a hotspot, or
+- The restack subagent starts only for a hotspot or
   orphan lines the orphan one returned to apply; it needs nothing
   from him:
   1. First `head-status restack`: the code drops in-base commits and
-     replays the rest. Only when it reports a conflict, or orphan
-     lines remain, does the agent work by hand: in its own worktree,
-     on a side branch `<head>-restack` off head's restacked tip,
-     apply the orphan lines and resolve the conflict, never a full
-     rebase of what the code already did. The result must load and
+     replays the rest. Only when orphan lines remain does the agent
+     work by hand: in its own worktree, on a side branch
+     `<head>-restack` off head's restacked tip, apply them, never a
+     full rebase of what the code already did. The result must load and
      its tests pass (the files it touched).
   2. Report the sha and the head tip it was built on. `land`
      refuses a restack branch (not a child; it would replay
