@@ -147,7 +147,7 @@ check 'shipped ticket with a lost commit is an orphan' \
 check 'ticket with no child nor PR is an orphan' \
   'grp ORPHANS | grep -q "XYZ-3 (no PR)"'
 check 'squash-merged ABC-2 and ABC-4 v1 count as in base' \
-  'grep -q "^IN BASE, STILL ON HEAD → drop on restack: 2 commits" "$_t/out"'
+  'grep -q "^RESTACK NOW: 2 head commits base has" "$_t/out"'
 check 'the head ticket is no child' '! grep -q "ABC-1 " "$_t/out"'
 
 head-status abc-3 > "$_t/card" 2>&1

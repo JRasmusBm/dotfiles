@@ -26,8 +26,9 @@ REVIEW, the ship word's wait), then the board sections SHIPPING (with
 its date when snoozed to ship then), IN PROGRESS, PROD REVIEW, TO
 ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS (head commits not
 in base with no live ship path: no ticket, or a ticket with no live
-child and no open PR) and IN BASE, STILL ON HEAD: the head commits
-whose change base has, which a restack drops. A child stays listed
+child and no open PR), and RESTACK NOW when head has commits whose
+change base has: each of those two lines is the head session's cue
+to spawn that subagent. A child stays listed
 until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
 time in state, what it does.
 
@@ -750,7 +751,8 @@ def overview(st):
                                 initial_indent=f' {k} ({len(ts)}): ',
                                 subsequent_indent='   '))
     if st['orphans']:
-        print('ORPHANS (head commits not in base, no live ship path)')
+        print('ORPHANS (head commits not in base, no live ship path) '
+              '→ orphan subagent')
         for t, pr, out in sorted(st['orphans'], key=lambda o: o[0] or ''):
             if t:
                 why = f'#{pr["number"]} {pr["state"].lower()}' if pr \
@@ -764,8 +766,9 @@ def overview(st):
                 for s, shas in seen.items():
                     n = f' ×{len(shas)}' if len(shas) > 1 else ''
                     print(cut(f' {shas[0]}{n} {s}'))
-    print(f'IN BASE, STILL ON HEAD → drop on restack: {st["inbase"]} '
-          f'commits')
+    if st['inbase']:
+        print(f'RESTACK NOW: {st["inbase"]} head commits base has '
+              f'→ restack subagent')
 
 
 def card(st, c):
