@@ -1750,7 +1750,10 @@ _wt_id() {
 # `wt doc` opens this worktree's read-only (as a local page once it
 # holds screenshots), `wt doc <branch|dir|
 # picker line>` another's (M-w in a pane, alt-w in `wt :`);
-# `wt doc path [..]` prints the path without opening it.
+# `wt doc path [..]` prints the path without opening it. On a head
+# (`wt head`), it opens `head-status --full all` as the launchd job
+# head-status-sync last cached it, with its age, then the head's doc;
+# `*` on a ticket in the overview jumps to its card.
 _wt_doc_path() {
   if test -n "${1:-}"; then
     _dp="$(_wt_match "$1" | cut -f1)"
@@ -1762,6 +1765,26 @@ _wt_doc_path() {
   echo "$_dp/.jrb/doc.md"
 }
 
+_wt_doc_head() {
+  _hc="${XDG_CACHE_HOME:-$HOME/.cache}/head-status/$(_repo_name)/$1"
+  _hd="$(mktemp -d)"
+  { if test -f "$_hc"; then
+      echo "head-status as of $(( ($(date +%s) - $(stat -f %m "$_hc")) \
+        / 60 ))m ago (head-status-sync, every minute)"
+      echo
+      cat "$_hc"
+    else
+      echo "no head-status yet: head-status-sync writes $_hc"
+    fi
+    if test -f "$2"; then
+      printf '\n# Head doc\n\n'
+      cat "$2"
+    fi
+  } > "$_hd/$1.md"
+  nvim -R -c 'setlocal iskeyword+=-' "$_hd/$1.md" || true
+  rm -rf "$_hd"
+}
+
 _wt_doc() {
   if test "${1:-}" = path; then shift; _wt_doc_path "$@"; return; fi
   _dn="${1:-}"
@@ -1769,7 +1792,14 @@ _wt_doc() {
     ('⊘ '*) _dn="${_dn#⊘ }" ;;
     (*': '*) _dn="${_dn#*: }" ;;
   esac
-  if _df="$(_wt_doc_path "$_dn")" && test -f "$_df"; then
+  _df="$(_wt_doc_path "$_dn")" || _df=""
+  _ds="$(basename "$(dirname "$(dirname "${_df:-/x/x}")")")"
+  if test -n "$_df" && $_grep -qxF "$_ds" "$(_heads_file)" 2>/dev/null
+  then
+    _wt_doc_head "$_ds" "$_df"
+    return
+  fi
+  if test -f "$_df"; then
     # Screenshots in it: a local page shows them (doc-page).
     if $_grep -qiE '!\[|\.(png|jpe?g|gif|webp)\b' "$_df"; then
       open "$(doc-page "$_df")"

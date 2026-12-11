@@ -6,22 +6,29 @@
                                  is the same)
   head-status <sel>[,<sel>...]   a card per matching child, batched
   head-status --full <sel>...    the overview, then those cards
+  head-status sync               write `--full all` of every head to
+                                 its M-w cache (launchd com.jrasmusbm.
+                                 head-status-sync, every minute)
 
 Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
                    that number (two match: error naming both)
-  stalled, on-me, ready, building, live, announce, orphans   a group
+  stalled, on-me, orphans, or a board section as `wt` names it:
+  in-progress (ip), ready-to-deploy (rd), shipping, prod-review (rp),
+  to-announce (ra), blocked (rb), snoozed (sz), paused     a group
+  all              every live child, in overview order
   @area            children with a head commit scoped `type(area):`
   touches:<file>   children with a head commit touching a path that
                    contains <file>
 
-Overview groups: STALLED, WAITING ON YOU, READY TO SHIP, BUILDING,
-LIVE NEEDS CHECK (board # PROD REVIEW), NEEDS ANNOUNCEMENT (# TO
-ANNOUNCE), ORPHANS (head commits not in base with no live ship path:
-no ticket, or a ticket with no live child and no open PR), and a
-count of tickets shipped (in base's subjects) whose head commits all
-are in base. One line per child: ticket, PR, state, time in state,
-what it does.
+Overview groups, in order: STALLED, WAITING ON YOU, then the board
+sections READY TO DEPLOY, SHIPPING, IN PROGRESS, PROD REVIEW, TO
+ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS (head commits not
+in base with no live ship path: no ticket, or a ticket with no live
+child and no open PR) and IN BASE, STILL ON HEAD: the head commits
+whose change base has, which a restack drops. A child stays listed
+until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
+time in state, what it does.
 
 Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.children (child
 <TAB>head), the board <repo> and its .waiting/.snoozed/.blocked/
@@ -33,10 +40,19 @@ mid-turn, last `Status:` line), its .jrb/doc.md header, and one gh
 GraphQL call for all my PRs since the head began. A child leaves the
 overview only on `wt done`/`wt cancel` (registry Done/Canceled).
 
+`sync` writes `head-status --full all` of each head listed in
+<repo>.heads, for each repo in $WT_SYNC_REPOS (default: ~/.config/
+wt-sync-repos, as wt-sync), to $XDG_CACHE_HOME/head-status/<repo>/
+<head> (default ~/.cache): `wt doc` (M-w) on a head shows it. Cards
+start `## <ticket>` and name other tickets by bare number, so with
+iskeyword+=- a `*` on an overview ID lands on its card.
+
 Stall limits: STALLS below (weekday time, as wt-cold counts it).
 """
 
 import concurrent.futures as cf
+import contextlib
+import io
 import json
 import os
 import re
@@ -64,11 +80,14 @@ SAME = 0.4
 RESTING = {'SNOOZED', 'BLOCKED', 'PAUSED'}
 TICKET = re.compile(r'\b[A-Z][A-Z0-9]*-[0-9]+\b')
 SCOPE = re.compile(r'^(?:\[[^\]]*\]\s*)?[a-z]+\(([^)]+)\)')
-GROUPS = ['STALLED', 'WAITING ON YOU', 'READY TO SHIP', 'BUILDING',
-          'LIVE, NEEDS CHECK', 'NEEDS ANNOUNCEMENT']
-SEL_GROUPS = {'stalled': 'STALLED', 'on-me': 'WAITING ON YOU',
-              'ready': 'READY TO SHIP', 'building': 'BUILDING',
-              'live': 'LIVE, NEEDS CHECK', 'announce': 'NEEDS ANNOUNCEMENT'}
+GROUPS = ['STALLED', 'WAITING ON YOU', 'READY TO DEPLOY', 'SHIPPING',
+          'IN PROGRESS', 'PROD REVIEW', 'TO ANNOUNCE', 'BLOCKED', 'SNOOZED',
+          'PAUSED']
+SEL_GROUPS = {g.lower().replace(' ', '-'): g for g in GROUPS}
+SEL_GROUPS.update({'on-me': 'WAITING ON YOU', 'ip': 'IN PROGRESS',
+                   'rd': 'READY TO DEPLOY', 'rp': 'PROD REVIEW',
+                   'ra': 'TO ANNOUNCE', 'rb': 'BLOCKED', 'sz': 'SNOOZED'})
+FOLDS = {'IN PROGRESS', 'BLOCKED', 'SNOOZED'}
 ASK_TO_ME = re.compile(r'\b(jrb|rasmus|ship word|your word|your call|'
                        r'your ok|waits? (on|for) you)\b', re.I)
 
@@ -171,21 +190,18 @@ def keep(ln):
     return s if len(s) >= 8 and re.search(r'[A-Za-z0-9]{3}', s) else None
 
 
-def git_state(hpath, base, since):
-    """Head commits (oldest first), which of them are in base, and the
-    tickets base's subjects name. Each line head adds over base goes
-    to the newest head commit that added it; a commit is in base when
-    under SAME of its lines are left (review edits that base kept and
-    head didn't leave a few)."""
-    with cf.ThreadPoolExecutor(3) as ex:
+def git_state(hpath, base):
+    """Head commits (oldest first) and which of them are in base. Each line
+    head adds over base goes to the newest head commit that added it; a
+    commit is in base when under SAME of its lines are left (review
+    edits that base kept and head didn't leave a few)."""
+    with cf.ThreadPoolExecutor(2) as ex:
         dfut = ex.submit(sh, 'git', '-C', hpath, 'diff', '--no-color',
                          '--no-renames', '-U0', base, 'HEAD')
         lfut = ex.submit(sh, 'git', '-C', hpath, 'log', '-p', '--no-color',
                          '--no-renames', '--no-merges', '-U0', '--reverse',
                          '--format=\x01%H\x1f%h\x1f%at\x1f%s',
                          f'{base}..HEAD')
-        sfut = ex.submit(sh, 'git', '-C', hpath, 'log', '--format=%s',
-                         f'--since={int(since - 120 * D)}', base)
     left = {}
     f = None
     for ln in dfut.result().splitlines():
@@ -229,12 +245,7 @@ def git_state(hpath, base, since):
             c['left'] += 1
     for c in commits:
         c['inbase'] = c['left'] < SAME * max(1, c['lines'])
-    shipped = set()
-    for s in sfut.result().splitlines():
-        t = ticket_of(s)
-        if t:
-            shipped.add(t)
-    return commits, shipped
+    return commits
 
 
 # --- gh ---------------------------------------------------------------
@@ -464,7 +475,7 @@ def judge(ch):
     on_me = bool(ASK_TO_ME.search(relay)) or \
         ch['rest'] == f'blocked on {ch["head"]}'
     if sec in RESTING and not on_me:
-        return 'BUILDING', ch['rest'] or sec.lower(), idle, None
+        return sec, ch['rest'] or sec.lower(), idle, None
     if w8:
         dl = datetime.strptime(w8[2], '%Y-%m-%dT%H:%M').timestamp() \
             if re.match(r'\d{4}-\d\d-\d\dT\d\d:\d\d$', w8[2]) else None
@@ -475,23 +486,23 @@ def judge(ch):
         if s:
             return s
     if sec == 'TO ANNOUNCE':
-        return 'NEEDS ANNOUNCEMENT', f'{prs} live'.strip(), \
+        return 'TO ANNOUNCE', f'{prs} live'.strip(), \
             wk(merged) if merged else idle, None
     if sec == 'PROD REVIEW':
-        return 'LIVE, NEEDS CHECK', f'{prs} live'.strip(), \
+        return 'PROD REVIEW', f'{prs} live'.strip(), \
             wk(merged) if merged else idle, None
     if st == 'MERGED':
         s = stall('merged', merged)
-        return s or ('BUILDING', f'{prs} merged, deploying', wk(merged),
+        return s or ('SHIPPING', f'{prs} merged, deploying', wk(merged),
                      None)
     if sec == 'SHIPPING':
         s = stall('ship', moved, f' since {ago(wk(moved))}')
-        return s or ('BUILDING', f'{prs} shipping {ci}'.strip(), idle, None)
+        return s or ('SHIPPING', f'{prs} shipping {ci}'.strip(), idle, None)
     if w8 and not on_me:
-        return 'BUILDING', f'w8: {w8[3]}', idle, None
+        return 'IN PROGRESS', f'w8: {w8[3]}', idle, None
     if ag and ag['mid']:
-        return 'BUILDING', f'{prs} {ci} working'.replace('  ', ' ').strip(), \
-            idle, None
+        return 'IN PROGRESS', \
+            f'{prs} {ci} working'.replace('  ', ' ').strip(), idle, None
     text = ' '.join(x for x in (relay, ch['nf'], ag and ag['status'],
                                 ag and ag['ask']) if x)
     asks = on_me or ch['nf'] or (ag and (ag['ask'] or ASK_TO_ME.search(text)))
@@ -499,7 +510,7 @@ def judge(ch):
         sec == 'READY TO DEPLOY' or re.search(r'ship|ready', text, re.I))
     if ready or asks or sec == 'NEEDS FOCUS':
         s = stall('ask', ag['last'] if ag else moved)
-        g = 'READY TO SHIP' if ready else 'WAITING ON YOU'
+        g = 'READY TO DEPLOY' if ready else 'WAITING ON YOU'
         if s:
             return 'STALLED', f'{g.lower()}: {s[1]}', s[2], 'ask'
         return g, f'{prs} {ci}'.strip() if ready else \
@@ -512,7 +523,7 @@ def judge(ch):
     s = stall('stale', moved)
     if s:
         return s
-    return 'BUILDING', f'{prs} {ci}'.strip() or 'no PR', idle, None
+    return 'IN PROGRESS', f'{prs} {ci}'.strip() or 'no PR', idle, None
 
 
 def what_of(ch):
@@ -535,7 +546,7 @@ def collect():
     with cf.ThreadPoolExecutor(8) as ex:
         since = min(map(int, sh('git', '-C', hpath, 'log', '--format=%at',
                                  f'{base}..HEAD').split() or [NOW - 14 * D]))
-        gfut = ex.submit(git_state, hpath, base, since)
+        gfut = ex.submit(git_state, hpath, base)
         pfut = ex.submit(prs, root, since)
         bd = board(repo)
         reg = side(repo, 'registry')
@@ -551,7 +562,7 @@ def collect():
             t = ticket_of(slug)
             if t and not closed(slug):
                 children.setdefault(t, slug)
-        commits, shipped = gfut.result()
+        commits = gfut.result()
         bytk = {}
         for c in commits:
             bytk.setdefault(c['ticket'], []).append(c)
@@ -594,23 +605,22 @@ def collect():
     for t, c in chs.items():
         c['pr'] = bypr.get(t)
         c['group'], c['state'], c['for'], c['stall'] = judge(c)
-    orphans, shipped_n, nochild = [], 0, []
+    orphans, nochild = [], []
     for t, cs in bytk.items():
         if t in chs:
             continue
         out = [c for c in cs if not c['inbase']]
         pr = bypr.get(t) if t else None
         if not out:
-            if t in shipped:
-                shipped_n += 1
             continue
         if t and pr and pr['state'] == 'OPEN':
             nochild.append((t, pr, out))
         else:
             orphans.append((t, pr, out))
-    return {'head': head, 'base': base, 'commits': commits, 'chs': chs,
-            'orphans': orphans, 'nochild': nochild, 'shipped': shipped_n,
-            'shipped_any': len({t for t in bytk if t in shipped}),
+    return {'repo': repo, 'head': head, 'base': base, 'commits': commits,
+            'chs': chs,
+            'orphans': orphans, 'nochild': nochild,
+            'inbase': sum(c['inbase'] for c in commits),
             'tickets': len([t for t in bytk if t])}
 
 
@@ -630,24 +640,47 @@ def row(c):
     pr = f'#{c["pr"]["number"]}' if c['pr'] else '-'
     state = re.sub(r'^#\d+\s*', '', c['state'])
     return cut(f' {c["ticket"]:<9} {pr:<6} {ago(c["for"]):>4}  {state}'
-               f'  · {what_of(c)}')
+               f'  · {defang(what_of(c), c["ticket"])}')
+
+
+def layout(st):
+    """(group, rows, parked {kind: [ticket]}) in overview order."""
+    out = []
+    for g in GROUPS:
+        rows = sorted((c for c in st['chs'].values() if c['group'] == g),
+                      key=lambda c: -(c['for'] or 0))
+        parked = {}
+        fold = PARKED if g in FOLDS else UNANSWERED \
+            if g == 'STALLED' else None
+        for c in [c for c in rows if fold and fold.match(c['state'])]:
+            parked.setdefault(fold.match(c['state']).group(1),
+                              []).append(c['ticket'])
+            rows.remove(c)
+        for k in parked:
+            parked[k].sort()
+        out.append((g, rows, parked))
+    return out
+
+
+def order(st):
+    return [t for _, rows, parked in layout(st)
+            for t in [c['ticket'] for c in rows]
+            + [t for ts in parked.values() for t in ts]]
+
+
+def defang(text, own=None):
+    """Other tickets as bare numbers, so `*` on an ID (iskeyword+=-)
+    goes from the overview straight to that ID's card."""
+    return TICKET.sub(lambda m: m.group(0) if m.group(0) == own
+                      else m.group(0).split('-')[1], text)
 
 
 def overview(st):
     chs = st['chs']
     print(f'{st["head"]}: {len(st["commits"])} commits on {st["base"]}, '
           f'{st["tickets"]} tickets, {len(chs)} live children')
-    for g in GROUPS:
-        rows = sorted((c for c in chs.values() if c['group'] == g),
-                      key=lambda c: -(c['for'] or 0))
-        parked = {}
-        fold = PARKED if g == 'BUILDING' else UNANSWERED \
-            if g == 'STALLED' else None
-        for c in [c for c in rows if fold and fold.match(c['state'])]:
-            parked.setdefault(fold.match(c['state']).group(1),
-                              []).append(c['ticket'])
-            rows.remove(c)
-        extra = st['nochild'] if g == 'BUILDING' else []
+    for g, rows, parked in layout(st):
+        extra = st['nochild'] if g == 'IN PROGRESS' else []
         if not rows and not extra and not parked:
             continue
         print(g)
@@ -658,7 +691,7 @@ def overview(st):
                       f'child, {len(out)} head commits  · {pr["title"]}'))
         for k, ts in parked.items():
             k += ', ask unanswered >1d' if g == 'STALLED' else ''
-            print(textwrap.fill(' '.join(sorted(ts)), WIDTH,
+            print(textwrap.fill(' '.join(ts), WIDTH,
                                 initial_indent=f' {k} ({len(ts)}): ',
                                 subsequent_indent='   '))
     if st['orphans']:
@@ -676,15 +709,21 @@ def overview(st):
                 for s, shas in seen.items():
                     n = f' ×{len(shas)}' if len(shas) > 1 else ''
                     print(cut(f' {shas[0]}{n} {s}'))
-    print(f'SHIPPED, STILL ON HEAD: {st["shipped"]} tickets all in base '
-          f'({st["shipped_any"]} named in base) → drop on restack')
+    print(f'IN BASE, STILL ON HEAD → drop on restack: {st["inbase"]} '
+          f'commits')
 
 
 def card(st, c):
-    ag = c['agent']
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        card_body(st, c)
     nxt = f' → {STALLS[c["stall"]][2]}' if c['stall'] else ''
-    print(f'== {c["ticket"]} {c["group"]}: {c["state"]} '
+    print(f'## {c["ticket"]} {c["group"]}: {c["state"]} '
           f'{ago(c["for"])}{nxt}  {c["slug"]}')
+    sys.stdout.write(defang(buf.getvalue(), c['ticket']))
+
+
+def card_body(st, c):
+    ag = c['agent']
     for ln in c['header'] or [what_of(c)]:
         print(f'  {cut(ln, 200)}')
     if ag:
@@ -745,7 +784,9 @@ def select(st, sels):
                 picked.append(t)
 
     for s in [x.strip() for a in sels for x in a.split(',') if x.strip()]:
-        if s.lower() in SEL_GROUPS:
+        if s.lower() == 'all':
+            add(order(st))
+        elif s.lower() in SEL_GROUPS:
             add(t for t, c in chs.items()
                 if c['group'] == SEL_GROUPS[s.lower()])
         elif s.lower() == 'orphans':
@@ -772,10 +813,51 @@ def select(st, sels):
     return picked
 
 
+def cache_path(repo, head):
+    base = os.environ.get('XDG_CACHE_HOME') or os.path.expanduser(
+        '~/.cache')
+    return os.path.join(base, 'head-status', repo, head)
+
+
+def sync():
+    repos = os.environ.get('WT_SYNC_REPOS')
+    if repos is None:
+        try:
+            repos = open(os.path.expanduser('~/.config/wt-sync-repos')).read()
+        except OSError:
+            repos = ''
+    for root in repos.split():
+        wtd = os.path.join(CONF, 'worktrees')
+        for r in tsv(os.path.join(wtd, os.path.basename(root) + '.heads')):
+            path = os.path.join(root, '.worktrees', r[0])
+            if not os.path.isdir(path):
+                continue
+            try:
+                p = subprocess.run(
+                    [sys.executable, os.path.abspath(__file__), '--full',
+                     'all'], cwd=path, capture_output=True, text=True,
+                    timeout=50)
+            except subprocess.TimeoutExpired:
+                print(f'head-status sync: {r[0]} timed out', file=sys.stderr)
+                continue
+            if p.returncode or not p.stdout:
+                print(f'head-status sync: {r[0]}: {p.stderr.strip()}',
+                      file=sys.stderr)
+                continue
+            fn = cache_path(os.path.basename(root), r[0])
+            os.makedirs(os.path.dirname(fn), exist_ok=True)
+            with open(fn + '.tmp', 'w') as fh:
+                fh.write(p.stdout)
+            os.replace(fn + '.tmp', fn)
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != '.']
     if args and args[0] in ('-h', '--help'):
         print(__doc__)
+        return
+    if args == ['sync']:
+        sync()
         return
     full = '--full' in args
     args = [a for a in args if a != '--full']
@@ -792,10 +874,10 @@ def main():
             continue
         cs = [x for x in st['commits'] if x['ticket'] == t]
         if not cs:
-            print(f'== {t}: not on head, no live child')
+            print(f'## {t}: not on head, no live child')
             continue
         out = [x for x in cs if not x['inbase']]
-        print(f'== {t}: no live child; {len(cs)} head commits, '
+        print(f'## {t}: no live child; {len(cs)} head commits, '
               f'{len(out)} not in base')
         for x in (out or cs)[-6:]:
             print(f'    {x["short"]} {cut(x["subj"], 90)}')
