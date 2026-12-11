@@ -332,6 +332,7 @@ def git_state(hpath, base, repo, head):
             c['left'] += 1
     for c in commits:
         c['inbase'] = c['left'] < SAME * max(1, c['lines'])
+    confirm_inbase(hpath, base, [c for c in commits if c['inbase']])
     if new:
         os.makedirs(os.path.dirname(fn), exist_ok=True)
         with open(f'{fn}.{os.getpid()}', 'w') as fh:
@@ -339,6 +340,27 @@ def git_state(hpath, base, repo, head):
                        if c['sha'] in kept}, fh)
         os.replace(f'{fn}.{os.getpid()}', fn)
     return commits
+
+
+def confirm_inbase(hpath, base, cands):
+    """Keep in base only the candidates whose patch base already holds:
+    cherry-picked onto base (merge-tree) it changes nothing, or it
+    conflicts and base carries a commit naming its ticket (review
+    edits). A line count can't tell: a later head commit that
+    re-adds a line takes its credit from the one that added it."""
+    if not cands:
+        return
+    landed = set(TICKET.findall(sh(
+        'git', '-C', hpath, 'log', '--format=%s',
+        f'--since={min(c["at"] for c in cands)}', base).upper()))
+    btree = sh('git', '-C', hpath, 'rev-parse', f'{base}^{{tree}}').strip()
+    for c in cands:
+        p = subprocess.run(['git', '-C', hpath, 'merge-tree', '--write-tree',
+                            f'--merge-base={c["sha"]}^', base, c['sha']],
+                           capture_output=True, text=True)
+        c['inbase'] = (p.returncode == 0 and
+                       p.stdout.split('\n', 1)[0] == btree) or \
+            (p.returncode == 1 and c['ticket'] in landed)
 
 
 # --- gh ---------------------------------------------------------------
