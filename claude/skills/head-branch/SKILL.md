@@ -71,9 +71,10 @@ one gh call. Run it in head's worktree (or a child's); its header
 has the full usage.
 
 - Catch up: `head-status` prints the overview, one line per live
-  child under STALLED, WAITING ON YOU (asks and OWNER REVIEW) and
-  the board's sections (SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
-  BLOCKED, SNOOZED, PAUSED), then ORPHANS, RESTACK CONFLICT or IN
+  child under WAITING ON YOU (asks and OWNER REVIEW) and the
+  board's sections (SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
+  BLOCKED, SNOOZED, PAUSED), a stalled child marked `[stalled: why]`
+  at the top of its group; then ORPHANS, RESTACK CONFLICT or IN
   BASE, STILL ON HEAD, HOTSPOT, and RESTACK DUE.
 - Find X: `head-status <sel>` prints a card per match, batched.
   Selectors: a ticket (`ABC-12`, or a bare `12`), a group (`stalled`,

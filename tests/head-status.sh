@@ -137,10 +137,11 @@ check 'snoozed under SHIPPING: its ship date' \
   'grp SHIPPING | grep -q "ABC-10 .*ships 2099-01-02T08:00"'
 check 'ABC-5 on the board in PROD REVIEW' \
   'grp "PROD REVIEW" | grep -q "ABC-5 .*#12"'
-check 'ABC-6 mid-turn 4 days: stalled' \
-  'grp STALLED | grep -q "ABC-6 .*mid-turn"'
-check 'merged, in neither rp nor ra: stalled' \
-  'grp STALLED | grep -q "ABC-8 .*merged, no check"'
+check 'ABC-6 mid-turn 4 days: IN PROGRESS, annotated stalled' \
+  'grp "IN PROGRESS" | grep -q "ABC-6 .*working  \[stalled: mid-turn"'
+check 'merged, in neither rp nor ra: SHIPPING, annotated stalled' \
+  'grp SHIPPING | grep -q "ABC-8 .*\[stalled: merged, no check"'
+check 'no STALLED group' '! grep -q "^STALLED" "$_t/out"'
 check 'ABC-9 on the board in TO ANNOUNCE' \
   'grp "TO ANNOUNCE" | grep -q "ABC-9 .*#9"'
 check 'wt done child is gone' '! grep -q ABC-7 "$_t/out"'
@@ -167,7 +168,7 @@ check 'card header from the doc' \
 check 'card carries the Status line' \
   'grep -q "Status: ready · ship word · jrb" "$_t/card"'
 check 'card shows the PR and CI' 'grep -q "PR #3 open draft, green" "$_t/card"'
-check 'no overview without --full' '! grep -q "^STALLED" "$_t/card"'
+check 'no overview without --full' '! grep -q "^SHIPPING" "$_t/card"'
 head-status 3 > "$_t/amb" 2>&1 && _rc=0 || _rc=$?
 check 'bare 3 is ambiguous, naming both' \
   'test "$_rc" != 0 && grep -q "ABC-3" "$_t/amb" && grep -q "XYZ-3" "$_t/amb"'
@@ -186,7 +187,7 @@ check '@area and touches:' \
    test "$(grep -c "^## " "$_t/at")" = 2'
 head-status --full abc-5 > "$_t/full" 2>&1
 check '--full prints overview and cards' \
-  'grep -q "^STALLED" "$_t/full" && grep -q "^## ABC-5" "$_t/full"'
+  'grep -q "^SHIPPING" "$_t/full" && grep -q "^## ABC-5" "$_t/full"'
 (cd "$_h" && head-status --full all) > "$_t/all" 2>&1
 _ov="$(awk '/^## /{exit} {print}' "$_t/all")"
 check 'all: a card per overview child, in overview order' \
