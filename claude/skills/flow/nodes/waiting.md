@@ -14,9 +14,11 @@ nobody ends: which one did I set?
 - Waiting on another ticket or PR? Check its status, then `wt rb
   <ticket|#pr>`: I get told when it ships, closes, or another PR
   carries it.
-- Waiting on my PR's CI, CodeRabbit review, merge or deploy? `wt w8
-  --on ci|cr|merge|deploy:#N`: the event ends it, not a guessed
-  time (a deploy: `wt w8 done` once I see it).
+- Waiting on my PR's CI or CodeRabbit review: am I shipping? A
+  draft's CI is no wait: what would I check myself instead
+  (is-it-good node)? Shipping, or waiting on its merge or deploy:
+  `wt w8 --on ci|cr|merge|deploy:#N`: the event ends it, not a
+  guessed time (a deploy: `wt w8 done` once I see it).
 - Waiting on something else that isn't Rasmus? Then `wt w8 <deadline>
   "<what>"`, so the wait has an end someone checks. `<what>` names
   the event, not the step after it: that step gets decided fresh

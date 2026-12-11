@@ -38,7 +38,7 @@ agent. One tmux server, `default`, holds every session: never
   carries it), `wt w8 --on ci|cr|merge|deploy:#N` (my PR's event:
   on a READY TO DEPLOY or SHIPPING row, wt-pr-watch's tell on CI
   green or a CodeRabbit review with no new threads ends it, elsewhere
-  only its ceiling; wt-pr-watch tells nothing before the ship word; `wt merged` a merge, `wt w8 done` a deploy;
+  only its ceiling; wt-pr-watch tells nothing before shipping; `wt merged` a merge, `wt w8 done` a deploy;
   overdue only past 3x its p90; a merge wait, the one once a ship
   queue has the PR, parks the row under SHIPPING), `wt w8 <estimate>
   "<what>"` (never for a shipping PR; `wt w8 done` when it arrives;
@@ -46,7 +46,7 @@ agent. One tmux server, `default`, holds every session: never
   a wake-up).
 - My next step needs real focus (manual setup, a direction check):
   `wt fx "<what I must do>"`.
-- Park: `wt rt` team review, `wt rd` ready to deploy, `wt rp` prod
+- Park: `wt rt` team review, `wt rd` ready to deploy (shipping), `wt rp` prod
   review, `wt ra` to announce, `wt ip` back in progress.
 - PR merged: you get told; run what `jrb-hook merged-hint` says.
   A deploy or rollout tell that says it is handled already: one line
