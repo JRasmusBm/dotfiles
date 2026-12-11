@@ -10,7 +10,9 @@
 # deferrals?" and pings me once per PR; RAS-134: a ping that never
 # reached my inbox is not counted, so the next such round pings;
 # RAS-158: a `wt w8 --on ci:#N` ends on CI green, a `--on cr:#N` on a
-# CodeRabbit review with no new threads). A temp repo with one worktree on
+# CodeRabbit review with no new threads; RAS-172: CI, CodeRabbit and
+# stale tells only for a row under SHIPPING or READY TO DEPLOY, or one
+# whose --on w8 waits on that event). A temp repo with one worktree on
 # branch b; gh and wt-tell are fakes first on PATH (gh answers `pr
 # list` by running its --jq over $FAKE/prs.json, and `api --paginate
 # .../pulls/<path>` over $FAKE/api/<path, / as _>.json, with jq; notify is
@@ -33,6 +35,10 @@ check() { if eval "$2"; then ok "$1"; else no "$1"; fi; }
 git init -q "$_t/r" && git -C "$_t/r" -c core.hooksPath=/dev/null commit -q --allow-empty -m init
 git -C "$_t/r" worktree add -q -b b "$_t/r/.worktrees/b"
 _wt="$_t/r/.worktrees/b"
+# _row <section> — the board holds b under # <section>.
+_row() { printf '# IN PROGRESS\n# %s\nb\n' "$1" \
+  > "$LOCAL_CONFIG/worktrees/r"; }
+_row SHIPPING
 
 cat > "$FAKE/gh" <<'EOF'
 #!/bin/sh
@@ -270,7 +276,9 @@ check 'asks the agent again' 'grep -q "round 7 on this PR" "$FAKE/tells"'
 check 'one ping per PR' 'test "$(pinged "#7:")" = 1'
 
 echo '# RAS-158: a wt w8 --on ci:#7 waits; CI runs, then goes green'
+echo '# (the row in progress: the w8 still gets its tells)'
 unset CR
+_row 'IN PROGRESS'
 _w8f="$LOCAL_CONFIG/worktrees/r.waiting"
 printf 'b\tb\t2099-01-01T00:00\tCI on #7\t4242\t%s\tci:#7\n' "$_t/r" \
   > "$_w8f"
@@ -320,5 +328,21 @@ check 'retried: tells with the w8 key' 'test "$(told w8:b:4444)" = 1'
 check 'it says no new threads' \
   'grep -q "opened no new threads: the event" "$FAKE/tells"'
 check 'the review is marked seen' 'grep -q "cr:7:520" "$LOCAL_CONFIG/wt-told"'
+
+echo '# RAS-172: an in-progress draft fails CI: no tell until it ships'
+: > "$_w8f"
+unset CR
+_row 'IN PROGRESS'
+_pr s30 types:check-services:fail test:check-services:run
+_run
+check 'no early tell' 'test ! -s "$FAKE/tells"'
+_pr s30 types:check-services:fail test:check-services:fail
+_run
+check 'no finished-run tell' 'test ! -s "$FAKE/tells"'
+check 'none recorded as told' '! grep -q ":7:s30" "$LOCAL_CONFIG/wt-told"'
+_row SHIPPING
+_run
+check 'moved to SHIPPING: told the failing head' \
+  'test "$(told ci:7:s30)" = 1'
 
 exit "$_fail"
