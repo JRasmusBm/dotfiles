@@ -222,9 +222,14 @@ echo abc-7-old-head >> "$_w/app.heads"
 git -C "$_r" worktree add -q -b other "$_r/.worktrees/abc-12-moved-head"
 echo abc-12-moved-head >> "$_w/app.heads"
 printf 'abc-12-moved-head\tfeat/me/abc-12-moved-head\n' >> "$_w/app.registry"
+printf '#!/bin/sh\necho "$*" >> "$FAKE/hook"\n' > "$FAKE/bin/jrb-hook"
+chmod +x "$FAKE/bin/jrb-hook"
 WT_SYNC_REPOS="$_r" head-status sync \
   2> "$_t/sync.err"
 _sync=$?
+rm "$FAKE/bin/jrb-hook"
+check 'sync tells the repo who waits on the ship word, live heads only' \
+  'test "$(cat "$FAKE/hook")" = "$_r ship-word abc-1-head ABC-3"'
 check 'sync writes --full all to the cache' \
   'cmp -s "$_t/cache/head-status/app/abc-1-head" "$_t/all"'
 check 'a stale head entry: exit 0, quiet, named in its cache' \
