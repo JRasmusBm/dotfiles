@@ -79,7 +79,10 @@ overview only on `wt done`/`wt cancel` (registry Done/Canceled).
 wt-sync-repos, as wt-sync), to $XDG_CACHE_HOME/head-status/<repo>/
 <head> (default ~/.cache): `wt doc` (M-w) on a head shows it. Cards
 start `## <ticket>` and name other tickets by bare number, so with
-iskeyword+=- a `*` on an overview ID lands on its card.
+iskeyword+=- a `*` on an overview ID lands on its card. Each head's
+sync then runs the repo's `jrb-hook <root> ship-word <head>
+<ticket>...`: every child waiting on the ship word (WAITING ON YOU,
+`ship word?`) now, so the repo can mirror it where it tracks work.
 
 Stall limits: STALLS below (weekday time, as wt-cold counts it).
 """
@@ -960,8 +963,8 @@ def stale(root, slug):
 
 
 def sync_one(root, slug):
-    out = stale(root, slug)
-    if not out:
+    out = gone = stale(root, slug)
+    if not gone:
         try:
             p = subprocess.run(
                 [sys.executable, os.path.abspath(__file__), '--full', 'all'],
@@ -977,6 +980,15 @@ def sync_one(root, slug):
                   file=sys.stderr)
             return
     write(cache_path(os.path.basename(root), slug), out)
+    if gone:
+        return
+    word = read(cache_path(os.path.basename(root), f'.ship-word-{slug}'))
+    try:
+        subprocess.run(['jrb-hook', root, 'ship-word', slug]
+                       + word.split(), capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        print(f'head-status ship-word: {slug}: hook failed',
+              file=sys.stderr)
     if re.search(r'^IN BASE, STILL ON HEAD: ', out, re.M):
         p = subprocess.run([sys.executable, os.path.abspath(__file__),
                             'restack'],
@@ -1237,6 +1249,11 @@ def main():
     full = '--full' in args
     args = [a for a in args if a != '--full']
     st = collect()
+    if os.environ.get('HEAD_STATUS_SYNC'):
+        write(cache_path(st['repo'], f'.ship-word-{st["head"]}'),
+              '\n'.join(sorted(t for t, c in st['chs'].items()
+                                if c['group'] == 'WAITING ON YOU'
+                                and c['state'].endswith('ship word?'))))
     if full or not args:
         overview(st)
     if not args:
