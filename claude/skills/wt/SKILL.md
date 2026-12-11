@@ -1,6 +1,6 @@
 ---
 name: wt
-description: "How my worktrees, board, notification inbox and Claude logins work: `wt` (add/fix/feat/review/rm/done/cancel/rt/rd/rp/ra/rb/fx/sz/w8/ip/merged/night/resume/clean/pin), the board order files, `wt-sync` and `wt-tell` tells, `notif`/`notify` and the M-i/M-k/M-u/M-o/M-y keys, `cswap` accounts, and one unit of work (ticket + branch + worktree + session + agent + board row). MUST load before running any `wt`, `notif` or `cswap` command, when starting (a code fix asked for mid-chat too, before the first `wt`), parking, blocking, finishing or splitting work ('this is blocked by X', 'it's done', 'do that in a follow-up', 'split it', 'once this ships', 'stack a PR on this one'), before answering where work is happening or what is on the board, before listing artifacts or when one reads \"not found\" or \"no access\" (a login swap), and before changing those scripts."
+description: "How my worktrees, board, notification inbox and Claude logins work: `wt` (add/fix/feat/review/rm/done/cancel/rt/rd/rp/ra/rb/fx/sz/w8/ip/merged/resume/clean/pin), the board order files, `wt-sync` and `wt-tell` tells, `notif`/`notify` and the M-i/M-k/M-u/M-o/M-y keys, `cswap` accounts, and one unit of work (ticket + branch + worktree + session + agent + board row). MUST load before running any `wt`, `notif` or `cswap` command, when starting (a code fix asked for mid-chat too, before the first `wt`), parking, blocking, finishing or splitting work ('this is blocked by X', 'it's done', 'do that in a follow-up', 'split it', 'once this ships', 'stack a PR on this one'), before answering where work is happening or what is on the board, before listing artifacts or when one reads \"not found\" or \"no access\" (a login swap), and before changing those scripts."
 ---
 
 # wt, notifications, accounts
@@ -38,8 +38,9 @@ agent. One tmux server, `default`, holds every session: never
   carries it), `wt w8 --on ci|cr|merge|deploy:#N` (my PR's event:
   wt-pr-watch's tell on CI green or a CodeRabbit review with no new
   threads ends it, `wt merged` a merge, `wt w8 done` a deploy;
-  overdue only past 3x its
-  p90), `wt w8 <estimate> "<what>"` (`wt w8 done` when it arrives;
+  overdue only past 3x its p90; a merge wait, the one once a ship
+  queue has the PR, parks the row under SHIPPING), `wt w8 <estimate>
+  "<what>"` (never for a shipping PR; `wt w8 done` when it arrives;
   other tells don't end it), `wt sz <when>` (nothing else schedules
   a wake-up).
 - My next step needs real focus (manual setup, a direction check):
@@ -57,9 +58,6 @@ agent. One tmux server, `default`, holds every session: never
   nodes; a customer post waits in `wt ra` for my send. `wt done` /
   `wt cancel` are reversible (`wt resume`): run them yourself, never
   ask. `wt forget` is the only destroy.
-- `wt night`: told to work alone on your own recommended answers,
-  as far as the flow skill takes you. Finished: say so and stop, no
-  invented work. Follow-up tickets: `wt night queue <url>`.
 - An isolated subagent's worktree is swept after 6 idle hours: cherry-pick
   what you keep into your branch right away.
 - `wt id` prints the slug, to point another agent at you.

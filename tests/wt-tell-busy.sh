@@ -38,6 +38,7 @@ EOF
 cat > "$FAKE/claude-msg" <<'EOF'
 #!/bin/sh
 echo claude-msg >> "$FAKE/order"
+sleep "${FAKE_MSG_SLEEP:-0}"
 test "${FAKE_MSG_RC:-0}" = 0 || exit "$FAKE_MSG_RC"
 printf '%s|%s\n' "$1" "$2" >> "$FAKE/msg"
 echo "mid-$(grep -c . "$FAKE/msg")"
@@ -319,5 +320,21 @@ fresh; RUN_SLOT_PENDING=1 WT_TELL_FROM= TMUX_PANE=%5 tell k21
 check "exits 0 (settled)" 'test "$_rc" = 0'
 check "nobody messaged" 'test ! -s "$FAKE/msg"'
 _w="$_w0"
+
+# 12-09: run-slot pumps each delivered one pending tell at once, and
+# all ten runs passed the key checks before any recorded its send.
+echo "== 22. one key, five runs at once: one message"
+fresh; status busy; export FAKE_PANE="$_pn" FAKE_MSG_SLEEP=0.3
+for _i in 1 2 3 4 5; do
+  RUN_SLOT_PENDING=1 wt-tell "$_w" k22 "ping" "hello k22" \
+    >/dev/null 2>>"$_t/err22" &
+done
+wait
+check "one message" 'test "$(grep -c . "$FAKE/msg")" = 1'
+check "one sent row" \
+  'test "$(grep -c "^$_w	k22	" "$LOCAL_CONFIG/wt-tell-sent")" = 1'
+check "the others say not sent" \
+  'test "$(grep -c "^not sent: w already has a tell under key k22" "$_t/err22")" = 4'
+unset FAKE_PANE FAKE_MSG_SLEEP
 
 exit "$_fail"

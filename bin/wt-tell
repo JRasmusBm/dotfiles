@@ -37,7 +37,8 @@
 # that it is overdue), and to `wt w8 done` if this was it. A w8:* tell
 # (wt-sync, at the deadline) ends the w8 and drops the worktree's
 # overdue inbox row: its agent checks now, sets a new w8 or pings me if
-# it needs me.
+# it needs me. A w8over:* tell (an `--on` row past its ceiling) leaves
+# the row, marked told, until the event ends it.
 
 _told="${LOCAL_CONFIG:?}/wt-told"
 # Sent, not yet read: worktree, key, chat, msg id, epoch, pinged (0/1).
@@ -47,16 +48,26 @@ _ctx() {
   _slug="$(basename "$_root")" _repo="$(basename "${_root%%/.worktrees/*}")"
   _wf="$LOCAL_CONFIG/worktrees/$_repo.waiting"
   _start=""
-  case "$_key" in w8:*) _start="${_key##*:}" ;; esac
+  case "$_key" in w8:*|w8over:*) _start="${_key##*:}" ;; esac
 }
 # A w8:<slug>:<start> tell ends that w8 and its overdue inbox row; any
-# other tell leaves the w8 to its agent.
+# other tell leaves the w8 to its agent. A w8over:<slug>:<start> tell
+# (wt-sync: a `wt w8 --on` row past its ceiling) only marks the row
+# told (8th column): the event has not happened, so wt-cold keeps it
+# STALLED from its original start, and wt-sync does not tell it again.
 _w8_done() {
   test -n "$_start" || return 0
   notif seen-ref "$_repo/$_slug" >/dev/null 2>&1 || true
   test -f "$_wf" || return 0
-  awk -F '\t' -v s="$_slug" -v t="$_start" '!($1 == s && $5 == t)' "$_wf" \
-    | sponge "$_wf"
+  case "$_key" in
+    w8over:*)
+      awk -F '\t' -v OFS='\t' -v s="$_slug" -v t="$_start" \
+        '$1 == s && $5 == t && $7 != "" { NF = 8; $8 = "told" } 1' "$_wf" \
+        | sponge "$_wf" ;;
+    *)
+      awk -F '\t' -v s="$_slug" -v t="$_start" \
+        '!($1 == s && $5 == t)' "$_wf" | sponge "$_wf" ;;
+  esac
 }
 # The open w8 any other tell leaves in place, as a line for the prompt.
 _w8_open() {
@@ -172,7 +183,7 @@ _from="${WT_TELL_FROM-${TMUX_PANE:-}}"
 unset RUN_SLOT_PENDING WT_TELL_FROM
 _why=""
 case "$_key" in
-  w8:*)
+  w8:*|w8over:*)
     # Moot once that w8 ended (`wt w8 done`, `ip`, `rm`, its delivered
     # tell) or a new `wt w8` replaced it: done, nothing to say.
     awk -F '\t' -v s="$_slug" -v t="$_start" \
@@ -359,15 +370,23 @@ if ! _busy "$_chat"; then
   }
 fi
 _rc_close "$_pane"
+# Check, send and record under one lock: the checks above ran without
+# it, and runs of one key at once all passed them (12-09: run-slot
+# pumps each delivered the same pending tell, ten messages in a minute).
+_lock
+if _told_k "$_key" || _sent_k; then
+  _unlock
+  _used "sent by another run just now"
+fi
 # Its socket refused it, or its record is unreadable: retrying won't
 # help, so it is not delivered, loudly, once, and nobody retries.
 _mid="$(claude-msg "$_chat" "$_prompt$(_w8_open)")" || {
+  _unlock
   _why="claude-msg could not hand it to chat $_chat"
   _msg="${_msg:+$_msg: }not delivered: $_why"
   _undelivered
   exit 0
 }
-_lock
 printf '%s\t%s\t%s\t%s\t%s\t0\n' "$_root" "$_key" "$_chat" "$_mid" \
   "$(date +%s)" >> "$_sent"
 _unlock

@@ -10,6 +10,11 @@ else
   _sed='sed'
 fi
 
+# Board sections in order: a missing one is added before the next.
+_WT_SECTIONS='P0|IN PROGRESS|READY TO DEPLOY|SHIPPING|PROD REVIEW|PAUSED'
+_WT_SECTIONS="$_WT_SECTIONS|BLOCKED|SNOOZED|TO ANNOUNCE|NEEDS FOCUS"
+_WT_SECTIONS="$_WT_SECTIONS|TEAM REVIEW"
+
 _main_root() {
   _common_git="$(git rev-parse --git-common-dir)"
   dirname "$(cd "$_common_git" && pwd)"
@@ -610,7 +615,20 @@ _of_place_in_section() {
     }' "$_ps_of")"
 
   if test -z "$_ps_head"; then
-    printf '\n# %s\n%s\n' "$_ps_name" "$_ps_entry" >> "$_ps_of"
+    _ps_at="$(awk -v want="$_ps_name" -v order="$_WT_SECTIONS" '
+      BEGIN { n = split(order, o, "|")
+        for (i = 1; i <= n; i++) rank[o[i]] = i }
+      /^[[:space:]]*#/ {
+        h = $0
+        sub(/^[[:space:]]*#+[[:space:]]*/, "", h)
+        w = rank[toupper(want)]
+        if (w && rank[toupper(h)] > w) { print NR; exit }
+      }' "$_ps_of")"
+    if test -n "$_ps_at"; then
+      $_sed -i "${_ps_at}i\\# ${_ps_name}\\n${_ps_entry}\\n" "$_ps_of"
+    else
+      printf '\n# %s\n%s\n' "$_ps_name" "$_ps_entry" >> "$_ps_of"
+    fi
     return 0
   fi
 
@@ -1539,7 +1557,9 @@ _wt_snooze() {
 # it): it ends on the event, and its deadline is a ceiling of 3x that
 # event's p90 (_w8_p90). wt-pr-watch tells the agent on CI green
 # (`ci`) and on a CodeRabbit review of the head with no new threads
-# (`cr`), and that tell ends the wait; `wt merged` ends a `merge` one;
+# (`cr`), and that tell ends the wait; a `merge` one (the ship queue
+# has it) parks the row under # SHIPPING, ticket Ready to deploy, and
+# `wt merged` ends it and moves the row on;
 # a `deploy` one ends on `wt w8 done`, else its ceiling. Until then
 # `wt-cold` counts it WAITING and sends no stalled ping. Within a
 # minute of the deadline, at any hour and after a reboot too, wt-sync
@@ -1602,6 +1622,32 @@ _wt_w8() {
   if test "$(gdate -d "$_until" +%s)" -le "$(date +%s)"; then
     echo "wt: $(echo "$_until" | tr T ' ') is not in the future" >&2
     exit 1
+  fi
+  case "$_on" in
+    merge:*)
+      _branch="$(git branch --show-current)"
+      _block_drop "$_self"
+      _snooze_drop "$_self"
+      _board_move "$_branch" "$_self" 'SHIPPING'
+      _linear 'Ready to deploy' "$_branch" || true
+      ;;
+  esac
+  # The same event again (same slug, kind and PR) keeps its row, start
+  # and deadline: re-arming on every overdue tell or ship rejection
+  # would hide a PR stuck on it for days.
+  if test -n "$_on" && test -f "$(_waiting_file)"; then
+    _kept="$(awk -F '\t' -v s="$_self" -v e="$_on" \
+      '$1 == s && $7 == e { print $3; exit }' "$(_waiting_file)")"
+    if test -n "$_kept"; then
+      if ! test "$_kept" \> "$(date +%FT%H:%M)"; then
+        echo "wt: $_on still overdue since" \
+          "$(echo "${_kept#*T}"); Rasmus is pinged"
+      else
+        echo "wt: already waiting on $_on (ceiling" \
+          "$(echo "$_kept" | tr T ' ')), kept" >&2
+      fi
+      return 0
+    fi
   fi
   _w8_drop "$_self"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_self" \
@@ -2041,7 +2087,7 @@ _wt_clean() {
 }
 
 _usage() {
-  echo "Usage: wt [.|:|open|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|night|wake|ip|rt|rd|rp|rm|done|cancel|clean|resume|forget|dedup|move|e]" >&2
+  echo "Usage: wt [.|:|open|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|rp|rm|done|cancel|clean|resume|forget|dedup|move|e]" >&2
 }
 
 # An agent's `wt add|fix|feat <free text>` makes a worktree with no
@@ -2088,7 +2134,6 @@ case "${1:-}" in
   fx|focus) shift; _wt_focus "$@" ;;
   sz|snooze) shift; _wt_snooze "$@" ;;
   w8|wait) shift; _wt_w8 "$@" ;;
-  night) shift; exec wt-night "$@" ;;
   wake) shift; _wt_wake "$@" ;;
   ip) _wt_park 'IN PROGRESS' 'In Progress' ;;
   rt) _wt_park 'TEAM REVIEW' 'Team review' ;;

@@ -45,6 +45,7 @@ sync() {
   PATH="$_path" wt-sync >/dev/null 2>&1
 }
 queued() { grep -c "	w8:$1:" "$_ub" 2>/dev/null || true; }
+queuedo() { grep -c "	w8over:$1:" "$_ub" 2>/dev/null || true; }
 cold() { grep -q '^wt-cold --overdue' "$FAKE/calls"; }
 
 _ago() { date -v-"$1" +%FT%H:%M; }
@@ -118,9 +119,9 @@ _ago 10M > "$LOCAL_CONFIG/wt-w8-stamp"
 sync
 check 'a pending --on ci wait, 26 min in: not told' \
   'test "$(queued cion)" = 0'
-check 'one past its ceiling: told' 'test "$(queued crup)" = 1'
+check 'one past its ceiling: told' 'test "$(queuedo crup)" = 1'
 check 'it names the ceiling, not a guessed time' \
-  'grep -q "w8:crup:700	.*(ceiling .*--on cr:#8 hit its ceiling" "$_ub"'
+  'grep -q "w8over:crup:700	.*(ceiling .*--on cr:#8 hit its ceiling" "$_ub"'
 
 echo '# RAS-158: wt w8 --on writes the event and its ceiling'
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
@@ -150,6 +151,24 @@ check 'an unknown event is refused' 'test $? != 0'
 _wt8 30m "a reply"
 check 'the timed form still works, no event' \
   'awk -F "\t" '"'"'$4 == "a reply" && $7 == ""'"'"' "$_wf" | grep -q .'
+echo '# the same --on event again keeps its start and deadline'
+_wt8 --on cr:#7
+_old_dl="$(_ago 2H)"
+awk -F '\t' -v OFS='\t' -v d="$_old_dl" '{ $3 = d; $5 = 111 } 1' "$_wf" \
+  > "$_wf.new" && mv "$_wf.new" "$_wf"
+_out="$(_wt8 --on cr:7)"
+check 'start and deadline kept' \
+  'test "$(wc -l < "$_wf" | tr -d " ")" = 1 \
+    && awk -F "\t" -v d="$_old_dl" '"'"'$3 == d && $5 == 111'"'"' "$_wf" \
+      | grep -q .'
+check 'overdue: says so on stdout' \
+  'printf "%s" "$_out" | grep -q "still overdue since .*Rasmus is pinged"'
+_wt8 --on ci:#7
+check 'a different event replaces it' \
+  'awk -F "\t" '"'"'$7 == "ci:#7" && $5 != 111'"'"' "$_wf" | grep -q .'
+_wt8 --on ci:#9
+check 'another PR replaces it' \
+  'awk -F "\t" '"'"'$7 == "ci:#9"'"'"' "$_wf" | grep -q .'
 rm -f "$_wf"
 
 echo '# wt-tell: a told w8 key whose row lingers'
@@ -205,5 +224,87 @@ printf '1\ttell:old:w8:old:100\t[]\n' > "$LOCAL_CONFIG/run-slots/pending"
 PATH="$FAKE/bin:$_bin:$PATH" "$_bin/wt-tell" "$_r" w8:old:100 m p
 check 'a pending tell past its TTL no longer holds it back' \
   'grep -q "^run-slot gate tell revive:old" "$FAKE/calls"'
+
+echo '# an overdue --on tell marks the row told; the event ends it'
+_r="$_t/r/ice/.worktrees/cr1"
+_run() { PATH="$FAKE/bin:$_bin:$PATH" "$_bin/wt-tell" "$@"; }
+: > "$LOCAL_CONFIG/wt-told"; : > "$FAKE/calls"; : > "$_ub"
+{ _row cr1 "$(_ago 2H)" 800 | sed 's/$/\tcr:#9/'
+  _row tm1 "$(_ago 2H)" 801 | sed 's/$/\t/'; } > "$_w8/ice.waiting"
+_ago 10H > "$LOCAL_CONFIG/wt-w8-stamp"
+# the overdue tell (as wt-sync queues it) lands in a chat that exists
+printf '#!/bin/sh\nexit 0\n' > "$FAKE/bin/claude-msg"
+chmod +x "$FAKE/bin/claude-msg"
+_ts="$(awk -F '\t' '$1 == "cr1"' "$_w8/ice.waiting" | cut -f5)"
+sync
+check 'wt-sync queues the --on row once as w8over' \
+  'test "$(queuedo cr1)" = 1 && test "$(queued cr1)" = 0'
+check 'a timed row keeps its plain w8 key' 'test "$(queued tm1)" = 1'
+# wt-tell with the key wt-sync queued, already told (delivery is not
+# under test)
+echo "$_r	w8over:cr1:800" >> "$LOCAL_CONFIG/wt-told"
+_run "$_r" w8over:cr1:800 m p >/dev/null 2>&1
+check 'told: the row stays, marked told (8th column)' \
+  'awk -F "\t" '"'"'$1 == "cr1" && $5 == 800 && $8 == "told"'"'"' \
+    "$_w8/ice.waiting" | grep -q .'
+check 'its start and deadline are unchanged' \
+  'awk -F "\t" '"'"'$1 == "cr1" && $5 == 800 && $7 == "cr:#9"'"'"' \
+    "$_w8/ice.waiting" | grep -q .'
+: > "$_ub"; sync
+check 'wt-sync does not tell a told row again' \
+  'test "$(queuedo cr1)" = 0 && test "$(queued cr1)" = 0'
+echo '# ... a same-event re-run keeps the told row as is'
+cp "$_w8/ice.waiting" "$_t/before"
+git -C "$_t/wr" worktree remove --force "$_t/wr/.worktrees/w" 2>/dev/null
+git -C "$_t/wr" worktree add -q -b fix/w2 "$_t/wr/.worktrees/w" 2>/dev/null
+rm -f "$_wf"
+_wt8 --on cr:#9
+_old_dl="$(_ago 2H)"
+awk -F '\t' -v OFS='\t' -v d="$_old_dl" '{ $3 = d; $5 = 222; $8 = "told" } 1' \
+  "$_wf" > "$_wf.new" && mv "$_wf.new" "$_wf"
+_out="$(_wt8 --on cr:9)"
+check 're-run: row kept as is, still told, same start' \
+  'awk -F "\t" '"'"'$1 == "w" && $5 == 222 && $8 == "told"'"'"' "$_wf" \
+    | grep -q . && test "$(wc -l < "$_wf" | tr -d " ")" = 1'
+check 're-run says it is still overdue' \
+  'printf "%s" "$_out" | grep -q "still overdue since"'
+_wt8 --on ci:#9
+check 'a different event replaces the told row' \
+  'awk -F "\t" '"'"'$7 == "ci:#9" && $8 == ""'"'"' "$_wf" | grep -q .'
+rm -f "$_wf"
+
+echo '# wt-cold keeps the told row STALLED from its original start'
+printf 'cr1\tb/cr1\t%s\twhat cr1\t800\t\tcr:#9\ttold\n' "$(_ago 2H)" \
+  > "$_w8/ice.waiting"
+BIN="$_bin" WF="$_w8/ice.waiting" python3 - <<'PY' || _fail=1
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader(
+    'wt_cold', os.path.join(os.environ['BIN'], 'wt-cold'))
+spec = importlib.util.spec_from_loader('wt_cold', loader)
+w = importlib.util.module_from_spec(spec)
+loader.exec_module(w)
+b = w.Board.__new__(w.Board)
+b.repo, b.root = 'r', '/'
+b.snoozed, b.focus, b.claude, b.inbox = {}, {}, [], []
+b.prs, b.open, b.blocked, b.slug_of = {}, [], {}, {'b/cr1': 'cr1'}
+b.waiting = {r[0]: r for r in w.tsv(os.environ['WF'])}
+it = dict(repo='r', root='/', sec='IN PROGRESS', branch='b/cr1',
+          slug='cr1', path='/')
+b.items = {'cr1': it}
+w.judge(b, it, {})
+dl = w.parse_when(b.waiting['cr1'][2])
+ok = it['state'] == 'STALLED' and it.get('since') == dl \
+    and 'overdue' in it['why']
+print(('ok   ' if ok else 'FAIL ') + 'told row: STALLED, original start')
+sys.exit(not ok)
+PY
+echo '# the event'"'"'s ending tell (w8: key) removes the told row'
+echo "$_r	w8:cr1:800" >> "$LOCAL_CONFIG/wt-told"
+_run "$_r" w8:cr1:800 m p >/dev/null 2>&1
+check 'the ending tell ends it' '! grep -q "^cr1	" "$_w8/ice.waiting"'
+_row tm2 "$(_ago 2H)" 900 > "$_w8/ice.waiting"
+echo "$_r	w8:tm2:900" >> "$LOCAL_CONFIG/wt-told"
+_run "$_t/r/ice/.worktrees/tm2" w8:tm2:900 m p >/dev/null 2>&1
+check 'timed row: told = done, as before' '! grep -q "^tm2	" "$_w8/ice.waiting"'
 
 exit "$_fail"

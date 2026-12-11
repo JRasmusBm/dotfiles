@@ -51,7 +51,8 @@ Each item is in exactly one state, checked in this order:
              section and PR state
              else the one touch it needs, read from PR, disk and section:
              for an open PR, or a merged one READY TO DEPLOY, the
-             repo's own line (`jrb-hook next`) when it has one; a
+             repo's own line (`jrb-hook next`) when it has one (a line
+             starting "waiting: " makes the item WAITING instead); a
              NEEDS FOCUS row's text only while the worktree's head and
              the freeze (`freeze active`) are what `wt fx` wrote it
              under and its PR's checks haven't moved since the row was
@@ -72,18 +73,6 @@ onto a pane. Rows whose PR merged or closed while the board row is still
 live and the ticket is open (Backlog, Todo, In Progress) or unreadable
 or absent, rows with no worktree in a live section, unboarded PRs and orphan
 worktrees each go in one batched row per repo.
-
-Telling instead: a 'verify in prod' row (PROD REVIEW) or an overdue
-background agent, with a worktree on disk, is its agent's to move, not
-mine. Where it would ping, its agent is told once per state (`wt-tell`,
-key cold:<prod|bg>:<when the row entered PROD REVIEW | the background
-work started>): check and move the ticket on, or `wt w8`. I get one
-row only when the tell failed (wt-tell exit != 0) or the row is still
-stalled a workday after it; cleared, it doesn't come back for that
-state. Any other stall of a head's child (`wt head`), while the head's
-worktree is on disk, is the head's agent's: it is told instead, once
-per stall and reason (key cold:child:<since>:<why hash>), and I get a
-row only when that tell failed.
 
 State between runs: $LOCAL_CONFIG/wt-cold-state (JSON). Each --ping /
 --sync run appends its counts to $LOCAL_CONFIG/stalled.log: epoch,
@@ -113,22 +102,6 @@ COUNTS = os.path.join(CONF, 'stalled.log')
 STALL = int(os.environ.get('WT_STALL_MIN', '30')) * 60
 CAP = 3600
 STATES = ['STALLED', 'WAITING', 'ACTIVE', 'SNOOZED']
-# What a row's agent is told for a state only it can move: (flow node,
-# ask).
-ASKS = {
-    'prod': ('live', 'Your board row sits in PROD REVIEW with no wt w8. '
-             'Check prod read-only: is it live and working as intended? '
-             'Then move the ticket on (Done takes the row off the '
-             'board), or wt w8 what you wait on, until when.'),
-    'bg': ('waiting', 'Your background agent or shell has run over an '
-           'hour with no output, and nothing else is waited on. Check '
-           'it: carry on with its result, stop it, or wt w8 what you '
-           'wait on, until when.'),
-    'child': ('', 'Your head-branch child {slug} stalled: {why}. It is '
-              'yours to move, not Rasmus\'s (head-branch skill): brief '
-              'its agent, ship it or mark its ledger row, and bring him '
-              'only what needs him.'),
-}
 DAY = 86400
 # Sections where a merged PR or a missing worktree means the row is
 # left over, not on its way.
@@ -515,11 +488,6 @@ def judge(b, it, st, seen=()):
     s = st.setdefault(f"{b.repo}/{it['slug']}", {})
     slug, sec = it['slug'], it['sec'].upper()
     it['st'] = s
-    if sec == 'PROD REVIEW':
-        s.setdefault('prod_at', NOW)
-    else:
-        s.pop('prod_at', None)
-
     if sec == 'PROD REVIEW' and RETIRE:
         gone = work_closed(b, it)
         if gone:
@@ -680,8 +648,7 @@ def judge(b, it, st, seen=()):
             s['moved'] = NOW
             return
         it.update(state='STALLED', since=s['bg_at'] + CAP,
-                  why='background agent overdue: investigate',
-                  tell=('bg', s['bg_at']))
+                  why='background agent overdue: investigate')
         return
     s.pop('bg_at', None)
 
@@ -695,6 +662,9 @@ def judge(b, it, st, seen=()):
                     'mergeStateStatus', '-q', '.mergeStateStatus',
                     cwd=b.root).strip()
         c, _ = ci(pr)
+        if line.startswith('waiting: '):
+            it.update(state='WAITING', why=f'#{n} {line[9:]}')
+            return
         if line:
             why = f'#{n} {line}'
         elif pr.get('isDraft'):
@@ -718,7 +688,6 @@ def judge(b, it, st, seen=()):
         why = f"merged {day(pr and pr.get('mergedAt'))}: announce"
     elif sec == 'PROD REVIEW':
         why = 'verify in prod'
-        it['tell'] = ('prod', s['prod_at'])
     elif sec == 'READY TO DEPLOY':
         why = closed and hook_next(b, it, pr) \
             or ('merged: ship it' if closed else 'ready to deploy: ship?')
@@ -968,58 +937,6 @@ def save_state():
     os.replace(STATE + '.tmp', STATE)
 
 
-def head_of(b, slug):
-    """The head worktree child <slug> was started from (`wt head`,
-    $LOCAL_CONFIG/worktrees/<repo>.children), while it is on disk."""
-    try:
-        with open(os.path.join(CONF, 'worktrees', b.repo + '.children')) as f:
-            hs = [r[1] for r in (ln.rstrip('\n').split('\t') for ln in f)
-                  if len(r) > 1 and r[0] == slug and r[1]]
-    except OSError:
-        return None
-    p = hs and os.path.join(b.root, '.worktrees', hs[-1])
-    return p if p and os.path.isdir(p) else None
-
-
-def tell(it, ref, pending, head=None):
-    """A state only the row's agent can move ('verify in prod', an
-    overdue background agent): tell that agent once per state
-    (wt-tell, key cold:<kind>:<since>). A head's child: tell the
-    head's agent instead, once per stall and reason, with no workday
-    fallback (the head brings me what needs me). Returns the row's
-    message for me when the tell failed or the row is still stalled a
-    workday after it, once; None while the agent has it."""
-    kind, since = ('child', it.get('since') or 0) if head else it['tell']
-    key = f'cold:{kind}:{int(since)}'
-    if head:
-        key += ':' + hashlib.md5(it['why'].encode()).hexdigest()[:8]
-    t = it['st'].get('told')
-    if not t or t.get('key') != key:
-        node, ask = ASKS[kind]
-        ask = ask.format(slug=it['slug'], why=it['why'])
-        msg = f"{sh('flow-lead', node).strip()} {ask}"
-        try:
-            rc = subprocess.run(
-                ['wt-tell', head or it['path'], key,
-                 f"{it['slug']}: {it['why']}",
-                 msg], env=dict(os.environ, LOCAL_CONFIG=CONF),
-                capture_output=True, timeout=120).returncode
-        except subprocess.TimeoutExpired:
-            rc = 124
-        t = it['st']['told'] = dict(key=key, at=NOW, ok=rc == 0)
-        if t['ok']:
-            return None
-    elif t['ok'] and (head or wk(t['at']) < DAY):
-        return None
-    if t.get('pinged') and ref not in pending:
-        return None
-    t['pinged'] = NOW
-    if not t['ok']:
-        return f"{it['why']}: telling its agent failed"
-    when = datetime.fromtimestamp(t['at']).strftime('%m-%d')
-    return f"{it['why']}: its agent was told {when}, still here"
-
-
 def last_clears(nd):
     """ref -> when its last stalled row was cleared."""
     out = {}
@@ -1050,8 +967,6 @@ def ping(nd, inbox, boards, batches, overdue=False):
     rows; every other row and item is left alone."""
     clears = last_clears(nd)
     want, fresh = {}, set()
-    pending = {r[9] for r in inbox
-               if len(r) > 9 and r[7] == 'stalled' and r[9]}
     for b in boards:
         for it in b.items.values():
             if it['state'] != 'STALLED' or it.get('batch') \
@@ -1064,11 +979,6 @@ def ping(nd, inbox, boards, batches, overdue=False):
                 continue
             ref = f"{b.repo}/{it['slug']}"
             why = it['why']
-            head = not it.get('tell') and head_of(b, it['slug'])
-            if it.get('tell') and it['path'] or head:
-                why = tell(it, ref, pending, head)
-                if why is None:
-                    continue
             want[ref] = (it['path'] or b.root, it['slug'], it['slug'], why)
             # A row cleared before this deadline was about something
             # else: the overdue ping goes out now.

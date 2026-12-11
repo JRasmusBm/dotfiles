@@ -57,7 +57,7 @@
   run-slot ls          room, working agents, queue, closed sessions
 
 Room: fewer than RUN_SLOTS (cores) agents working, at least
-RUN_SLOT_MIN_GB (WT_NIGHT_MIN_GB, 8) free and pressure under critical
+RUN_SLOT_MIN_GB (8) free and pressure under critical
 (4): macOS holds warn (2) for hours with GBs free, so free memory is
 the gauge. Below RUN_SLOT_FLOOR (6) working, RUN_SLOT_FLOOR_GB (4)
 free is enough: the memory is then held by what isn't working, which
@@ -122,8 +122,7 @@ LOG = os.path.join(DIR, 'run-slot.log')
 OUT = os.path.join(DIR, 'run-slot.out')
 CAP = int(os.environ.get('RUN_SLOTS') or os.cpu_count() or 12)
 FLOOR = int(os.environ.get('RUN_SLOT_FLOOR') or 6)
-MIN_GB = float(os.environ.get('RUN_SLOT_MIN_GB')
-               or os.environ.get('WT_NIGHT_MIN_GB') or 8)
+MIN_GB = float(os.environ.get('RUN_SLOT_MIN_GB') or 8)
 FLOOR_GB = float(os.environ.get('RUN_SLOT_FLOOR_GB') or 4)
 START_GB = float(os.environ.get('RUN_SLOT_START_GB') or 0.5)
 RESERVE = int(os.environ.get('RUN_SLOT_RESERVE') or 120)

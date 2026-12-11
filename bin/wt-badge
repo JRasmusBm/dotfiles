@@ -69,6 +69,7 @@ case "$_section" in
   'IN PROGRESS') _c=yellow ;;
   'TEAM REVIEW') _c=cyan ;;
   'READY TO DEPLOY') _c=green ;;
+  SHIPPING) _c=green ;;
   'PROD REVIEW') _c=magenta ;;
   'TO ANNOUNCE') _c=blue ;;
   BLOCKED) _c=red ;;

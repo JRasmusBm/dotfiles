@@ -23,7 +23,10 @@ helps or hurts.
 ## How
 
 - Each change is built off base, in its own worktree, then
-  cherry-picked onto head. Built that way, it can ship alone.
+  cherry-picked onto head as soon as it loads: he reviews only what
+  is on head, so nothing is "in review" before it's there. A pick
+  blocked by head being behind base: update head (rebase on base),
+  unasked, then pick.
 - When a change can't ship alone (it needs another unshipped change,
   or half-exposes something), say so. Then ship them together, or
   ship one first.
@@ -40,8 +43,11 @@ helps or hurts.
   An OK on a design call is not that word.
 - Answer his questions with your own view. Change course only on a
   decision.
-- His inbox is not for children. Their pings (done, stalled, an ask,
-  a red check) come to you as tells. Handle them: brief or answer the
+- His inbox and Slack are not for children. A child posts nothing
+  and drafts nothing there, not even into his Slack drafts. A reply
+  it is asked to draft goes to you as a tell. Their pings (done,
+  stalled, an ask, a red check) come to you as tells too. Handle
+  them: brief or answer the
   child's agent, get it ship-ready, keep its row's State true. What
   needs him goes in the doc's "Waiting on you" list, each item
   readable cold (what it is, its PR or ticket link). A turn names only
@@ -91,7 +97,7 @@ Now: <count> calls wait on him; building <what>
   maps to a row whose ship branch carries it; one that maps nowhere
   gets a ticket that turn.
 - Ship: `WT_NO_ATTACH=1 wt fix <child ticket url>`, cherry-pick onto
-  base, PR, ship.
+  base, PR, ship, then `wt w8 --on merge:#N` (board: SHIPPING).
 - A ship branch never names the parent: ship hooks move the ticket
   the branch names.
 - After the merge the row's State is the ticket's status, not
