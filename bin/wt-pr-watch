@@ -1,12 +1,12 @@
 #!/bin/sh
 #
 # wt-pr-watch [repo] — for each open PR of mine with a worktree, tell
-# its agent (wt-tell: idle Claude, else it starts one) once per event.
-# The CI, CodeRabbit and stale tells go only to a row under # SHIPPING
-# or # READY TO DEPLOY, or to one whose `wt w8 --on ci:#N` (CI tells)
-# or `--on cr:#N` (CodeRabbit tells) waits on that PR: before the ship
-# they only interrupt work in progress. Elsewhere they are neither sent
-# nor recorded, so a row that moves to SHIPPING gets its head's then.
+# its agent (wt-tell: idle Claude, else it starts one) once per event,
+# only while its row is under # READY TO DEPLOY or # SHIPPING: I gave
+# the ship word and it is shipping. Before that the tells only
+# interrupt work in progress, and a `wt w8 --on ci|cr` there runs to
+# its ceiling. Events elsewhere are neither sent nor recorded, so a
+# row that moves to SHIPPING gets its head's then.
 #   - a types or lint job failed on the head commit, at once, while
 #     the other checks still run (they take 10-15 minutes more; the
 #     fix took 3): the tell names the jobs and their error lines.
@@ -16,15 +16,15 @@
 #     per head sha), naming only failures no early tell named. The
 #     fix push usually replaced that sha by then: one turn, not two.
 #     Or
-#   - a person reviewed after the last push (once per newest review),
-#     on any row. Other bots get no tell.
+#   - a person reviewed after the last push (once per newest review).
+#     Other bots get no tell.
 #   - CodeRabbit reviewed the head commit and opened new threads: the
 #     tell gives their count and titles, once per review. A re-review
 #     with no new threads sends nothing: a tell per push only re-read
 #     the PR mid-fix and burned tokens. From its 3rd such round, one
 #     still opening Critical or Major threads asks "split it, or ship
 #     with deferrals?", and pings me too (once per PR, counted once
-#     the row is in my inbox; on any row).
+#     the row is in my inbox; on any row, the ping to me only).
 #   - CodeRabbit covered the head commit without a review object (one
 #     that finds nothing leaves none): its summary comment names the
 #     head as reviewed once its check passed. Once per head sha
@@ -153,7 +153,8 @@ _coderabbit() {
     _threads="$(printf '%s\n' "$_all" | awk -F'\t' -v i="$_id" \
       '$1 == i { print $3 }')"
     if test -z "$_threads"; then
-      _start="$(_w8_on "$1" "cr:#$2")"
+      _start=""
+      test -n "${4:-}" || _start="$(_w8_on "$1" "cr:#$2")"
       if test -n "$_start" && ! wt-tell "$1" "w8:$(basename "$1"):$_start" \
         "#$2 CodeRabbit reviewed, no new threads, no agent session" \
         "$(flow-lead is-it-good) CodeRabbit reviewed PR #$2 at $3 and \
@@ -238,13 +239,11 @@ git worktree list --porcelain | awk '
         _sec="$(awk -v b="$_branch" -v s="$(basename "$_wt")" \
           '/^# / { h = substr($0, 3); next } $0 == b || $0 == s {
             print h; exit }' "$_board" 2>/dev/null)"
-        _citell="" _crtell="" _ship=""
+        _ship=""
         case "$_sec" in SHIPPING|"READY TO DEPLOY") _ship=1 ;; esac
-        test -z "$_ship$(_w8_on "$_wt" "ci:#$_pr")" || _citell=1
-        test -z "$_ship$(_w8_on "$_wt" "cr:#$_pr")" || _crtell=1
         _told_early="$(awk -F'\t' -v w="$_wt" -v k="$_pr:$_sha" \
           '$1 == w && $2 == k { print $3; exit }' "$_early" 2>/dev/null)"
-        if test -n "$_citell" && test "$_fast" != - && test "$_pend" != 0 \
+        if test -n "$_ship" && test "$_fast" != - && test "$_pend" != 0 \
           && test -z "$_told_early"; then
           _names="$(printf '%s\n' "$_fast" | tr ';' '\n' \
             | sed 's/=[0-9]*$//' | sort -u | paste -sd, -)"
@@ -265,7 +264,7 @@ thread writes no code. Push, and tell me what it was." \
           n = split(f, b, ",")
           for (i = 1; i <= n; i++) if (!(b[i] in told)) o = o "," b[i]
           print substr(o, 2) }')"
-        if test -n "$_citell" && test "$_fail" != - && test "$_pend" = 0 \
+        if test -n "$_ship" && test "$_fail" != - && test "$_pend" = 0 \
           && test -n "$_new"; then
           _also=""
           test -z "$_told_early" \
@@ -278,12 +277,13 @@ briefed with it: this thread writes no code. Push, and tell me what it \
 was."
         fi
         _push=""
-        test "$_fb" = - \
+        test -z "$_ship" || test "$_fb" = - \
           || grep -qxF "$_wt	feedback:$_pr:$_fb" "$_told" 2>/dev/null \
           || _push="$(timeout 20 gh api \
           "repos/{owner}/{repo}/commits/$_sha" \
           --jq .commit.committer.date 2>/dev/null)"
-        if test "$_fb" != - && test -n "$_push" && test "$_fb" \> "$_push"; then
+        if test -n "$_ship" && test "$_fb" != - && test -n "$_push" \
+          && test "$_fb" \> "$_push"; then
           wt-tell "$_wt" "feedback:$_pr:$_fb" \
             "#$_pr has new review comments, no agent session" \
             "$(flow-lead is-it-good) PR #$_pr has review feedback \
@@ -292,7 +292,7 @@ threads."
         fi
         if test "$_cr" != - \
           && ! grep -qxF "$_wt	cr-seen:$_pr:$_cr" "$_told" 2>/dev/null; then
-          if test -n "$_crtell"; then
+          if test -n "$_ship"; then
             ! _coderabbit "$_wt" "$_pr" "$_sha" \
               || echo "$_wt	cr-seen:$_pr:$_cr" >> "$_told"
           elif ! grep -qxF "$_wt	cr-quiet:$_pr:$_cr" "$_told" 2>/dev/null
@@ -301,7 +301,7 @@ threads."
               || echo "$_wt	cr-quiet:$_pr:$_cr" >> "$_told"
           fi
         fi
-        if test -n "$_crtell" && test "$_crok" != - \
+        if test -n "$_ship" && test "$_crok" != - \
           && ! grep -qxF "$_wt	cr-head:$_pr:$_sha" "$_told" 2>/dev/null \
           && ! grep -qxF "$_wt	cr-run:$_pr:$_sha:$_crok" "$_told" \
             2>/dev/null; then
@@ -333,7 +333,8 @@ $_sha and opened no new threads; its check passed. Carry on." \
 it closes the PR 7 days later. Move it forward and push, or if it is no longer wanted, tell me why."
         fi
         test "$_fail" = - && test "$_pend" = 0 || continue
-        _start="$(_w8_on "$_wt" "ci:#$_pr")"
+        _start=""
+        test -z "$_ship" || _start="$(_w8_on "$_wt" "ci:#$_pr")"
         test -z "$_start" || test "$_checks" = 0 \
           || wt-tell "$_wt" "w8:$(basename "$_wt"):$_start" \
             "#$_pr CI green, no agent session" \
