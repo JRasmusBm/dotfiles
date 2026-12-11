@@ -22,11 +22,15 @@ helps or hurts.
 
 ## How
 
-- Each change is built off base, in its own worktree, then
-  cherry-picked onto head as soon as it loads: he reviews only what
-  is on head, so nothing is "in review" before it's there. A pick
-  blocked by head being behind base: update head (rebase on base),
-  unasked, then pick.
+- Each change is built off base, in its own worktree, then picked
+  onto head as soon as it loads: he reviews only what is on head,
+  so nothing is "in review" before it's there. Only the head
+  session commits to and pushes head, never a child. A child puts
+  its pick on a local branch off head, checks it loads and its
+  tests pass, then sends the sha to the head session (SendMessage
+  to its session name). The head session cherry-picks it. A pick
+  blocked by head being behind base: the head session updates head
+  (rebase on base), unasked, then picks.
 - When a change can't ship alone (it needs another unshipped change,
   or half-exposes something), say so. Then ship them together, or
   ship one first.
@@ -111,7 +115,9 @@ to keep them:
   it, so the children you start there ping you, not him.
 - Each change: a child ticket under the parent before its commit
   lands on head, one commit with a test, its subject naming that
-  child. A head commit naming only the parent has no ship path:
+  child. The child makes the commit on its local branch off head
+  and sends the sha; the head session lands it. A head commit
+  naming only the parent has no ship path:
   it looks shipped to anyone trying head, and never reaches prod.
 - Ship: `WT_NO_ATTACH=1 wt fix <child ticket url>`, cherry-pick onto
   base, PR, ship, then `wt w8 --on merge:#N` (board: SHIPPING).
