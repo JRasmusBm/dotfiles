@@ -169,7 +169,12 @@ to keep them:
 - Its `.jrb/doc.md` header: line 1 `# <TICKET>: <title>`, then
   `Now: <what it's doing>` while building; once it's on head for
   him to try, `What: <what it does>`, `Try: <where to click → what
-  to see>`, `Open: <question for him, if any>`.
+  to see>`, `Open: <question for him, if any>`; and
+  `Workstream: <workstream id>` where its task belongs, which you
+  give the child when you start it (the head's own workstream unless
+  the work fits another). No line: sync puts its task in the inbox
+  workstream (configured in the overlay); a task he moves rewrites
+  the line.
 - Every turn ends with one line:
   `Status: <state> · <next> · <waiting on>`, e.g.
   `Status: green, on head · ship word · jrb`.

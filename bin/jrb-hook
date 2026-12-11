@@ -27,13 +27,17 @@
 #                          head-status sync, every tick per head: the
 #                          head's children waiting on the ship word now
 #                          (none: no tickets), to mirror where the repo
-#                          tracks work
+#                          tracks work; stdin: one line per child with a
+#                          worktree, <ticket> TAB <workstream> TAB
+#                          <worktree> TAB <title> (workstream: its doc
+#                          header's `Workstream:` id, `-` none), to keep
+#                          a task per child there
 # No hook, untrusted, or an event the hook doesn't handle: exit 1,
 # printing nothing (untrusted warns once per call on stderr).
 
 _dir="$1" _event="$2"
 test -n "$_dir" && test -n "$_event" \
-  || { sed -n '3,32s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+  || { sed -n '3,36s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 shift 2
 _common="$(git -C "$_dir" rev-parse --path-format=absolute \
   --git-common-dir 2>/dev/null)" || exit 1
