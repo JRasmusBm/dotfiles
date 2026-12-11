@@ -1,26 +1,11 @@
 #!/bin/sh
 #
-# cswap-auto — `cswap auto`, plus reconnecting Remote Control in
-# running Claude sessions after the login changes (by cswap or a
-# manual /login). Each tick: `cswap auto --once`, then every idle
-# Claude pane whose last Remote Control notice is "disconnected", or
-# that sits on the "isn't connected" dialog (claude-rc-dialog), gets
-# `/remote-control`: the dialog is followed first (Continue, 10 s for
-# Remote Control to turn off). Idle as in `claude-pane-idle`, so
-# nothing typed is touched. "reconnected" is logged only once the pane
-# shows "/remote-control is active"; else what it opened is closed
-# (Esc), it logs "RC failed in %N" and notifies once per pane: an open
-# dialog holds every queued tell (12-02: 34 h). Only while the login is mine (`CSWAP_RC_ACCOUNTS`): on a
-# borrowed account, Remote Control would hand its owner my sessions
-# and push a notice per session to their phone, so there it
-# disconnects connected idle panes instead. The login must read the
-# same on two ticks and is re-read before each pane, so a switch mid
-# tick reaches no one; a pane is retried at most every 10 minutes.
+# cswap-auto — `cswap auto` on a loop, plus a weekly pace ping.
 #
 #   cswap-auto           loop (launchd com.jrasmusbm.cswap-auto)
 #   cswap-auto --once    one tick
-#   cswap-auto -n        list panes it would reconnect, and print the
-#                        weekly pace forecast + message (no notify)
+#   cswap-auto -n        print the weekly pace forecast + message (no
+#                        notify)
 #
 # Pace ping: weekdays, first tick at/after 10:00 and 15:00 (once per
 # slot per day, stamp in $LOCAL_CONFIG/cswap-pace-stamp). Pools the 7d
@@ -30,166 +15,7 @@
 
 _interval="${CSWAP_AUTO_INTERVAL:-60}"
 
-_stale_panes() {
-  tmux list-panes -a -F '#{pane_id}' 2>/dev/null \
-  | while read -r _p; do
-      claude-rc-dialog "$_p" && { echo "$_p"; continue; }
-      claude-pane-idle "$_p" || continue
-      grep -qxF "$_p" "$_state/cswap-rc-continued" 2>/dev/null \
-        && { echo "$_p"; continue; }
-      tmux capture-pane -p -t "$_p" -S -80 | LC_ALL=C awk '
-        /^⏺ Remote Control disconnected/ { d = NR }
-        /^  \/remote-control is active/ { a = NR }
-        END { exit !(d > a) }' && echo "$_p"
-    done
-}
-
-_active_email() {
-  cswap status --json 2>/dev/null | jq -r '.active.email // empty'
-}
-
-_own_login() {
-  _email=$(_active_email)
-  # My logins, one per line (private overlay, not in dotfiles).
-  _mine="${CSWAP_RC_ACCOUNTS:-$(cat "$HOME/.config/cswap-rc-accounts" \
-    2>/dev/null | tr '\n' ' ')}"
-  case " $_mine " in
-    *" $_email "*) return 0 ;;
-  esac
-  echo "$(date +%H:%M:%S)  skip Remote Control: ${_email:-unknown} isn't mine"
-  return 1
-}
-
-# On a borrowed login, a connected session is listed in its owner's
-# claude.ai (11-05: archived ones kept coming back), so switch it off.
-_disconnect() { claude-rc-off | grep -v '^busy '; }
-
 _state="${LOCAL_CONFIG:-$HOME/.config/jrasmusbm}"
-
-# Pane $1 got /remote-control in the last 10 minutes: one that drops
-# again at once would otherwise get it (and a push) every tick.
-_tried() {
-  awk -v p="$1" -v t="$(($(date +%s) - 600))" \
-    '$1 == p && $2 > t { f = 1 } END { exit !f }' \
-    "$_state/cswap-rc-tries" 2>/dev/null
-}
-
-# The cswap shim is switching to a borrowed login: it turns Remote
-# Control off everywhere first, so reconnecting now would undo that.
-_held() {
-  _h=$(cat "$HOME/.config/cswap-rc-hold" 2>/dev/null) || return 1
-  kill -0 "$_h" 2>/dev/null && return 0
-  rm -f "$HOME/.config/cswap-rc-hold"; return 1
-}
-
-# The login still reads $_email: a switch mid tick reaches no one.
-_same() {
-  [ "$(_active_email)" = "$_email" ] && return 0
-  echo "$(date +%H:%M:%S)  login changed mid-tick, stop reconnecting"
-  return 1
-}
-
-_last() {
-  tmux capture-pane -p -t "$1" | grep -v '^[[:space:]]*$' | tail -1
-}
-
-# "/remote-control is active" after the last "disconnected", and no
-# dialog left open.
-_active() {
-  claude-rc-dialog "$1" && return 1
-  _last "$1" | grep -q 'Esc to ' && return 1
-  tmux capture-pane -p -t "$1" -S -80 | LC_ALL=C awk '
-    /^⏺ Remote Control disconnected/ { d = NR }
-    /^  \/remote-control is active/ { a = NR }
-    END { exit !(a > d) }'
-}
-
-_failed="$_state/cswap-rc-failed"
-_failed_rm() {
-  grep -vxF "$1" "$_failed" 2>/dev/null > "$_failed.tmp"
-  mv "$_failed.tmp" "$_failed"
-}
-# Panes past the dialog's Continue that went busy before
-# /remote-control: still owed it (no new "disconnected" line to find).
-_cont="$_state/cswap-rc-continued"
-_cont_rm() {
-  grep -vxF "$1" "$_cont" 2>/dev/null > "$_cont.tmp"
-  mv "$_cont.tmp" "$_cont"
-}
-
-# Close what it left open (a dialog holds the chat's queued tells),
-# log it, and tell me once per pane until it reconnects.
-_fail() {
-  # Only Remote Control's own dialogs: Esc on a permission prompt or a
-  # question would reject it.
-  if claude-rc-dialog "$1" \
-    || _last "$1" | grep -q 'Enter to select · Esc to continue'; then
-    tmux send-keys -t "$1" Escape
-  fi
-  echo "$(date +%H:%M:%S)  RC failed in $1"
-  grep -qxF "$1" "$_failed" 2>/dev/null && return 0
-  echo "$1" >> "$_failed"
-  TMUX_PANE="$1" NOTIFY_CLASS=env notify "Remote Control" \
-    "RC failed in $1: run /remote-control there" >/dev/null 2>&1 || true
-}
-
-_reconnect() {
-  _held && { echo "$(date +%H:%M:%S)  hold: cswap shim switching"; \
-    return 0; }
-  _own_login; _mine=$?
-  # A login new since the last tick may be mid-switch (11-10: 45
-  # sessions reconnected onto a borrowed login): wait a tick.
-  _prev=$(cat "$_state/cswap-rc-login" 2>/dev/null)
-  echo "$_email" > "$_state/cswap-rc-login"
-  [ "$_mine" = 0 ] || { _disconnect; return 0; }
-  [ "$_prev" = "$_email" ] || return 0
-  _panes=$(_stale_panes)
-  [ -n "$_panes" ] || return 0
-  # The dialog says: choose Continue, wait about 10 s for Remote
-  # Control to turn off, then /remote-control. One wait for them all.
-  _go="" _settle=""
-  for _p in $_panes; do
-    _tried "$_p" && continue
-    _same || return 0
-    echo "$_p $(date +%s)" >> "$_state/cswap-rc-tries"
-    if claude-rc-dialog "$_p" && tmux capture-pane -p -t "$_p" \
-      | grep -q '^  ❯ Continue'; then
-      tmux send-keys -t "$_p" Enter
-      _settle=1
-    fi
-    _go="$_go $_p"
-  done
-  [ -z "$_settle" ] || sleep "${CSWAP_RC_SETTLE:-10}"
-  for _p in $_go; do
-    _same || return 0
-    # Past the dialog, the chat often starts on the tells it held: not
-    # a failure. It stays on the list till it is idle again.
-    if ! claude-pane-idle "$_p" && ! claude-rc-dialog "$_p"; then
-      grep -qxF "$_p" "$_cont" 2>/dev/null || echo "$_p" >> "$_cont"
-      echo "$(date +%H:%M:%S)  $_p busy past the dialog, later"
-      continue
-    fi
-    _cont_rm "$_p"
-    if claude-pane-idle "$_p"; then
-      tmux send-keys -t "$_p" -l '/remote-control'
-      sleep 0.5
-      tmux send-keys -t "$_p" Enter
-      sleep "${CSWAP_RC_WAIT:-3}"
-      if _last "$_p" | grep -q 'Enter to select · Esc to continue'; then
-        tmux send-keys -t "$_p" Enter
-        sleep "${CSWAP_RC_WAIT:-3}"
-      fi
-    fi
-    if _active "$_p"; then
-      echo "$(date +%H:%M:%S)  reconnected Remote Control in $_p"
-      _failed_rm "$_p"
-    else
-      _fail "$_p"
-    fi
-  done
-  tail -n 200 "$_state/cswap-rc-tries" > "$_state/cswap-rc-tries.tmp" \
-    && mv "$_state/cswap-rc-tries.tmp" "$_state/cswap-rc-tries"
-}
 
 # Pooled 7d forecast over enabled accounts. Prints "<runs out?> <msg>"
 # as one line: first word "yes" when it runs out before Friday 18:00.
@@ -260,13 +86,11 @@ _pace_tick() {
 
 _tick() {
   cswap auto --once --threshold "${CSWAP_AUTO_THRESHOLD:-98}"
-  _reconnect
   _pace_tick
 }
 
 case "${1:-}" in
   -n)
-    _stale_panes
     _r=$(_pace_msg) && echo "pace ($(echo "${_r%% *}" | sed 's/yes/runs out early/;s/no/on track/')): ${_r#* }"
     ;;
   --once) _tick ;;

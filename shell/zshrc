@@ -205,8 +205,8 @@ export SPROMPT="zsh: correct %F{red}'%R'%f to %F{red}'%r'%f [%B%Uy%u%bes, %B%Un%
 
 DISABLE_AUTO_TITLE="true" # Don't rename tmux windows
 
-# Name sessions like wt names worktrees, so Remote Control
-# lists them by branch. A second claude in the same checkout
+# Name sessions like wt names worktrees, so /resume lists
+# them by branch. A second claude in the same checkout
 # gets :<tmux window>. Subcommands, resumes and explicit
 # names pass through untouched.
 function claude() {
@@ -225,12 +225,12 @@ function claude() {
     && local -x CLAUDE_CODE_ARTIFACT_AUTO_OPEN=0
   [[ $# -eq 0 || "$1" == -* || "$1" == *" "* ]] \
     || { command claude "$@"; return; }
-  # Private settings ($CLAUDE_EXTRA_SETTINGS) and Remote Control off
-  # on a borrowed login: shims/claude, which every launch goes through.
+  # Private settings ($CLAUDE_EXTRA_SETTINGS): shims/claude, which
+  # every launch goes through.
   for a in "$@"; do
     case "$a" in
       -n|--name|--name=*|-r|--resume|--resume=*|-c|--continue|\
-      -p|--print|--remote-control|--remote-control=*)
+      -p|--print)
         command claude "$@"; return ;;
     esac
   done
