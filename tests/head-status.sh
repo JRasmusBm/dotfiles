@@ -5,7 +5,8 @@
 # a commit squash-merged into base counts as in base, a commit whose
 # content base lacks and that no child or open PR carries is an
 # orphan; selectors pick cards; sync restacks in code (drops in-base
-# commits, skips a dirty head, stops on a conflict). Temp repo, HOME
+# commits, skips a dirty head, tells the child owning a conflicting
+# commit, replays its rerere resolution). Temp repo, HOME
 # and LOCAL_CONFIG; gh is a fake that prints one GraphQL answer, tmux
 # and dev fakes stand in for a running stack.
 
@@ -321,4 +322,39 @@ check 'a conflict leaves head and shows RESTACK CONFLICT' \
    test -z "$(git -C "$_h" status --porcelain -uno)" &&
    grep -q "^RESTACK CONFLICT: [0-9a-f]* feat(delta): another three \
 (XYZ-3) on origin/main" "$_t/conflict"'
+check 'no live child: an orphan, no judgment cue of its own' \
+  'grep -q "^RESTACK CONFLICT: .* · no live child: an orphan" \
+   "$_t/conflict" && ! grep -q "restack conflict" "$_t/conflict"'
+
+printf '#!/bin/sh\nprintf "%%s|" "$@" >> "$FAKE/tell"; echo >> "$FAKE/tell"\n' \
+  > "$FAKE/bin/wt-tell"
+chmod +x "$FAKE/bin/wt-tell"
+mkdir -p "$_r/.worktrees/xyz-3-key"
+printf 'xyz-3-key\tabc-1-head\n' >> "$_w/app.children"
+head-status restack
+head-status restack
+head-status > "$_t/told" 2>&1
+check 'a conflict tells the child that owns the commit, once' \
+  'test "$(wc -l < "$FAKE/tell" | tr -d " ")" = 1 &&
+   grep -q "^$_r/.worktrees/xyz-3-key|restack:abc-1-head:[0-9a-f]*|" \
+     "$FAKE/tell" && grep -q "(g.txt).*rerere.enabled=true rebase" \
+     "$FAKE/tell" &&
+   grep -q "^RESTACK CONFLICT: .* · told xyz-3-key" "$_t/told"'
+
+_x="$(git -C "$_h" log --format=%H --grep=XYZ-3 -1)"
+git -C "$_r" worktree add -q --detach "$_t/scratch" origin/main
+git -C "$_t/scratch" -c rerere.enabled=true cherry-pick "$_x" \
+  > /dev/null 2>&1
+echo 'const otherKey = "both, resolved";' > "$_t/scratch/g.txt"
+git -C "$_t/scratch" add g.txt
+git -C "$_t/scratch" -c rerere.enabled=true commit -q --no-edit \
+  > /dev/null 2>&1
+git -C "$_r" worktree remove --force "$_t/scratch"
+head-status restack
+check 'its resolution, recorded by rerere, replays head' \
+  'test "$(git -C "$_h" merge-base HEAD origin/main)" = \
+     "$(git -C "$_r" rev-parse main)" &&
+   test "$(cat "$_h/g.txt")" = "const otherKey = \"both, resolved\";" &&
+   ! subjs | grep -q "ready to ship" &&
+   ! git -C "$_r" worktree list | grep -q head-restack-'
 exit $_fail

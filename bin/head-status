@@ -13,7 +13,10 @@
                                  minute)
   head-status restack            drop head's in-base commits and
                                  replay the rest onto base in memory
-                                 (merge-tree); if it applies cleanly
+                                 (merge-tree; a conflict retried in a
+                                 scratch worktree with rerere, which
+                                 applies a resolution recorded
+                                 there); if it applies cleanly
                                  and nobody is mid-change on head (no
                                  uncommitted changes or git operation;
                                  a busy head session never idles, so
@@ -23,7 +26,13 @@
                                  worktree, push with lease if it has
                                  an upstream, and `dev restart` its
                                  running stack. A conflict leaves head
-                                 alone until head moves.
+                                 alone and tells, once, the live child
+                                 whose ticket the commit names to
+                                 rebase its branch onto base with
+                                 rerere on and resolve it: the next
+                                 minute's restack replays that
+                                 resolution. No live child: the commit
+                                 is an orphan (ORPHANS).
   head-status land <sha>         run in a child: land <sha>, prepared
                                  on a branch off head's tip, onto
                                  head. Fast-forward, else replay its
@@ -56,13 +65,13 @@ SHIPPING (with its date when snoozed to ship then), IN PROGRESS,
 PROD REVIEW, TO ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS
 (head commits not in base with no live ship path: no ticket, or a
 ticket with no live child and no open PR); then RESTACK CONFLICT (the
-code restack's
-conflict on this head tip) or IN BASE, STILL ON HEAD (commits base
+code restack's conflict on this head tip and the child it told) or IN
+BASE, STILL ON HEAD (commits base
 has, with the code restack's state); HOTSPOT per child that bounced
 twice landing; REPORTS, children's tells to head not yet shown; then
 JUDGMENT DUE, the only cue for agents: orphans
-(→ orphan subagent), a restack conflict or a hotspot (→ restack
-subagent), shown until the day's
+(→ orphan subagent), a hotspot (→ restack subagent; a restack
+conflict is its child's, never one), shown until the day's
 first overview outside `sync` (a .due-<head> stamp), so judgment
 waits for the morning's catch-up. A child stays listed
 until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
@@ -105,8 +114,10 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 from datetime import datetime, timedelta
@@ -882,13 +893,12 @@ def overview(st):
                   str(int(NOW)))
     due = cache_path(st['repo'], f'.due-{st["head"]}')
     today = time.strftime('%Y-%m-%d', time.localtime(NOW))
-    if (conflict or st['orphans'] or st['hotspots']) and read(due) < today:
+    if (st['orphans'] or st['hotspots']) and read(due) < today:
         hot = len(st['hotspots'])
         who = ' and '.join(
             n for n, on in (('orphan', st['orphans']),
-                            ('restack', conflict or hot)) if on)
+                            ('restack', hot)) if on)
         print(f'JUDGMENT DUE: {len(st["orphans"])} orphans'
-              f'{", a restack conflict" if conflict else ""}'
               f'{f", {hot} hotspots" if hot else ""}'
               f' → {who} subagent{"s" if " and " in who else ""}')
         if not os.environ.get('HEAD_STATUS_SYNC'):
@@ -1069,7 +1079,8 @@ def sync_one(root, slug):
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status ship-word: {slug}: hook failed',
               file=sys.stderr)
-    if re.search(r'^IN BASE, STILL ON HEAD: ', out, re.M):
+    if re.search(r'^(IN BASE, STILL ON HEAD|RESTACK CONFLICT): ', out,
+                 re.M):
         p = subprocess.run([sys.executable, os.path.abspath(__file__),
                             'restack'],
                            cwd=os.path.join(root, '.worktrees', slug),
@@ -1084,10 +1095,12 @@ BUSY = ('rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'MERGE_HEAD',
         'REVERT_HEAD')
 
 
-def replay(hpath, onto, commits):
+def replay(hpath, onto, commits, rerere=False):
     """Cherry-pick commits onto `onto` in memory (merge-tree, no
     worktree): (new tip, None), or (None, the commit that conflicts).
-    A commit left empty is dropped, as a rebase does."""
+    With rerere, a conflict gets a second try where rerere's recorded
+    resolutions apply (rerere_tree). A commit left empty is dropped,
+    as a rebase does."""
     meta = {}
     raw = sh('git', '-C', hpath, 'log', '--no-walk=unsorted', '--date=raw',
              '--format=%H%x00%an%x00%ae%x00%ad%x00%B%x01',
@@ -1104,7 +1117,9 @@ def replay(hpath, onto, commits):
         tree, _, rest = p.stdout.partition('\n')
         if p.returncode:
             c['files'] = rest.split('\n\n', 1)[0].split()
-            return None, c
+            tree = rerere and rerere_tree(hpath, tip, c)
+            if not tree:
+                return None, c
         if tree == sh('git', '-C', hpath, 'rev-parse',
                       f'{tip}^{{tree}}').strip():
             continue
@@ -1114,6 +1129,69 @@ def replay(hpath, onto, commits):
                                      GIT_AUTHOR_EMAIL=email,
                                      GIT_AUTHOR_DATE=date)).strip()
     return tip, None
+
+
+def rerere_tree(hpath, tip, c):
+    """c cherry-picked onto tip in a scratch worktree (detached, only
+    the conflicted files checked out) with rerere on: its tree when
+    the resolutions rerere recorded (rr-cache is shared by every
+    worktree, so a child's rebase records them) settle every file,
+    else None."""
+    g = ['git', '-c', 'core.hooksPath=/dev/null', '-c',
+         'core.sparseCheckout=true', '-c', 'rerere.enabled=true', '-c',
+         'rerere.autoupdate=true']
+    d = tempfile.mkdtemp(prefix='head-restack-')
+    try:
+        if subprocess.run([*g, '-C', hpath, 'worktree', 'add', '-q',
+                           '--detach', '--no-checkout', d, tip],
+                          capture_output=True).returncode:
+            return None
+        gd = sh('git', '-C', d, 'rev-parse', '--absolute-git-dir').strip()
+        os.makedirs(os.path.join(gd, 'info'), exist_ok=True)
+        with open(os.path.join(gd, 'info', 'sparse-checkout'), 'w') as fh:
+            fh.write(''.join(f'/{f}\n' for f in c['files']))
+        subprocess.run([*g, '-C', d, 'reset', '-q', '--hard'],
+                       capture_output=True)
+        subprocess.run([*g, '-C', d, 'cherry-pick', '--no-commit',
+                        c['sha']], capture_output=True)
+        p = subprocess.run(['git', '-C', d, 'write-tree'],
+                           capture_output=True, text=True)
+        return p.stdout.strip() if not p.returncode else None
+    finally:
+        subprocess.run(['git', '-C', hpath, 'worktree', 'remove',
+                        '--force', d], capture_output=True)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def tell_owner(root, repo, kids, head, base, bad):
+    """Tell the live child whose ticket bad names to resolve its
+    conflict with base in its own branch, recorded by rerere: its
+    slug, or None (no live child: an orphan, or the tell failed)."""
+    reg = side(repo, 'registry')
+    slug = next((s for s in kids if bad['ticket']
+                 and ticket_of(s) == bad['ticket']
+                 and (reg.get(s, [''] * 5) + [''] * 5)[4]
+                 not in ('Done', 'Canceled')
+                 and os.path.isdir(os.path.join(root, '.worktrees', s))),
+                None)
+    if not slug:
+        return None
+    files = ' '.join(bad.get('files') or [])
+    msg = (f'head-status restack: your commit {bad["short"]} '
+           f'"{bad["subj"]}" on head {head} conflicts with {base} '
+           f'({files}). Resolve it in your own branch, not head: `git '
+           f'fetch && git -c rerere.enabled=true rebase {base}`, resolve, '
+           'test, `git rebase --continue`. rerere records the resolution '
+           'and the next minute\'s restack replays head with it. If your '
+           'rebase does not hit that conflict, record it in a scratch '
+           f'detached worktree off {base}: `git -c rerere.enabled=true '
+           f'cherry-pick {bad["sha"][:11]}`, resolve, `git -c '
+           'rerere.enabled=true commit`, then drop the worktree.')
+    p = subprocess.run(['wt-tell', os.path.join(root, '.worktrees', slug),
+                        f'restack:{head}:{bad["sha"][:11]}',
+                        f'restack conflict {bad["short"]}', msg],
+                       capture_output=True, text=True)
+    return slug if not p.returncode else None
 
 
 def dev_session(hpath):
@@ -1130,12 +1208,12 @@ def restack():
     """Drop head's in-base commits and replay the rest onto base, when
     nobody is mid-change on head. Writes the outcome to the
     .restack-<head> mark the overview reads."""
-    root, repo, head, base, _ = locate()
+    root, repo, head, base, kids = locate()
     hpath = os.path.join(root, '.worktrees', head)
     mark = cache_path(repo, f'.restack-{head}')
     branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
     old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
-    if not branch or read(mark).startswith(f'conflict {old} '):
+    if not branch:
         return
     commits = git_state(hpath, base, repo, head)
     if not any(c['inbase'] for c in commits):
@@ -1153,10 +1231,15 @@ def restack():
             return
         keep = [c for c in commits if not c['inbase']]
         onto = sh('git', '-C', hpath, 'rev-parse', base).strip()
-        new, bad = replay(hpath, onto, keep)
+        new, bad = replay(hpath, onto, keep, rerere=True)
         if bad:
-            write(mark, f'conflict {old} {bad["short"]} {bad["subj"]} '
-                  f'on {base}')
+            was = f'conflict {old} {bad["short"]} '
+            told = re.search(r' · told (\S+)$', read(mark)) \
+                if read(mark).startswith(was) else None
+            who = told.group(1) if told else tell_owner(
+                root, repo, kids, head, base, bad)
+            write(mark, f'{was}{bad["subj"]} on {base} · ' + (
+                f'told {who}' if who else 'no live child: an orphan'))
             return
         note = move_head(hpath, branch, old, new, 'head-status restack')
         if note:
