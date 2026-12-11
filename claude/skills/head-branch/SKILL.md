@@ -28,18 +28,17 @@ helps or hurts.
   own job shrinks to routing tells: landing on head and restacks
   are code, and subagents in head are for judgment only, never for
   a child's ticket.
-- A child's change lands on head as soon as it loads: he reviews
-  only what is on head, so nothing is "in review" before it's there.
-  Landing is the child's task, and head takes no turn for it. The
-  child commits on a local branch off origin/<head branch>, checks
-  it loads and its tests pass, then runs `head-status land <sha>` in
-  its worktree. It never sends the sha to head. The command queues
-  the land (per-head lock), fast-forwards or replays, pushes and
-  restarts the stack. Only `head-status land` pushes head; a child
-  never commits on or pushes head directly. Exit 1 is a conflict: it
-  prints head's new tip and the files, so re-pick onto that tip and
-  land again. A second bounce prints `hotspot`: tell head which
-  ticket overlaps (next bullet).
+- A child's change is picked onto head as soon as it loads: he
+  reviews only what is on head, so nothing is "in review" before
+  it's there. The cherry-pick into head is the child's task: it
+  picks its commits onto a local branch off head's current tip,
+  resolves any conflict, checks it loads and its tests pass, then
+  runs `head-status land <sha>` itself; the head session takes no
+  turn for it. Only that code moves head (queued on a per-head lock,
+  fast-forward or replay, push, stack restart); no session pushes
+  head by hand. A conflict exits 1 with head's new tip and files:
+  the child re-picks onto it. A second bounce prints `hotspot`: the
+  change likely can't ship alone (next bullet).
 - When a change can't ship alone (it needs another unshipped change,
   or half-exposes something), say so. Then ship them together, or
   ship one first.
@@ -152,8 +151,8 @@ to keep them:
   it, so the children you start there ping you, not him.
 - Each change: a child ticket under the parent before its commit
   lands on head, one commit with a test, its subject naming that
-  child. The child commits on a local branch off origin/<head
-  branch> and lands it with `head-status land <sha>`. A head commit
+  child. The child makes the commit on its local branch off head
+  and lands it with `head-status land <sha>`. A head commit
   naming only the parent has no ship path:
   it looks shipped to anyone trying head, and never reaches prod.
 - Ship: `WT_NO_ATTACH=1 wt fix <child ticket url>`, cherry-pick onto
