@@ -6,8 +6,10 @@
 # the overlapping tickets, and the overview shows a HOTSPOT), refuses
 # a dirty head worktree, and queues two lands on one lock. Temp repo,
 # HOME and LOCAL_CONFIG; no origin remote until the push checks (a
-# local bare one, gh faked): a pre-push hook's fix commit gets one
-# more push, a refused push shows NOT PUSHED until restack retries it.
+# local bare one, gh faked): a pre-push hook's fix commit is folded
+# into head's tip and gets one more push, one already on head counts as
+# the commit before it (no orphan) and the restack folds it, a refused
+# push shows NOT PUSHED until restack retries it.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -123,9 +125,33 @@ remote() { git -C "$_r" rev-parse refs/remotes/origin/feat/me/abc-1-head; }
 
 child abc-7-zeta z.txt 'unformatted' 'feat(zeta): add z (ABC-7)'
 land abc-7-zeta
-check "a hook's fix commit is pushed with one more push" \
-  'grep -q "pushed with the pre-push hook.s fix" "$_t/out" &&
-   test "$(cat "$_h/z.txt")" = formatted && test "$(tip)" = "$(remote)"'
+check "a hook's fix is folded into head's tip and pushed with one more push" \
+  'grep -q "pushed with the pre-push hook.s fix folded" "$_t/out" &&
+   test "$(cat "$_h/z.txt")" = formatted && test "$(tip)" = "$(remote)" &&
+   test "$(git -C "$_h" log -1 --format=%s)" = "feat(zeta): add z (ABC-7)" &&
+   ! git -C "$_h" log --format=%s main..HEAD | grep -q pre-push'
+
+# A hook's fix already on head (pushed before the fold existed).
+_pre="$(tip)"
+echo 'unformatted' > "$_h/w.txt"
+git -C "$_h" add w.txt
+git -C "$_h" commit -q --no-verify -m "feat(zeta): add w (ABC-7)"
+echo 'formatted' > "$_h/w.txt"
+git -C "$_h" commit -q --no-verify -am "style: prettier (pre-push)"
+git -C "$_h" push -q --no-verify origin feat/me/abc-1-head
+(cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
+check 'a hook fix on head is no orphan and the overview names it' \
+  '! grep -q "^ORPHANS" "$_t/ov" && ! grep -q "^JUDGMENT DUE" "$_t/ov" &&
+   grep -q "^HOOK FIXES ON HEAD: 1 pre-push commits" "$_t/ov"'
+(cd "$_h" && head-status restack)
+check 'the restack folds it into the commit before, keeps the rest, pushes' \
+  'test "$(git -C "$_h" log -1 --format=%s)" = "feat(zeta): add w (ABC-7)" &&
+   test "$(git -C "$_h" rev-parse HEAD^)" = "$_pre" &&
+   test "$(git -C "$_h" show HEAD:w.txt)" = formatted &&
+   test "$(tip)" = "$(remote)"'
+(cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
+check 'then the overview has no hook fix line' \
+  '! grep -q "^HOOK FIXES ON HEAD" "$_t/ov"'
 
 touch "$_t/refuse"
 child abc-8-eta y.txt 'eta' 'feat(eta): add y (ABC-8)'
