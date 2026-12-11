@@ -66,7 +66,7 @@ for s in abc-3-ready abc-5-live abc-6-hung abc-7-done abc-8-merged \
   mkdir -p "$_r/.worktrees/$s/.jrb"
   printf '%s\t%s\n' "$s" abc-1-head >> "$_w/app.children"
 done
-printf '# ABC-3: the ready one\nWhat: shows a ready thing\n' \
+printf '# ABC-3: the ready one\nWhat: shows a ready thing\nWorkstream: W9\n' \
   > "$_r/.worktrees/abc-3-ready/.jrb/doc.md"
 printf '%s\n' '# P0' feat/me/abc-3-ready feat/me/abc-6-hung \
   feat/me/abc-8-merged '# PROD REVIEW' feat/me/abc-5-live \
@@ -266,7 +266,8 @@ echo abc-7-old-head >> "$_w/app.heads"
 git -C "$_r" worktree add -q -b other "$_r/.worktrees/abc-12-moved-head"
 echo abc-12-moved-head >> "$_w/app.heads"
 printf 'abc-12-moved-head\tfeat/me/abc-12-moved-head\n' >> "$_w/app.registry"
-printf '#!/bin/sh\necho "$*" >> "$FAKE/hook"\n' > "$FAKE/bin/jrb-hook"
+printf '#!/bin/sh\necho "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"\n' \
+  > "$FAKE/bin/jrb-hook"
 chmod +x "$FAKE/bin/jrb-hook"
 WT_SYNC_REPOS="$_r" head-status sync \
   2> "$_t/sync.err"
@@ -274,6 +275,9 @@ _sync=$?
 rm "$FAKE/bin/jrb-hook"
 check 'sync tells the repo who waits on the ship word, live heads only' \
   'test "$(cat "$FAKE/hook")" = "$_r ship-word abc-1-head ABC-3"'
+check 'sync hands the hook each child: ticket, workstream, worktree, title' \
+  'grep -qx "ABC-3	W9	$_r/.worktrees/abc-3-ready	the ready one" \
+     "$FAKE/hook.in" && grep -q "^ABC-5	-	" "$FAKE/hook.in"'
 check 'sync writes --full all to the cache' \
   'cmp -s "$_t/cache/head-status/app/abc-1-head" "$_t/all"'
 check 'a stale head entry: exit 0, quiet, named in its cache' \

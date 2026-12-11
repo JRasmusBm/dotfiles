@@ -103,6 +103,10 @@ iskeyword+=- a `*` on an overview ID lands on its card. Each head's
 sync then runs the repo's `jrb-hook <root> ship-word <head>
 <ticket>...`: every child waiting on the ship word (WAITING ON YOU,
 `ship word?`) now, so the repo can mirror it where it tracks work.
+Its stdin has one line per child with a worktree, `<ticket> TAB
+<workstream> TAB <worktree> TAB <title>`: the workstream id its doc
+header's `Workstream:` line names (`-`: none), so the repo can give
+each child a task there and write a move back into the header.
 
 Stall limits: STALLS below (weekday time, as wt-cold counts it).
 """
@@ -569,16 +573,19 @@ def agent(path):
 
 
 def doc_header(path):
-    """The child doc's head: title plus What/Try/Open, else its Now."""
+    """(the child doc's head: title plus What/Try/Open, else its Now;
+    the workstream id its `Workstream:` line names, else '')."""
     try:
         lines = open(os.path.join(path, '.jrb', 'doc.md')).read() \
             .splitlines()[:40]
     except OSError:
-        return []
+        return [], ''
+    ws = next((m[1] for m in (re.match(r'Workstream:\s*(\S+)', ln)
+                              for ln in lines[1:]) if m), '')
     out = [lines[0]] if lines else []
     keys = [ln for ln in lines[1:] if re.match(r'(What|Try|Open):', ln)]
     if keys:
-        return out + keys
+        return out + keys, ws
     for i, ln in enumerate(lines[1:], 1):
         if ln.startswith('Now:'):
             out.append(ln)
@@ -587,7 +594,7 @@ def doc_header(path):
                     break
                 out.append(nx)
             break
-    return out
+    return out, ws
 
 
 # --- the board --------------------------------------------------------
@@ -773,7 +780,8 @@ def collect():
                 if c['disk']}
         for t, c in chs.items():
             c['agent'] = afut[t].result() if t in afut else None
-            c['header'] = hfut[t].result() if t in hfut else []
+            c['header'], c['workstream'] = hfut[t].result() \
+                if t in hfut else ([], '')
             seen = c['agent']['user'] if c['agent'] else 0
             c['pings'] = [r for r in c['pings'] if int(r[2]) > seen]
             r = c['report']
@@ -1093,9 +1101,11 @@ def sync_one(root, slug):
     if gone:
         return
     word = read(cache_path(os.path.basename(root), f'.ship-word-{slug}'))
+    kids = read(cache_path(os.path.basename(root), f'.children-{slug}'))
     try:
         subprocess.run(['jrb-hook', root, 'ship-word', slug]
-                       + word.split(), capture_output=True, timeout=120)
+                       + word.split(), input=kids, text=True,
+                       capture_output=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status ship-word: {slug}: hook failed',
               file=sys.stderr)
@@ -1436,6 +1446,11 @@ def main():
               '\n'.join(sorted(t for t, c in st['chs'].items()
                                 if c['group'] == 'WAITING ON YOU'
                                 and c['state'].endswith('ship word?'))))
+        write(cache_path(st['repo'], f'.children-{st["head"]}'),
+              ''.join(f'{t}\t{c["workstream"] or "-"}\t{c["path"]}\t'
+                      f'{" ".join(what_of(c).split())}\n'
+                      for t, c in sorted(st['chs'].items())
+                      if c['disk']))
     if full or not args:
         overview(st)
     if not args:
