@@ -2087,7 +2087,7 @@ _wt_clean() {
 }
 
 _usage() {
-  echo "Usage: wt [.|:|open|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|night|wake|ip|rt|rd|rp|rm|done|cancel|clean|resume|forget|dedup|move|e]" >&2
+  echo "Usage: wt [.|:|open|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|rp|rm|done|cancel|clean|resume|forget|dedup|move|e]" >&2
 }
 
 # An agent's `wt add|fix|feat <free text>` makes a worktree with no
@@ -2134,7 +2134,6 @@ case "${1:-}" in
   fx|focus) shift; _wt_focus "$@" ;;
   sz|snooze) shift; _wt_snooze "$@" ;;
   w8|wait) shift; _wt_w8 "$@" ;;
-  night) shift; exec wt-night "$@" ;;
   wake) shift; _wt_wake "$@" ;;
   ip) _wt_park 'IN PROGRESS' 'In Progress' ;;
   rt) _wt_park 'TEAM REVIEW' 'Team review' ;;
