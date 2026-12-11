@@ -198,6 +198,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/head-start.sh",
+            "timeout": 15
+          }
+        ]
       }
     ]
   },

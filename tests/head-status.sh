@@ -87,13 +87,16 @@ jsonl abc-6-hung '{"type":"user","timestamp":"'"$_old"'","message":{"content":"g
 cat > "$FAKE/bin/gh" <<'EOF'
 #!/bin/sh
 echo "gh $*" >> "$FAKE/calls"
-sed "s/@OLD@/$OLD/g" <<'J'
+_c=cat
+test ! -f "$FAKE/open-only" || _c="jq -c {data:{o:.data.o}}"
+sed "s/@OLD@/$OLD/g" <<'J' | $_c
 {"data":{"o":{"issueCount":1,"nodes":[{"number":3,"headRefName":"feat/me/abc-3-ready",
 "title":"feat(beta): ready to ship (ABC-3)","state":"OPEN",
 "isDraft":true,"mergedAt":null,"updatedAt":"2026-12-10T10:00:00Z",
-"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING",
-"contexts":{"nodes":[{"name":"test","status":"COMPLETED",
-"conclusion":"SUCCESS"},{"context":"gated deploy","state":"PENDING"}]}}}}]}}]},
+"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{
+"checkRunCountsByState":[{"state":"SUCCESS","count":1},
+{"state":"FAILURE","count":0}],
+"statusContextCountsByState":[{"state":"PENDING","count":1}]}}}}]}}]},
 
 "c0":{"issueCount":4,"nodes":[{"number":8,"headRefName":"feat/me/abc-8-merged",
 "title":"x (ABC-8)","state":"MERGED","isDraft":false,"mergedAt":"@OLD@",
@@ -114,6 +117,11 @@ head-status > "$_t/out" 2> "$_t/err"
 cat "$_t/out"
 grp() { awk -v g="$1" '/^[A-Z]/ { on = index($0, g) == 1 } on' "$_t/out"; }
 check 'one gh call' 'test "$(grep -c "api graphql" "$FAKE/calls")" = 1'
+touch "$FAKE/open-only"
+head-status > "$_t/out2" 2>&1
+rm "$FAKE/open-only"
+check 'closed PRs are kept: a run gh gives only open ones says the same' \
+  'cmp -s "$_t/out" "$_t/out2"'
 check 'ABC-3 ready to deploy (pending status is no running CI)' \
   'grp "READY TO DEPLOY" | grep -q "ABC-3 .*#3 .*green"'
 check 'ABC-3 line says what it does' \
@@ -188,7 +196,15 @@ done
 check '* on an overview ID lands on its card' 'test "$_jump" = ok'
 
 mkdir -p "$_t/cache"
-WT_SYNC_REPOS="$_r" XDG_CACHE_HOME="$_t/cache" head-status sync
+mkdir "$_r/.worktrees/abc-7-old-head"
+echo abc-7-old-head >> "$_w/app.heads"
+WT_SYNC_REPOS="$_r" XDG_CACHE_HOME="$_t/cache" head-status sync \
+  2> "$_t/sync.err"
+_sync=$?
 check 'sync writes --full all to the cache' \
   'cmp -s "$_t/cache/head-status/app/abc-1-head" "$_t/all"'
+check 'a stale head entry: exit 0, quiet, named in its cache' \
+  'test $_sync = 0 && ! test -s "$_t/sync.err" &&
+   grep -qx "stale head entry: abc-7-old-head has no worktree: drop it from \
+app.heads" "$_t/cache/head-status/app/abc-7-old-head"'
 exit $_fail
