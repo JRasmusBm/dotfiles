@@ -112,8 +112,13 @@ has the full usage.
      apply the orphan lines and resolve the conflict, never a full
      rebase of what the code already did. The result must load and
      its tests pass (the files it touched).
-  2. Run `head-status land <sha>` from that worktree: it replays
-     picks landed since onto head, or bounces with the files.
+  2. Report the sha and the head tip it was built on. `land`
+     refuses a restack branch (not a child; it would replay
+     merge-base..sha), so the head session moves head: tip unchanged
+     → `git reset --hard <sha>`, `git push
+     --force-with-lease=<head>:<old tip>`, `dev down; dev up
+     --tunnel`; tip moved → the restack agent picks the new commits
+     on first.
   A restack drops commits, never a child. A child leaves
   head-status only on `wt done` / `wt cancel`.
 - M-w on head shows `head-status --full all` as a launchd job last
