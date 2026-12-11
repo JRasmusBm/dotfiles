@@ -24,7 +24,12 @@
                                  that), move head
                                  (compare-and-swap), reset its
                                  worktree, push with lease if it has
-                                 an upstream, and `dev restart` its
+                                 an upstream (a pre-push hook that
+                                 commits a fix and stops the push
+                                 gets one more; a failed push is
+                                 retried every minute, NOT PUSHED
+                                 until it goes through), and `dev
+                                 restart` its
                                  running stack. A conflict leaves head
                                  alone and tells, once, the live child
                                  whose ticket the commit names to
@@ -67,7 +72,9 @@ PROD REVIEW, TO ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS
 (head commits not in base with no live ship path: no ticket, or a
 ticket with no live child and no open PR); then IN BASE, STILL ON
 HEAD (commits base has, with the code restack's state: on a conflict,
-the child it told or the orphan it waits on); HOTSPOT per child that bounced
+the child it told or the orphan it waits on); NOT PUSHED while
+origin's head is behind head's tip, with why the last push failed;
+HOTSPOT per child that bounced
 twice landing; REPORTS, children's tells to head not yet shown; then
 JUDGMENT DUE, the only cue for agents: orphans
 (→ orphan subagent), a hotspot (→ restack subagent; a restack
@@ -809,6 +816,9 @@ def collect():
             'inbase': sum(c['inbase'] for c in commits),
             'tip': sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip(),
             'mark': read(cache_path(repo, f'.restack-{head}')),
+            'unpushed': owed_push(hpath, sh(
+                'git', '-C', hpath, 'branch', '--show-current').strip()),
+            'pushmark': read(cache_path(repo, f'.push-{head}')),
             'hotspots': {t: b for t, b in json.loads(read(cache_path(
                 repo, f'.bounces-{head}')) or '{}').items()
                 if b.get('n', 0) >= 2},
@@ -904,6 +914,13 @@ def overview(st):
             else st['mark'] if mark[0] == 'skipped' else 'within a minute'
         print(cut(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
                   f'restack: {why}'))
+    if st['unpushed']:
+        pm = st['pushmark'].split(' ', 1)
+        why = f'push failed: {pm[1]}; retries every minute' \
+            if len(pm) == 2 and pm[0] == st['unpushed'] \
+            else 'pushes within a minute'
+        print(cut(f'NOT PUSHED: head {st["unpushed"][:11]} ahead of '
+                  f'origin, {why}'))
     for t, b in sorted(st['hotspots'].items()):
         print(cut(f'HOTSPOT {t}: bounced {b["n"]}× landing, overlaps '
                   f'{", ".join(b.get("overlaps") or []) or "no ticket"}: '
@@ -1109,7 +1126,7 @@ def sync_one(root, slug):
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status ship-word: {slug}: hook failed',
               file=sys.stderr)
-    if re.search(r'^IN BASE, STILL ON HEAD: ', out, re.M):
+    if re.search(r'^(IN BASE, STILL ON HEAD|NOT PUSHED): ', out, re.M):
         p = subprocess.run([sys.executable, os.path.abspath(__file__),
                             'restack'],
                            cwd=os.path.join(root, '.worktrees', slug),
@@ -1208,14 +1225,21 @@ def tell_owner(root, repo, kids, head, base, bad):
     files = ' '.join(bad.get('files') or [])
     msg = (f'head-status restack: your commit {bad["short"]} '
            f'"{bad["subj"]}" on head {head} conflicts with {base} '
-           f'({files}). Resolve it in your own branch, not head: `git '
-           f'fetch && git -c rerere.enabled=true rebase {base}`, resolve, '
-           'test, `git rebase --continue`. rerere records the resolution '
-           'and the next minute\'s restack replays head with it. If your '
-           'rebase does not hit that conflict, record it in a scratch '
+           f'({files}). It is yours to resolve, on your own branch: don\'t '
+           'report it to head or wt-tell it, and don\'t touch head; the '
+           'restack retries every minute by itself. `git fetch && git -c '
+           f'rerere.enabled=true rebase {base}`, resolve, test, `git '
+           'rebase --continue`: rerere records the resolution and the '
+           'next restack replays head with it, nothing else to do. If '
+           'your rebase does not hit that conflict, record it in a scratch '
            f'detached worktree off {base}: `git -c rerere.enabled=true '
            f'cherry-pick {bad["sha"][:11]}`, resolve, `git -c '
-           'rerere.enabled=true commit`, then drop the worktree.')
+           'rerere.enabled=true commit`, then drop the worktree. If that '
+           'cherry-pick applies cleanly too (the conflict is wrong), it '
+           'is a head-status bug for Rasmus: put it on your doc\'s `Open:` '
+           f'line (`Open: restack conflict {bad["short"]} does not '
+           'reproduce: <what you ran>`) and end with `Status: … · … · '
+           'jrb`, not a tell to head.')
     p = subprocess.run(['wt-tell', os.path.join(root, '.worktrees', slug),
                         f'restack:{head}:{bad["sha"][:11]}',
                         f'restack conflict {bad["short"]}', msg],
@@ -1246,6 +1270,10 @@ def restack():
         return
     commits = git_state(hpath, base, repo, head)
     if not any(c['inbase'] for c in commits):
+        if owed_push(hpath, branch) and not busy(hpath):
+            with head_lock(repo, head, 0) as got:
+                if got and owed_push(hpath, branch):
+                    push(hpath, branch)
         return
     why = busy(hpath)
     if why:
@@ -1318,10 +1346,7 @@ def move_head(hpath, branch, old, new, why):
     note = ''
     if sh('git', '-C', hpath, 'rev-parse', '-q', '--verify',
           f'refs/remotes/origin/{branch}').strip():
-        p = subprocess.run(['git', '-C', hpath, 'push', '-q',
-                            f'--force-with-lease={branch}', 'origin',
-                            branch], capture_output=True, text=True)
-        note += ', push failed' if p.returncode else ', pushed'
+        note += push(hpath, branch)
     s = dev_session(hpath)
     if s:
         gd = sh('git', '-C', hpath, 'rev-parse',
@@ -1332,6 +1357,57 @@ def move_head(hpath, branch, old, new, why):
                              stdout=log, stderr=log, start_new_session=True)
         note += f', restarting {s}\'s stack'
     return note
+
+
+def owed_push(hpath, branch):
+    """Head's tip when origin's copy of head is behind it and holds
+    nothing head never had (origin's tip is in head's reflog, as after
+    a restack or land whose push failed): a push is owed. Else ''."""
+    tip = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+    rem = sh('git', '-C', hpath, 'rev-parse', '-q', '--verify',
+             f'refs/remotes/origin/{branch}').strip()
+    if not rem or rem == tip:
+        return ''
+    if not subprocess.run(['git', '-C', hpath, 'merge-base',
+                           '--is-ancestor', rem, tip]).returncode:
+        return tip
+    seen = sh('git', '-C', hpath, 'log', '-g', '--format=%H',
+              f'refs/heads/{branch}').split()
+    return tip if rem in seen else ''
+
+
+def push(hpath, branch):
+    """Push head with lease; a note of how it went. A pre-push hook that
+    commits a fix (a formatter) and stops the push gets one more push,
+    carrying the fix: the hook runs again on it, so its checks hold.
+    A failure leaves `<tip> <reason>` in .push-<head> for the overview's
+    NOT PUSHED line, and sync retries every minute; a push that goes
+    through clears it."""
+    root = os.path.dirname(os.path.dirname(hpath.rstrip('/')))
+    mark = cache_path(os.path.basename(root),
+                      f'.push-{os.path.basename(hpath.rstrip("/"))}')
+    first = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+    for _ in range(2):
+        tip = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+        p = subprocess.run(['git', '-C', hpath, 'push', '-q',
+                            f'--force-with-lease={branch}', 'origin',
+                            branch], capture_output=True, text=True)
+        if not p.returncode:
+            if os.path.exists(mark):
+                os.remove(mark)
+            return ', pushed' + (f' with the pre-push hook\'s fix '
+                                 f'{tip[:9]}' if tip != first else '')
+        now = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+        if now == tip or subprocess.run(
+                ['git', '-C', hpath, 'merge-base', '--is-ancestor', tip,
+                 now]).returncode:
+            break
+    lines = [ln.strip() for ln in p.stderr.splitlines() if ln.strip()]
+    said = [ln for ln in lines if re.match(r'(pre-push|push-batch):', ln)
+            and 'refused (git push --no-verify' not in ln]
+    why = (said or lines or ['no output'])[-1]
+    write(mark, f'{now} {why}')
+    return ', push failed'
 
 
 def land(ref):

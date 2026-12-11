@@ -105,13 +105,17 @@ has the full usage.
   within a minute of a merge, replays the rest onto base, resets
   head's worktree, pushes and restarts a running stack; it waits
   while head is dirty or mid-git-operation, not on its session
-  (IN BASE, STILL ON HEAD says why). A restack conflict is the
-  owning child's, never head's: the code leaves head alone, retries
-  it with rerere, and tells (once) the live child whose ticket the
-  commit names to rebase its own branch onto base with rerere on
-  and resolve it; the next minute's restack replays that recorded
-  resolution (IN BASE, STILL ON HEAD names who it waits on). No
-  live child: the commit is an orphan, under ORPHANS.
+  (IN BASE, STILL ON HEAD says why). A push a pre-push hook stops
+  with a fix commit gets one more push; one still refused shows as
+  NOT PUSHED and sync retries it every minute. A restack conflict
+  is the owning child's, never head's: the code leaves head alone,
+  retries it with rerere, and tells (once) the live child whose
+  ticket the commit names to rebase its own branch onto base with
+  rerere on and resolve it, never reporting back to head (a
+  conflict that doesn't reproduce goes on its doc's `Open:`, for
+  him); the next minute's restack replays that recorded resolution
+  (IN BASE, STILL ON HEAD names who it waits on). No live child:
+  the commit is an orphan, under ORPHANS.
 - ORPHANS are head commits with no ship path (no ticket, or one with
   no live child and no open PR; in-base ones the code restack
   drops). HOTSPOT: a child bounced twice landing, overlapping the
