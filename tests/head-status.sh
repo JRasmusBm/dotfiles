@@ -192,6 +192,20 @@ head-status @beta touches:f.txt > "$_t/at" 2>&1
 check '@area and touches:' \
   'grep -q "^## ABC-3" "$_t/at" && grep -q "^## ABC-6" "$_t/at" &&
    test "$(grep -c "^## " "$_t/at")" = 2'
+printf 'abc-6-hung\tabc-1-head\t%s\tblocked\tClaude: x\tneeds permission
+abc-3-ready\tabc-1-head\t1000\tfail\tClaude: x\tseen already
+abc-3-ready\tother-head\t%s\tfail\tClaude: x\tanother head\n' \
+  "$(date +%s)" "$(date +%s)" > "$_w/app.pings"
+head-status > "$_t/ping" 2>&1
+head-status abc-6 > "$_t/pingc" 2>&1
+check "a child's ping waits on the head, even mid-turn" \
+  'awk "/^[A-Z]/ { on = index(\$0, \"WAITING ON YOU\") == 1 } on" \
+   "$_t/ping" | grep -q "ABC-6 .*ping blocked: needs permission"'
+check 'and its card shows it' \
+  'grep -q "ping blocked .* ago: Claude: x: needs permission" "$_t/pingc"'
+check "one its session moved past, or another head's, is gone" \
+  '! grep -q "seen already\|another head" "$_t/ping"'
+rm "$_w/app.pings"
 head-status --full abc-5 > "$_t/full" 2>&1
 check '--full prints overview and cards' \
   'grep -q "^SHIPPING" "$_t/full" && grep -q "^## ABC-5" "$_t/full"'

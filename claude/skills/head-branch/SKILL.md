@@ -66,9 +66,11 @@ helps or hurts.
   decision.
 - His inbox and Slack are not for children. A child posts nothing
   and drafts nothing there, not even into his Slack drafts. A reply
-  it is asked to draft goes to you as a tell. Their pings (done,
-  stalled, an ask, a red check) come to you as tells too. Handle
-  them: brief or answer the child's agent and get it ship-ready.
+  it is asked to draft goes to you as a tell. Their pings (an ask,
+  a red check, a permission prompt) are no tells: `head-status`
+  shows each under WAITING ON YOU until the child's session moves
+  past it (a stall still comes as a `wt-cold` tell). Handle them:
+  brief or answer the child's agent and get it ship-ready.
   A turn names only what is new for him.
 
 ## Knowing where things are: `head-status`
@@ -79,7 +81,7 @@ one gh call. Run it in head's worktree (or a child's); its header
 has the full usage.
 
 - Catch up: `head-status` prints the overview, one line per live
-  child under WAITING ON YOU (asks and OWNER REVIEW) and the
+  child under WAITING ON YOU (asks, pings and OWNER REVIEW) and the
   board's sections (SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
   BLOCKED, SNOOZED, PAUSED), a stalled child marked `[stalled: why]`
   at the top of its group; then ORPHANS, RESTACK CONFLICT or IN
@@ -161,7 +163,8 @@ to keep them:
 ## Mechanics
 
 - Start: a parent ticket and `wt feat` for head, then `wt head` in
-  it, so the children you start there ping you, not him.
+  it, so the children you start there ping you in `head-status`,
+  not him.
 - Each change: a child ticket under the parent before its commit
   lands on head, one commit with a test, its subject naming that
   child. The child makes the commit on its local branch off head

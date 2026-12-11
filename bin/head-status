@@ -50,12 +50,13 @@ Selectors, comma-joined or as separate args, mean "any of":
   touches:<file>   children with a head commit touching a path that
                    contains <file>
 
-Overview groups, in order: WAITING ON YOU (asks and OWNER
-REVIEW, the ship word's wait), then the board sections SHIPPING (with
-its date when snoozed to ship then), IN PROGRESS, PROD REVIEW, TO
-ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS (head commits not
-in base with no live ship path: no ticket, or a ticket with no live
-child and no open PR); then RESTACK CONFLICT (the code restack's
+Overview groups, in order: WAITING ON YOU (asks, a child's ping,
+and OWNER REVIEW, the ship word's wait), then the board sections
+SHIPPING (with its date when snoozed to ship then), IN PROGRESS,
+PROD REVIEW, TO ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS
+(head commits not in base with no live ship path: no ticket, or a
+ticket with no live child and no open PR); then RESTACK CONFLICT (the
+code restack's
 conflict on this head tip) or IN BASE, STILL ON HEAD (commits base
 has, with the code restack's state); HOTSPOT per child that bounced
 twice landing; then RESTACK DUE, the only cue for agents: orphans, a
@@ -68,10 +69,13 @@ their group; the `stalled` selector picks them), what it does.
 
 Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.children (child
 <TAB>head), the board <repo> and its .waiting/.snoozed/.blocked/
-.needsfocus/.registry files (wt), git (head commits by subject
-ticket; a commit is in base when none of its changed lines differ
-between base and head, which squash merges don't defeat), each
-child's newest session JSONL under ~/.claude/projects (last event,
+.needsfocus/.registry files (wt), <repo>.pings (a child's pings,
+which notify writes instead of telling the head: each shows, newest
+in its row, until the child's session has a later prompt, tell or
+tool result), git (head commits by subject ticket; a commit is in
+base when none of its changed lines differ between base and head,
+which squash merges don't defeat), each child's newest session
+JSONL under ~/.claude/projects (last event,
 mid-turn, last `Status:` line), its .jrb/doc.md header, and one gh
 GraphQL call for all my PRs since the head began. A child leaves the
 overview only on `wt done`/`wt cancel` (registry Done/Canceled).
@@ -455,7 +459,8 @@ def pr_by_ticket(allprs, slugs):
 # --- the child's agent ------------------------------------------------
 
 def agent(path):
-    """Last event time, mid-turn, and its last status line."""
+    """Last event time, last user event (a prompt, a tell, a tool
+    result), mid-turn, and its last status line."""
     d = os.path.join(os.path.expanduser('~/.claude/projects'),
                      re.sub(r'[/.]', '-', path))
     try:
@@ -474,7 +479,7 @@ def agent(path):
                 1 if off else 0:]
     except OSError:
         return None
-    last, mid, texts = 0, False, []
+    last, user, mid, texts = 0, 0, False, []
     for ln in raw:
         try:
             e = json.loads(ln)
@@ -488,6 +493,7 @@ def agent(path):
                                                     'stop_hook_summary'):
             mid = False
         elif typ == 'user' and not e.get('isMeta'):
+            user = max(user, ts or 0)
             c = msg.get('content')
             if isinstance(c, str) and c.startswith('[Request interrupted'):
                 mid = False
@@ -520,7 +526,7 @@ def agent(path):
                 for ln in reversed(t.splitlines())
                 if ln.strip().strip('*_` ').endswith('?')
                 and not ln.strip().startswith('>')), '')
-    return {'last': last or os.path.getmtime(fn), 'mid': mid,
+    return {'last': last or os.path.getmtime(fn), 'user': user, 'mid': mid,
             'status': status, 'ask': ask}
 
 
@@ -595,7 +601,7 @@ def judge(ch):
 
     relay = ' '.join(x for x in (w8 and w8[3], ch['rest']) if x)
     on_me = bool(ASK_TO_ME.search(relay)) or \
-        ch['rest'] == f'blocked on {ch["head"]}'
+        ch['rest'] == f'blocked on {ch["head"]}' or bool(ch['pings'])
     if sec in RESTING and not on_me:
         return out(sec, ch['rest'] or sec.lower(), idle)
     if w8:
@@ -617,7 +623,7 @@ def judge(ch):
         return out('SHIPPING', f'{prs} shipping {ci}', idle)
     if w8 and not on_me:
         return out('IN PROGRESS', f'w8: {w8[3]}', idle)
-    if ag and ag['mid']:
+    if ag and ag['mid'] and not ch['pings']:
         return out('IN PROGRESS', f'{prs} {ci} working', idle)
     text = ' '.join(x for x in (relay, ch['nf'], ag and ag['status'],
                                 ag and ag['ask']) if x)
@@ -628,6 +634,9 @@ def judge(ch):
         stall('ask', ag['last'] if ag else moved)
         word = ready or sec == 'OWNER REVIEW' and not asks
         say = f'{prs} {ci} ' + ('ship word?' if word else 'ask')
+        if ch['pings']:
+            say = f'{prs} {ci} ping {ch["pings"][-1][3]}: ' \
+                f'{ch["pings"][-1][5]}'
         return out('WAITING ON YOU', say, idle)
     if ag:
         stall('forgotten', ag['last'])
@@ -661,6 +670,9 @@ def collect():
         reg = side(repo, 'registry')
         w8s, nfs = side(repo, 'waiting'), side(repo, 'needsfocus')
         snz, blk = side(repo, 'snoozed'), side(repo, 'blocked')
+        pings = [r for r in tsv(os.path.join(CONF, 'worktrees',
+                                             repo + '.pings'))
+                 if len(r) > 5 and r[1] == head and r[2].isdigit()]
         def closed(slug):
             r = reg.get(slug, [])
             return len(r) > 4 and r[4] in ('Done', 'Canceled') \
@@ -702,6 +714,8 @@ def collect():
                       'w8': w8s.get(slug), 'rest': rest,
                       'nf': nfs[slug][2] if slug in nfs else '',
                       'head': head,
+                      'pings': sorted((r for r in pings if r[0] == slug),
+                                      key=lambda r: int(r[2])),
                       'commits': cs,
                       'last_commit': max((c['at'] for c in cs),
                                          default=0),
@@ -713,6 +727,8 @@ def collect():
         for t, c in chs.items():
             c['agent'] = afut[t].result() if t in afut else None
             c['header'] = hfut[t].result() if t in hfut else []
+            seen = c['agent']['user'] if c['agent'] else 0
+            c['pings'] = [r for r in c['pings'] if int(r[2]) > seen]
     bypr = pr_by_ticket(allprs, {c['slug'] for c in chs.values()})
     for t, c in chs.items():
         c['pr'] = bypr.get(t)
@@ -877,6 +893,9 @@ def card_body(st, c):
               f'{", " + ci_state(pr) if pr["state"] == "OPEN" else ""}'
               f'{", merged " + pr["mergedAt"][:16] if pr["mergedAt"] else ""}'
               f': {pr["title"]}')
+    for r in c['pings']:
+        print(f'  ping {r[3]} {ago(NOW - int(r[2]))} ago: '
+              f'{cut(r[4] + ": " + r[5], 200)}')
     board_bits = [x for x in (c['section'] and f'board {c["section"]}',
                               c['w8'] and f'w8 until {c["w8"][2]}: '
                               f'{c["w8"][3]}', c['rest'],

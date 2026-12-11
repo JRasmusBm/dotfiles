@@ -42,23 +42,29 @@ case "$_here" in
     ;;
 esac
 
-# A head's child (`wt head`; RAS-142): its pings go to the head's
-# agent (`wt-tell`), which tracks it in its ledger and pings me only
-# for what needs me. Not env (machine-wide: mine), stalled (`wt-cold`
-# tells the head itself) or step; and to me as before when the head's
-# worktree is gone or nothing took the tell.
+# A head's child (`wt head`): its ping is the head's, not mine, and
+# reaches it through `head-status`, never as a tell (a head with 140
+# children got 532 of those, RAS-182). One row per child and class
+# in <repo>.pings (child head epoch class title message), the newest,
+# for 14 days; head-status shows it until the child's session moves
+# past it. An fyi needs nothing, so none. Not env (machine-wide:
+# mine), stalled (`wt-cold` tells the head itself) or step; and mine
+# as before when the head's worktree is gone.
 case "$_class:${NOTIFY_NO_HEAD:-}" in env:*|stalled:*|step:*|*:1) ;; *)
   _head="$(awk -F '\t' -v s="${_wt:-}" '$1 == s { h = $2 } END { print h }' \
     "$_cfg/worktrees/${_repo##*/}.children" 2>/dev/null)"
   if [ -n "${_wt:-}" ] && [ -n "$_head" ] \
     && [ -d "$_repo/.worktrees/$_head" ]; then
-    _tell="$(flow-lead 2>/dev/null) Your head-branch child $_wt pinged \
-(${_class:-ping}): $_title: $_msg. It's yours to handle, not \
-Rasmus's (head-branch skill): act on it, keep its ledger row true, \
-and bring him only what needs him."
-    ( LOCAL_CONFIG="$_cfg" wt-tell "$_repo/.worktrees/$_head" \
-        "child:$_wt:$(date +%s).$$" "$_wt: $_title: $_msg" "$_tell" \
-      || NOTIFY_NO_HEAD=1 notify "$@" ) </dev/null >/dev/null 2>&1 &
+    [ "$_class" = fyi ] && exit 0
+    _pf="$_cfg/worktrees/${_repo##*/}.pings"
+    _one() { printf '%s' "$1" | tr '\t\r\n' '   '; }
+    _now="$(date +%s)"
+    { awk -F '\t' -v s="$_wt" -v c="${_class:-ping}" \
+        -v old="$((_now - 1209600))" '!($1 == s && $4 == c) && $3 >= old' \
+        "$_pf" 2>/dev/null
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_wt" "$_head" "$_now" \
+        "${_class:-ping}" "$(_one "$_title")" "$(_one "$_msg")"
+    } > "$_pf.$$" && mv "$_pf.$$" "$_pf"
     exit 0
   fi
   ;;
