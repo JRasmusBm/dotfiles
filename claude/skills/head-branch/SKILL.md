@@ -22,11 +22,12 @@ helps or hurts.
 
 ## How
 
-- A ticket's work (code, checks, builds, pushes, its PR) happens
-  in its child, built off base in its own worktree; head tells the
-  child, or starts one with `wt` if none is live. Head's own jobs
-  are only picking shas, restacks and routing tells: subagents in
-  head are for those, never for a child's ticket.
+- A ticket's work (code, checks, builds, its branch and PR)
+  happens in its child, built off base in its own worktree; head
+  tells the child, or starts one with `wt` if none is live. Head's
+  own jobs are only landing shas on head and pushing it (unasked,
+  never handed to a child), restacks and routing tells: subagents
+  in head are for those, never for a child's ticket.
 - A child's change is picked onto head as soon as it loads: he
   reviews only what is on head, so nothing is "in review" before
   it's there. Only the head session commits to and pushes head. A
