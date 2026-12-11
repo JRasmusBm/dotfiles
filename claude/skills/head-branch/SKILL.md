@@ -47,43 +47,63 @@ helps or hurts.
   and drafts nothing there, not even into his Slack drafts. A reply
   it is asked to draft goes to you as a tell. Their pings (done,
   stalled, an ask, a red check) come to you as tells too. Handle
-  them: brief or answer the
-  child's agent, get it ship-ready, keep its row's State true. What
-  needs him goes in the doc's "Waiting on you" list, each item
-  readable cold (what it is, its PR or ticket link). A turn names only
-  what is new for him, never the whole list again.
-- When you bring him the ship asks, give the ready list: one line per
-  child that is green and on head, `#PR (TICKET), what it does: what
-  his try needs`. A child still building is left off until it is
-  green and picked again.
+  them: brief or answer the child's agent and get it ship-ready.
+  A turn names only what is new for him.
 
-## Ledger
+## Knowing where things are: `head-status`
 
-Head's `.jrb/doc.md` (M-w) says what is where and what waits on him.
-Lines are at most 72 chars, so it reads in his editor.
+Don't keep a ledger: `head-status` derives every child's state in
+one call, from the board, git, each child's session and doc, and
+one gh call. Run it in head's worktree (or a child's); its header
+has the full usage.
+
+- Catch up: `head-status` prints the overview, one line per live
+  child under STALLED, WAITING ON YOU and the board's sections
+  (READY TO DEPLOY, SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
+  BLOCKED, SNOOZED, PAUSED), then ORPHANS and IN BASE, STILL ON
+  HEAD.
+- Find X: `head-status <sel>` prints a card per match, batched.
+  Selectors: a ticket (`ABC-12`, or a bare `12`), a group (`stalled`,
+  `on-me`, `rd`, `rp`, `ra`, … as `wt` names the sections), `all`,
+  `@area` (commit scope), `touches:<file>`. `--full` puts the
+  overview above the cards.
+- Route feedback: `head-status touches:<file>` or `@area` names the
+  child whose commit owns what he commented on; tell that child.
+- The ship asks: `head-status rd` is the ready list. Bring him one
+  line per child, `#PR (TICKET), what it does: what his try needs`.
+- ORPHANS are head commits with no ship path (no ticket, or one with
+  no live child and no open PR): give each a ticket that turn.
+- IN BASE, STILL ON HEAD counts commits whose change base already
+  has: a restack drops those commits, never a child. A child leaves
+  head-status only on `wt done` / `wt cancel`.
+- M-w on head shows `head-status --full all` as a launchd job last
+  wrote it (every minute), then head's doc. `*` on a ticket in the
+  overview jumps to its card.
+
+Head's `.jrb/doc.md` keeps only what head-status can't derive:
 
 ```
 # ABC-100: <area> head, small fixes, each shipped on its own
-Now: <count> calls wait on him; building <what>
 
-## Waiting on you
-1. <ask, readable cold> <PR or ticket link>
-
-## In flight (git log --oneline origin/<base>..HEAD)
-
-| #  | Ticket  | What                        | State        |
-|----|---------|-----------------------------|--------------|
-| 1  | ABC-101 | <short human summary>       | needs jrb OK |
-
-1. <one or two lines: what it does>. <head commit>
-   Open: <question for him, if any>
-
-## Try it
-#1: <where to click> → <what you should see>
+## Asks spanning children
+1. <ask, readable cold, naming the tickets it spans>
 
 ## Decisions
 - <decision> | <why>
 ```
+
+## What children write
+
+head-status reads two things from each child, so brief every child
+to keep them:
+
+- Its `.jrb/doc.md` header: line 1 `# <TICKET>: <title>`, then
+  `Now: <what it's doing>` while building; once it's on head for
+  him to try, `What: <what it does>`, `Try: <where to click → what
+  to see>`, `Open: <question for him, if any>`.
+- Every turn ends with one line:
+  `Status: <state> · <next> · <waiting on>`, e.g.
+  `Status: green, on head · ship word · jrb`.
 
 ## Mechanics
 
@@ -93,13 +113,10 @@ Now: <count> calls wait on him; building <what>
   lands on head, one commit with a test, its subject naming that
   child. A head commit naming only the parent has no ship path:
   it looks shipped to anyone trying head, and never reaches prod.
-- Each ledger update: every `git cherry origin/<base> HEAD` commit
-  maps to a row whose ship branch carries it; one that maps nowhere
-  gets a ticket that turn.
 - Ship: `WT_NO_ATTACH=1 wt fix <child ticket url>`, cherry-pick onto
   base, PR, ship, then `wt w8 --on merge:#N` (board: SHIPPING).
 - A ship branch never names the parent: ship hooks move the ticket
   the branch names.
-- After the merge the row's State is the ticket's status, not
-  "merged": `nlv` (needs live verification, `wt rp`), `na` (needs
-  announcement, `wt ra`), `done` (`wt done`).
+- After the merge the child moves on the board, not in a doc:
+  `wt rp` (PROD REVIEW, needs live verification), `wt ra` (TO
+  ANNOUNCE), `wt done`.

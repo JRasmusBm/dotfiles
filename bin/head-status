@@ -1,0 +1,887 @@
+#!/usr/bin/env python3
+"""Where every child of a head branch stands, derived, in one call.
+
+  head-status                    grouped overview of this head (run in
+                                 the head's worktree or a child's; `.`
+                                 is the same)
+  head-status <sel>[,<sel>...]   a card per matching child, batched
+  head-status --full <sel>...    the overview, then those cards
+  head-status sync               write `--full all` of every head to
+                                 its M-w cache (launchd com.jrasmusbm.
+                                 head-status-sync, every minute)
+
+Selectors, comma-joined or as separate args, mean "any of":
+  ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
+                   that number (two match: error naming both)
+  stalled, on-me, orphans, or a board section as `wt` names it:
+  in-progress (ip), ready-to-deploy (rd), shipping, prod-review (rp),
+  to-announce (ra), blocked (rb), snoozed (sz), paused     a group
+  all              every live child, in overview order
+  @area            children with a head commit scoped `type(area):`
+  touches:<file>   children with a head commit touching a path that
+                   contains <file>
+
+Overview groups, in order: STALLED, WAITING ON YOU, then the board
+sections READY TO DEPLOY, SHIPPING, IN PROGRESS, PROD REVIEW, TO
+ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS (head commits not
+in base with no live ship path: no ticket, or a ticket with no live
+child and no open PR) and IN BASE, STILL ON HEAD: the head commits
+whose change base has, which a restack drops. A child stays listed
+until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
+time in state, what it does.
+
+Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.children (child
+<TAB>head), the board <repo> and its .waiting/.snoozed/.blocked/
+.needsfocus/.registry files (wt), git (head commits by subject
+ticket; a commit is in base when none of its changed lines differ
+between base and head, which squash merges don't defeat), each
+child's newest session JSONL under ~/.claude/projects (last event,
+mid-turn, last `Status:` line), its .jrb/doc.md header, and one gh
+GraphQL call for all my PRs since the head began. A child leaves the
+overview only on `wt done`/`wt cancel` (registry Done/Canceled).
+
+`sync` writes `head-status --full all` of each head listed in
+<repo>.heads, for each repo in $WT_SYNC_REPOS (default: ~/.config/
+wt-sync-repos, as wt-sync), to $XDG_CACHE_HOME/head-status/<repo>/
+<head> (default ~/.cache): `wt doc` (M-w) on a head shows it. Cards
+start `## <ticket>` and name other tickets by bare number, so with
+iskeyword+=- a `*` on an overview ID lands on its card.
+
+Stall limits: STALLS below (weekday time, as wt-cold counts it).
+"""
+
+import concurrent.futures as cf
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import textwrap
+import time
+from datetime import datetime, timedelta
+
+CONF = os.environ.get('LOCAL_CONFIG') or os.path.expanduser(
+    '~/.config/jrasmusbm')
+NOW = time.time()
+M, H, D = 60, 3600, 86400
+# Signal -> (limit, why, next move). Tune here.
+STALLS = {
+    'hung': (30 * M, 'mid-turn, no events', 'look at its pane'),
+    'forgotten': (H, 'turn ended, no w8, not done', 'rebrief'),
+    'wait': (0, 'w8 past its deadline', 'tell it to check now'),
+    'ship': (H, 'shipping, no new step', 'check the ship queue'),
+    'merged': (H, 'merged, no check', '`wt rp` or `wt ra` in it'),
+    'stale': (D, 'unmoved', 'rebrief or park it'),
+    'ask': (D, 'ask unanswered', 'answer it'),
+}
+SAME = 0.4
+RESTING = {'SNOOZED', 'BLOCKED', 'PAUSED'}
+TICKET = re.compile(r'\b[A-Z][A-Z0-9]*-[0-9]+\b')
+SCOPE = re.compile(r'^(?:\[[^\]]*\]\s*)?[a-z]+\(([^)]+)\)')
+GROUPS = ['STALLED', 'WAITING ON YOU', 'READY TO DEPLOY', 'SHIPPING',
+          'IN PROGRESS', 'PROD REVIEW', 'TO ANNOUNCE', 'BLOCKED', 'SNOOZED',
+          'PAUSED']
+SEL_GROUPS = {g.lower().replace(' ', '-'): g for g in GROUPS}
+SEL_GROUPS.update({'on-me': 'WAITING ON YOU', 'ip': 'IN PROGRESS',
+                   'rd': 'READY TO DEPLOY', 'rp': 'PROD REVIEW',
+                   'ra': 'TO ANNOUNCE', 'rb': 'BLOCKED', 'sz': 'SNOOZED'})
+FOLDS = {'IN PROGRESS', 'BLOCKED', 'SNOOZED'}
+ASK_TO_ME = re.compile(r'\b(jrb|rasmus|ship word|your word|your call|'
+                       r'your ok|waits? (on|for) you)\b', re.I)
+
+
+def sh(*cmd, cwd=None):
+    try:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                              errors='replace').stdout
+    except OSError:
+        return ''
+
+
+def wk(a, b=None):
+    """Seconds from a to b (now) that fall on a weekday."""
+    b = NOW if b is None else b
+    if not a or b <= a:
+        return 0
+    t, n = a, 0
+    while t < b:
+        d = datetime.fromtimestamp(t)
+        nxt = datetime.combine(d.date() + timedelta(days=1),
+                               datetime.min.time()).timestamp()
+        if d.weekday() < 5:
+            n += min(nxt, b) - t
+        t = nxt
+    return n
+
+
+def ago(sec):
+    if sec is None:
+        return '?'
+    h = sec / 3600
+    return f'{h / 24:.0f}d' if h >= 48 else f'{h:.0f}h' if h >= 1 \
+        else f'{sec / 60:.0f}m'
+
+
+def iso_ts(s):
+    try:
+        return datetime.fromisoformat(s.replace('Z', '+00:00')).timestamp()
+    except (ValueError, AttributeError):
+        return None
+
+
+def tsv(path):
+    try:
+        return [ln.rstrip('\n').split('\t') for ln in open(path)
+                if ln.strip()]
+    except OSError:
+        return []
+
+
+def ticket_of(text):
+    """The ticket a subject or slug names: its [TAG] prefix, else its
+    trailing (TAG), else the first one."""
+    m = re.match(r'\s*\[([A-Za-z][A-Za-z0-9]*-\d+)\]', text)
+    if m:
+        return m.group(1).upper()
+    m = re.search(r'\(([A-Za-z][A-Za-z0-9]*-\d+)\)\s*(\(#\d+\))?\s*$', text)
+    if m:
+        return m.group(1).upper()
+    m = TICKET.search(text) or re.match(r'[a-z][a-z0-9]*-\d+', text)
+    return m.group(0).upper() if m else None
+
+
+def tnum(t):
+    return int(t.rsplit('-', 1)[1])
+
+
+# --- where we are -----------------------------------------------------
+
+def locate():
+    top = sh('git', 'rev-parse', '--show-toplevel').strip()
+    common = sh('git', 'rev-parse', '--git-common-dir').strip()
+    if not top or not common:
+        sys.exit('head-status: not in a git worktree')
+    root = os.path.dirname(os.path.abspath(os.path.join(top, common))
+                           if not os.path.isabs(common) else common)
+    repo = os.path.basename(root)
+    wtd = os.path.join(CONF, 'worktrees')
+    slug = os.path.basename(top)
+    heads = [r[0] for r in tsv(os.path.join(wtd, repo + '.heads'))]
+    children = tsv(os.path.join(wtd, repo + '.children'))
+    head = slug if slug in heads else next(
+        (r[1] for r in children if len(r) > 1 and r[0] == slug), None)
+    if not head:
+        sys.exit(f'head-status: {slug} is no head (`wt head`) nor a '
+                 'child of one')
+    base = sh('git', '-C', root, 'symbolic-ref',
+              'refs/remotes/origin/HEAD').strip().replace(
+                  'refs/remotes/', '') or 'origin/main'
+    return root, repo, head, base, [r[0] for r in children
+                                    if len(r) > 1 and r[1] == head]
+
+
+# --- git --------------------------------------------------------------
+
+def keep(ln):
+    """A changed line distinctive enough to compare."""
+    s = ln.strip()
+    return s if len(s) >= 8 and re.search(r'[A-Za-z0-9]{3}', s) else None
+
+
+def git_state(hpath, base):
+    """Head commits (oldest first) and which of them are in base. Each line
+    head adds over base goes to the newest head commit that added it; a
+    commit is in base when under SAME of its lines are left (review
+    edits that base kept and head didn't leave a few)."""
+    with cf.ThreadPoolExecutor(2) as ex:
+        dfut = ex.submit(sh, 'git', '-C', hpath, 'diff', '--no-color',
+                         '--no-renames', '-U0', base, 'HEAD')
+        lfut = ex.submit(sh, 'git', '-C', hpath, 'log', '-p', '--no-color',
+                         '--no-renames', '--no-merges', '-U0', '--reverse',
+                         '--format=\x01%H\x1f%h\x1f%at\x1f%s',
+                         f'{base}..HEAD')
+    left = {}
+    f = None
+    for ln in dfut.result().splitlines():
+        if ln.startswith('+++ '):
+            f = ln[6:]
+        elif f and ln.startswith('+'):
+            k = keep(ln[1:])
+            if k:
+                left.setdefault(f, {})
+                left[f][k] = left[f].get(k, 0) + 1
+    commits, c, f = [], None, None
+    adders = {}
+    for ln in lfut.result().splitlines():
+        if ln.startswith('\x01'):
+            sha, short, at, subj = ln[1:].split('\x1f', 3)
+            c = {'sha': sha, 'short': short, 'at': int(at), 'subj': subj,
+                 'ticket': ticket_of(subj), 'files': [], 'lines': 0,
+                 'left': 0}
+            m = SCOPE.match(subj)
+            c['area'] = m.group(1).lower() if m else None
+            commits.append(c)
+            f = None
+        elif c is None:
+            continue
+        elif ln.startswith('--- '):
+            f = ln[6:] if ln.startswith('--- a/') else None
+        elif ln.startswith('+++ '):
+            f = ln[6:] if ln.startswith('+++ b/') else f
+            if f and f not in c['files']:
+                c['files'].append(f)
+        elif f and ln.startswith('+') and f in left:
+            k = keep(ln[1:])
+            if k:
+                c['lines'] += 1
+            if k and k in left[f]:
+                adders.setdefault((f, k), []).append(c)
+        elif f and ln.startswith('+') and keep(ln[1:]):
+            c['lines'] += 1
+    for (f, k), cs in adders.items():
+        for c in cs[-left[f][k]:]:
+            c['left'] += 1
+    for c in commits:
+        c['inbase'] = c['left'] < SAME * max(1, c['lines'])
+    return commits
+
+
+# --- gh ---------------------------------------------------------------
+
+def gh_repo(root):
+    url = sh('git', '-C', root, 'remote', 'get-url', 'origin').strip()
+    m = re.search(r'[:/]([^/:]+/[^/]+?)(?:\.git)?$', url)
+    return m.group(1) if m else ''
+
+
+def prs(root, since):
+    """My PRs, open ones with CI, closed ones updated since <since>: one
+    GraphQL request, its searches split by date to stay under 100."""
+    repo = gh_repo(root)
+    if not repo:
+        return []
+    base = f'is:pr author:@me repo:{repo}'
+    f = ('number headRefName title state isDraft mergedAt updatedAt')
+    ci = (' commits(last:1){nodes{commit{statusCheckRollup{state '
+          'contexts(first:80){nodes{... on CheckRun{name status '
+          'conclusion} ... on StatusContext{context state}}}}}}}')
+    qs = [('o', f'{base} is:open', f + ci)]
+    day = datetime.fromtimestamp(NOW).date()
+    start = datetime.fromtimestamp(since).date()
+    i = 0
+    while day >= start:
+        lo = max(start, day - timedelta(days=3))
+        qs.append((f'c{i}', f'{base} is:closed updated:{lo}..{day}', f))
+        day, i = lo - timedelta(days=1), i + 1
+    body = ' '.join(
+        f'{k}:search(type:ISSUE,first:100,query:{json.dumps(q)})'
+        f'{{issueCount nodes{{... on PullRequest{{{fl}}}}}}}'
+        for k, q, fl in qs)
+    out = sh('gh', 'api', 'graphql', '-f', f'query=query{{{body}}}',
+             cwd=root)
+    try:
+        data = json.loads(out)['data']
+    except (ValueError, KeyError, TypeError):
+        print('head-status: gh gave no PRs', file=sys.stderr)
+        return []
+    res = []
+    for k, v in data.items():
+        if v['issueCount'] > len(v['nodes']):
+            print(f'head-status: {k}: {v["issueCount"]} PRs, saw '
+                  f'{len(v["nodes"])}', file=sys.stderr)
+        res += [p for p in v['nodes'] if p]
+    return res
+
+
+def ci_state(pr):
+    """Check runs decide; a pending commit status (a gate a draft never
+    starts) doesn't hold green back."""
+    try:
+        roll = pr['commits']['nodes'][0]['commit']['statusCheckRollup']
+    except (KeyError, IndexError, TypeError):
+        return 'no CI'
+    if not roll:
+        return 'no CI'
+    run = fail = False
+    for c in roll['contexts']['nodes']:
+        st = c.get('status')
+        concl = (c.get('conclusion') or c.get('state') or '').upper()
+        if st and st != 'COMPLETED':
+            run = True
+        elif concl in ('FAILURE', 'TIMED_OUT', 'ERROR', 'ACTION_REQUIRED',
+                       'STARTUP_FAILURE'):
+            fail = True
+    return 'CI red' if fail else 'CI running' if run else 'green'
+
+
+def pr_by_ticket(allprs, slugs):
+    """ticket -> its PR: the child's own branch first, open before
+    closed, newest first."""
+    best = {}
+    for p in allprs:
+        t = ticket_of(os.path.basename(p['headRefName'])) \
+            or ticket_of(p['title'])
+        if not t:
+            continue
+        own = os.path.basename(p['headRefName']) in slugs
+        port = p['headRefName'].startswith('port/')
+        rank = (own, not port, p['state'] == 'OPEN',
+                p['state'] == 'MERGED', p.get('updatedAt') or '')
+        if t not in best or rank > best[t][0]:
+            best[t] = (rank, p)
+    return {t: p for t, (_, p) in best.items()}
+
+
+# --- the child's agent ------------------------------------------------
+
+def agent(path):
+    """Last event time, mid-turn, and its last status line."""
+    d = os.path.join(os.path.expanduser('~/.claude/projects'),
+                     re.sub(r'[/.]', '-', path))
+    try:
+        fs = [os.path.join(d, e) for e in os.listdir(d)
+              if e.endswith('.jsonl')]
+    except OSError:
+        return None
+    if not fs:
+        return None
+    fn = max(fs, key=os.path.getmtime)
+    try:
+        with open(fn, 'rb') as fh:
+            off = max(0, os.path.getsize(fn) - 400000)
+            fh.seek(off)
+            raw = fh.read().decode('utf-8', 'replace').splitlines()[
+                1 if off else 0:]
+    except OSError:
+        return None
+    last, mid, texts = 0, False, []
+    for ln in raw:
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        ts = iso_ts(e.get('timestamp') or '')
+        if ts:
+            last = max(last, ts)
+        typ, msg = e.get('type'), e.get('message') or {}
+        if typ == 'system' and e.get('subtype') in ('turn_duration',
+                                                    'stop_hook_summary'):
+            mid = False
+        elif typ == 'user' and not e.get('isMeta'):
+            c = msg.get('content')
+            if isinstance(c, str) and c.startswith('[Request interrupted'):
+                mid = False
+            else:
+                mid = True
+                if isinstance(c, str):
+                    texts = []
+        elif typ == 'assistant':
+            for x in msg.get('content') or []:
+                if isinstance(x, dict) and x.get('type') == 'text':
+                    texts.append(x['text'])
+            if msg.get('stop_reason') == 'end_turn':
+                mid = False
+    status = ''
+    for t in reversed(texts):
+        for ln in reversed(t.splitlines()):
+            s = ln.strip().strip('*_` ')
+            if s.lower().startswith('status:'):
+                status = s
+                break
+        if status:
+            break
+    if not status:
+        for t in reversed(texts):
+            ls = [x.strip() for x in t.splitlines() if x.strip()]
+            if ls:
+                status = ls[-1]
+                break
+    ask = next((ln.strip().strip('*_` ') for t in reversed(texts[-2:])
+                for ln in reversed(t.splitlines())
+                if ln.strip().strip('*_` ').endswith('?')
+                and not ln.strip().startswith('>')), '')
+    return {'last': last or os.path.getmtime(fn), 'mid': mid,
+            'status': status, 'ask': ask}
+
+
+def doc_header(path):
+    """The child doc's head: title plus What/Try/Open, else its Now."""
+    try:
+        lines = open(os.path.join(path, '.jrb', 'doc.md')).read() \
+            .splitlines()[:40]
+    except OSError:
+        return []
+    out = [lines[0]] if lines else []
+    keys = [ln for ln in lines[1:] if re.match(r'(What|Try|Open):', ln)]
+    if keys:
+        return out + keys
+    for i, ln in enumerate(lines[1:], 1):
+        if ln.startswith('Now:'):
+            out.append(ln)
+            for nx in lines[i + 1:]:
+                if not nx.strip() or nx.startswith('#'):
+                    break
+                out.append(nx)
+            break
+    return out
+
+
+# --- the board --------------------------------------------------------
+
+def board(repo):
+    """basename -> section, from wt's board file."""
+    sec, res = '', {}
+    try:
+        for ln in open(os.path.join(CONF, 'worktrees', repo)):
+            s = ln.strip()
+            if s.startswith('#'):
+                sec = s.lstrip('#').strip().upper()
+            elif s:
+                res.setdefault(os.path.basename(s), (sec, s))
+    except OSError:
+        pass
+    return res
+
+
+def side(repo, name, col=0):
+    return {r[col]: r for r in tsv(os.path.join(
+        CONF, 'worktrees', f'{repo}.{name}')) if len(r) > col}
+
+
+# --- judging ----------------------------------------------------------
+
+def judge(ch):
+    """(group, state, seconds in it, stall why) for one live child."""
+    sec, pr, ag, w8 = ch['section'], ch['pr'], ch['agent'], ch['w8']
+    prs = f'#{pr["number"]}' if pr else ''
+    st = pr['state'] if pr else None
+    merged = iso_ts(pr.get('mergedAt') or '') if pr else None
+    ci = ci_state(pr) if st == 'OPEN' else ''
+    idle = wk(ag['last']) if ag else None
+    moved = max([x for x in (ag and ag['last'], ch['last_commit'],
+                             iso_ts((pr or {}).get('updatedAt') or ''))
+                 if x] or [0])
+
+    def stall(key, since, extra=''):
+        lim, why, nxt = STALLS[key]
+        el = wk(since) if since else None
+        if since and el >= lim:
+            return 'STALLED', f'{why}{extra}', el, key
+        return None
+
+    relay = ' '.join(x for x in (w8 and w8[3], ch['rest']) if x)
+    on_me = bool(ASK_TO_ME.search(relay)) or \
+        ch['rest'] == f'blocked on {ch["head"]}'
+    if sec in RESTING and not on_me:
+        return sec, ch['rest'] or sec.lower(), idle, None
+    if w8:
+        dl = datetime.strptime(w8[2], '%Y-%m-%dT%H:%M').timestamp() \
+            if re.match(r'\d{4}-\d\d-\d\dT\d\d:\d\d$', w8[2]) else None
+        if dl and dl <= NOW:
+            return 'STALLED', f'overdue w8: {w8[3]}', wk(dl), 'wait'
+    if ag and ag['mid']:
+        s = stall('hung', ag['last'])
+        if s:
+            return s
+    if sec == 'TO ANNOUNCE':
+        return 'TO ANNOUNCE', f'{prs} live'.strip(), \
+            wk(merged) if merged else idle, None
+    if sec == 'PROD REVIEW':
+        return 'PROD REVIEW', f'{prs} live'.strip(), \
+            wk(merged) if merged else idle, None
+    if st == 'MERGED':
+        s = stall('merged', merged)
+        return s or ('SHIPPING', f'{prs} merged, deploying', wk(merged),
+                     None)
+    if sec == 'SHIPPING':
+        s = stall('ship', moved, f' since {ago(wk(moved))}')
+        return s or ('SHIPPING', f'{prs} shipping {ci}'.strip(), idle, None)
+    if w8 and not on_me:
+        return 'IN PROGRESS', f'w8: {w8[3]}', idle, None
+    if ag and ag['mid']:
+        return 'IN PROGRESS', \
+            f'{prs} {ci} working'.replace('  ', ' ').strip(), idle, None
+    text = ' '.join(x for x in (relay, ch['nf'], ag and ag['status'],
+                                ag and ag['ask']) if x)
+    asks = on_me or ch['nf'] or (ag and (ag['ask'] or ASK_TO_ME.search(text)))
+    ready = st == 'OPEN' and ci == 'green' and (
+        sec == 'READY TO DEPLOY' or re.search(r'ship|ready', text, re.I))
+    if ready or asks or sec == 'NEEDS FOCUS':
+        s = stall('ask', ag['last'] if ag else moved)
+        g = 'READY TO DEPLOY' if ready else 'WAITING ON YOU'
+        if s:
+            return 'STALLED', f'{g.lower()}: {s[1]}', s[2], 'ask'
+        return g, f'{prs} {ci}'.strip() if ready else \
+            f'{prs} {ci} ask'.replace('  ', ' ').strip(), idle, None
+    if ag and not ag['mid']:
+        s = stall('forgotten', ag['last'])
+        if s:
+            return s[0], f'{prs} {ci} · {s[1]}'.replace('  ', ' ').strip(), \
+                s[2], s[3]
+    s = stall('stale', moved)
+    if s:
+        return s
+    return 'IN PROGRESS', f'{prs} {ci}'.strip() or 'no PR', idle, None
+
+
+def what_of(ch):
+    h = ch['header']
+    if h:
+        t = re.sub(r'^#+\s*([A-Za-z][A-Za-z0-9]*-\d+:\s*)?', '', h[0])
+        if t:
+            return t
+    if ch['pr']:
+        return re.sub(r'^\[[^\]]*\]\s*|\s*\([A-Z]+-\d+\)$', '',
+                      ch['pr']['title'])
+    return ch['subj'] or ch['slug']
+
+
+# --- main -------------------------------------------------------------
+
+def collect():
+    root, repo, head, base, kids = locate()
+    hpath = os.path.join(root, '.worktrees', head)
+    with cf.ThreadPoolExecutor(8) as ex:
+        since = min(map(int, sh('git', '-C', hpath, 'log', '--format=%at',
+                                 f'{base}..HEAD').split() or [NOW - 14 * D]))
+        gfut = ex.submit(git_state, hpath, base)
+        pfut = ex.submit(prs, root, since)
+        bd = board(repo)
+        reg = side(repo, 'registry')
+        w8s, nfs = side(repo, 'waiting'), side(repo, 'needsfocus')
+        snz, blk = side(repo, 'snoozed'), side(repo, 'blocked')
+        def closed(slug):
+            r = reg.get(slug, [])
+            return len(r) > 4 and r[4] in ('Done', 'Canceled') \
+                and slug not in bd
+
+        children = {}
+        for slug in kids:
+            t = ticket_of(slug)
+            if t and not closed(slug):
+                children.setdefault(t, slug)
+        commits = gfut.result()
+        bytk = {}
+        for c in commits:
+            bytk.setdefault(c['ticket'], []).append(c)
+        for t in bytk:
+            if t and t not in children and t != ticket_of(head):
+                pre = t.lower() + '-'
+                m = next((b for b, (s, full) in bd.items()
+                          if b.startswith(pre) and b != head
+                          and not full.startswith('port/')), None)
+                if m:
+                    children[t] = m
+        chs = {}
+        for t, slug in children.items():
+            path = os.path.join(root, '.worktrees', slug)
+            sec = bd.get(slug, ('', ''))[0]
+            rest = ''
+            if slug in snz:
+                rest = f'snoozed to {snz[slug][2]}'
+            elif slug in blk:
+                rest = f'blocked on {blk[slug][2] or blk[slug][3]}'
+            cs = bytk.get(t, [])
+            chs[t] = {'ticket': t, 'slug': slug, 'path': path,
+                      'disk': os.path.isdir(path), 'section': sec,
+                      'w8': w8s.get(slug), 'rest': rest,
+                      'nf': nfs[slug][2] if slug in nfs else '',
+                      'head': head,
+                      'commits': cs,
+                      'last_commit': max((c['at'] for c in cs),
+                                         default=0),
+                      'subj': cs[-1]['subj'] if cs else ''}
+        afut = {t: ex.submit(agent, c['path']) for t, c in chs.items()
+                if c['disk']}
+        hfut = {t: ex.submit(doc_header, c['path']) for t, c in chs.items()
+                if c['disk']}
+        allprs = pfut.result()
+        for t, c in chs.items():
+            c['agent'] = afut[t].result() if t in afut else None
+            c['header'] = hfut[t].result() if t in hfut else []
+    bypr = pr_by_ticket(allprs, {c['slug'] for c in chs.values()})
+    for t, c in chs.items():
+        c['pr'] = bypr.get(t)
+        c['group'], c['state'], c['for'], c['stall'] = judge(c)
+    orphans, nochild = [], []
+    for t, cs in bytk.items():
+        if t in chs:
+            continue
+        out = [c for c in cs if not c['inbase']]
+        pr = bypr.get(t) if t else None
+        if not out:
+            continue
+        if t and pr and pr['state'] == 'OPEN':
+            nochild.append((t, pr, out))
+        else:
+            orphans.append((t, pr, out))
+    return {'repo': repo, 'head': head, 'base': base, 'commits': commits,
+            'chs': chs,
+            'orphans': orphans, 'nochild': nochild,
+            'inbase': sum(c['inbase'] for c in commits),
+            'tickets': len([t for t in bytk if t])}
+
+
+WIDTH = max(80, min(160, os.get_terminal_size(sys.stdout.fileno()).columns
+                     if sys.stdout.isatty() else 120))
+# Overview folds these into one wrapped line per kind; cards list them.
+UNANSWERED = re.compile(r'^(.*): ask unanswered$')
+PARKED = re.compile(r'^(blocked|snoozed|w8)\b')
+
+
+def cut(s, n=None):
+    n = n or WIDTH
+    return s if len(s) <= n else s[:n - 1] + '…'
+
+
+def row(c):
+    pr = f'#{c["pr"]["number"]}' if c['pr'] else '-'
+    state = re.sub(r'^#\d+\s*', '', c['state'])
+    return cut(f' {c["ticket"]:<9} {pr:<6} {ago(c["for"]):>4}  {state}'
+               f'  · {defang(what_of(c), c["ticket"])}')
+
+
+def layout(st):
+    """(group, rows, parked {kind: [ticket]}) in overview order."""
+    out = []
+    for g in GROUPS:
+        rows = sorted((c for c in st['chs'].values() if c['group'] == g),
+                      key=lambda c: -(c['for'] or 0))
+        parked = {}
+        fold = PARKED if g in FOLDS else UNANSWERED \
+            if g == 'STALLED' else None
+        for c in [c for c in rows if fold and fold.match(c['state'])]:
+            parked.setdefault(fold.match(c['state']).group(1),
+                              []).append(c['ticket'])
+            rows.remove(c)
+        for k in parked:
+            parked[k].sort()
+        out.append((g, rows, parked))
+    return out
+
+
+def order(st):
+    return [t for _, rows, parked in layout(st)
+            for t in [c['ticket'] for c in rows]
+            + [t for ts in parked.values() for t in ts]]
+
+
+def defang(text, own=None):
+    """Other tickets as bare numbers, so `*` on an ID (iskeyword+=-)
+    goes from the overview straight to that ID's card."""
+    return TICKET.sub(lambda m: m.group(0) if m.group(0) == own
+                      else m.group(0).split('-')[1], text)
+
+
+def overview(st):
+    chs = st['chs']
+    print(f'{st["head"]}: {len(st["commits"])} commits on {st["base"]}, '
+          f'{st["tickets"]} tickets, {len(chs)} live children')
+    for g, rows, parked in layout(st):
+        extra = st['nochild'] if g == 'IN PROGRESS' else []
+        if not rows and not extra and not parked:
+            continue
+        print(g)
+        for c in rows:
+            print(row(c))
+        for t, pr, out in extra:
+            print(cut(f' {t:<9} #{pr["number"]:<5} {ci_state(pr)}, no '
+                      f'child, {len(out)} head commits  · {pr["title"]}'))
+        for k, ts in parked.items():
+            k += ', ask unanswered >1d' if g == 'STALLED' else ''
+            print(textwrap.fill(' '.join(ts), WIDTH,
+                                initial_indent=f' {k} ({len(ts)}): ',
+                                subsequent_indent='   '))
+    if st['orphans']:
+        print('ORPHANS (head commits not in base, no live ship path)')
+        for t, pr, out in sorted(st['orphans'], key=lambda o: o[0] or ''):
+            if t:
+                why = f'#{pr["number"]} {pr["state"].lower()}' if pr \
+                    else 'no PR'
+                print(cut(f' {t} ({why}): ' + ', '.join(
+                    c['short'] for c in out) + f'  {out[-1]["subj"]}'))
+            else:
+                seen = {}
+                for c in out:
+                    seen.setdefault(c['subj'], []).append(c['short'])
+                for s, shas in seen.items():
+                    n = f' ×{len(shas)}' if len(shas) > 1 else ''
+                    print(cut(f' {shas[0]}{n} {s}'))
+    print(f'IN BASE, STILL ON HEAD → drop on restack: {st["inbase"]} '
+          f'commits')
+
+
+def card(st, c):
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        card_body(st, c)
+    nxt = f' → {STALLS[c["stall"]][2]}' if c['stall'] else ''
+    print(f'## {c["ticket"]} {c["group"]}: {c["state"]} '
+          f'{ago(c["for"])}{nxt}  {c["slug"]}')
+    sys.stdout.write(defang(buf.getvalue(), c['ticket']))
+
+
+def card_body(st, c):
+    ag = c['agent']
+    for ln in c['header'] or [what_of(c)]:
+        print(f'  {cut(ln, 200)}')
+    if ag:
+        print(f'  agent: {"mid-turn" if ag["mid"] else "turn ended"}, '
+              f'last event {ago(NOW - ag["last"])} ago')
+        if ag['status']:
+            print(f'    {cut(ag["status"], 200)}')
+    elif not c['disk']:
+        print('  agent: no worktree on disk')
+    pr = c['pr']
+    if pr:
+        print(f'  PR #{pr["number"]} {pr["state"].lower()}'
+              f'{" draft" if pr["isDraft"] else ""}'
+              f'{", " + ci_state(pr) if pr["state"] == "OPEN" else ""}'
+              f'{", merged " + pr["mergedAt"][:16] if pr["mergedAt"] else ""}'
+              f': {pr["title"]}')
+    board_bits = [x for x in (c['section'] and f'board {c["section"]}',
+                              c['w8'] and f'w8 until {c["w8"][2]}: '
+                              f'{c["w8"][3]}', c['rest'],
+                              c['nf'] and f'needs focus: {c["nf"]}') if x]
+    if board_bits:
+        print('  ' + ' · '.join(board_bits))
+    cs = c['commits']
+    if cs:
+        out = [x for x in cs if not x['inbase']]
+        print(f'  head commits: {len(cs)}, {len(out)} not in base')
+        for x in (out or cs)[-6:]:
+            print(f'    {x["short"]} {cut(x["subj"], 90)}')
+    files = {f for x in cs if not x['inbase'] for f in x['files']}
+    share = []
+    for o in st['chs'].values():
+        if o is c:
+            continue
+        common = files & {f for x in o['commits'] if not x['inbase']
+                          for f in x['files']}
+        if common:
+            share.append((len(common), o['ticket'], sorted(common)[0]))
+    if share:
+        share.sort(reverse=True)
+        print('  shares files with: ' + ', '.join(
+            f'{t} ({n}: {os.path.basename(f)})' for n, t, f in share[:5]))
+
+
+def select(st, sels):
+    chs = st['chs']
+    nums = {}
+    for t in chs:
+        nums.setdefault(tnum(t), []).append(t)
+    for c in st['commits']:
+        if c['ticket'] and c['ticket'] not in nums.get(tnum(c['ticket']),
+                                                        []):
+            nums.setdefault(tnum(c['ticket']), []).append(c['ticket'])
+    picked = []
+
+    def add(ts):
+        for t in ts:
+            if t not in picked:
+                picked.append(t)
+
+    for s in [x.strip() for a in sels for x in a.split(',') if x.strip()]:
+        if s.lower() == 'all':
+            add(order(st))
+        elif s.lower() in SEL_GROUPS:
+            add(t for t, c in chs.items()
+                if c['group'] == SEL_GROUPS[s.lower()])
+        elif s.lower() == 'orphans':
+            add(t for t, _, _ in st['orphans'] if t)
+        elif s.startswith('@'):
+            a = s[1:].lower()
+            add(t for t, c in chs.items()
+                if any(x['area'] and a in x['area'] for x in c['commits']))
+        elif s.startswith('touches:'):
+            f = s[8:]
+            add(t for t, c in chs.items()
+                if any(f in p for x in c['commits'] for p in x['files']))
+        elif re.fullmatch(r'\d+', s):
+            m = nums.get(int(s), [])
+            if len(m) > 1:
+                sys.exit(f'head-status: {s} is ambiguous: {", ".join(m)}')
+            if not m:
+                sys.exit(f'head-status: no ticket {s} on head')
+            add(m)
+        elif TICKET.fullmatch(s.upper()):
+            add([s.upper()])
+        else:
+            sys.exit(f'head-status: unknown selector {s}')
+    return picked
+
+
+def cache_path(repo, head):
+    base = os.environ.get('XDG_CACHE_HOME') or os.path.expanduser(
+        '~/.cache')
+    return os.path.join(base, 'head-status', repo, head)
+
+
+def sync():
+    repos = os.environ.get('WT_SYNC_REPOS')
+    if repos is None:
+        try:
+            repos = open(os.path.expanduser('~/.config/wt-sync-repos')).read()
+        except OSError:
+            repos = ''
+    for root in repos.split():
+        wtd = os.path.join(CONF, 'worktrees')
+        for r in tsv(os.path.join(wtd, os.path.basename(root) + '.heads')):
+            path = os.path.join(root, '.worktrees', r[0])
+            if not os.path.isdir(path):
+                continue
+            try:
+                p = subprocess.run(
+                    [sys.executable, os.path.abspath(__file__), '--full',
+                     'all'], cwd=path, capture_output=True, text=True,
+                    timeout=50)
+            except subprocess.TimeoutExpired:
+                print(f'head-status sync: {r[0]} timed out', file=sys.stderr)
+                continue
+            if p.returncode or not p.stdout:
+                print(f'head-status sync: {r[0]}: {p.stderr.strip()}',
+                      file=sys.stderr)
+                continue
+            fn = cache_path(os.path.basename(root), r[0])
+            os.makedirs(os.path.dirname(fn), exist_ok=True)
+            with open(fn + '.tmp', 'w') as fh:
+                fh.write(p.stdout)
+            os.replace(fn + '.tmp', fn)
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != '.']
+    if args and args[0] in ('-h', '--help'):
+        print(__doc__)
+        return
+    if args == ['sync']:
+        sync()
+        return
+    full = '--full' in args
+    args = [a for a in args if a != '--full']
+    st = collect()
+    if full or not args:
+        overview(st)
+    if not args:
+        return
+    for t in select(st, args):
+        print()
+        c = st['chs'].get(t)
+        if c:
+            card(st, c)
+            continue
+        cs = [x for x in st['commits'] if x['ticket'] == t]
+        if not cs:
+            print(f'## {t}: not on head, no live child')
+            continue
+        out = [x for x in cs if not x['inbase']]
+        print(f'## {t}: no live child; {len(cs)} head commits, '
+              f'{len(out)} not in base')
+        for x in (out or cs)[-6:]:
+            print(f'    {x["short"]} {cut(x["subj"], 90)}')
+
+
+if __name__ == '__main__':
+    main()
