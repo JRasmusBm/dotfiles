@@ -1,19 +1,22 @@
-# CI red, a gate refused, or a review came in
+# Shipping: rolling forward or stopping
 
-- Is it my change, or the base, a flake, something others hit too?
-  Is someone already fixing it (an open PR, another agent)? Then
-  wait on theirs (waiting node), don't fix it twice.
+- Who decided to ship, Rasmus or me? His word: how hard can I push
+  to roll forward before giving up? My own call: does what came in
+  shake the confidence I shipped on, so I stop sooner?
+- Have I learned something that could cause an incident or a
+  security risk? Then out of shipping now, whoever decided it
+  (draft again, `wt ip`), and ask him (waiting node).
+- Can I roll forward safely, or am I patching blind? Stopping is
+  always open: out of shipping, and ask him what I need.
+- CI red or a gate refused: my change, or the base, a flake,
+  something others hit too? Is someone already fixing it (an open
+  PR, another agent)? Then wait on theirs (waiting node), don't fix
+  it twice.
+- Did CI finish on this head, or did a later push cancel it?
+  Cancelled is unknown, not green.
 - What does it tell me about the change? Does it lower my
   confidence (is-it-good node), or only block the merge? A review
   comment: is it real, and would a user notice the difference?
-- Shipping: who decided it, Rasmus or me? His word: how hard can
-  I push to roll forward before giving up? My own call: does this
-  finding shake the confidence I shipped on, so I stop sooner? Can
-  I roll forward safely, or am I patching blind? Stopping is
-  always open: out of shipping (draft again, `wt ip`), and ask him
-  what I need (waiting node).
-- Did CI finish on this head, or did a later push cancel it?
-  Cancelled is unknown, not green.
 - A minor review comment on a green head: would the push restart
   CI and reviews while others wait on this (a red base)? Then ship
   the head, reply "follow-up", resolve, fix on another branch.

@@ -202,7 +202,7 @@ rounds, Majors $_majors. Split it, or ship with deferrals?" )
     test -z "${4:-}" || continue
     wt-tell "$1" "cr:$2:$_id" \
       "#$2 CodeRabbit opened $_n, no agent session" \
-      "$(flow-lead red-check) CodeRabbit reviewed PR #$2 and opened \
+      "$(flow-lead shipping) CodeRabbit reviewed PR #$2 and opened \
 $_n:
 $_threads
 $_rounds

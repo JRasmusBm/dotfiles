@@ -43,6 +43,6 @@ Before asking Rasmus "is it good?", consider the following.
   direction is fine), holistically and relative to the problem?
   Then I can decide to ship. Shipping is when CI and the review
   bots come in, and I can ask for more reviews (the PR ready, the
-  row parked to ship: `wt rd`). From there: red-check node.
+  row parked to ship: `wt rd`). From there: shipping node.
 - Not confident: is the design the problem? Back to the drawing board
   may be cheaper than more testing.
