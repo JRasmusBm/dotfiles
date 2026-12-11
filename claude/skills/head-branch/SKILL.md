@@ -25,19 +25,20 @@ helps or hurts.
 - A ticket's work (code, checks, builds, its branch and PR)
   happens in its child, built off base in its own worktree; head
   tells the child, or starts one with `wt` if none is live. Head's
-  own jobs are only landing shas on head and pushing it (unasked,
-  never handed to a child), restacks and routing tells: subagents
-  in head are for those, never for a child's ticket.
+  own job shrinks to routing tells: landing on head and restacks
+  are code, and subagents in head are for judgment only, never for
+  a child's ticket.
 - A child's change is picked onto head as soon as it loads: he
   reviews only what is on head, so nothing is "in review" before
   it's there. The cherry-pick into head is the child's task: it
   picks its commits onto a local branch off head's current tip,
   resolves any conflict, checks it loads and its tests pass, then
-  sends the sha (SendMessage to the head session). Only the head
-  session moves and pushes head, and only mechanically: it lands the
-  sha with `git merge --ff-only`, or replays it if head moved; a
-  conflict there goes back to the child with head's new tip. Head
-  never ports, resolves or checks a child's commits itself.
+  runs `head-status land <sha>` itself; the head session takes no
+  turn for it. Only that code moves head (queued on a per-head lock,
+  fast-forward or replay, push, stack restart); no session pushes
+  head by hand. A conflict exits 1 with head's new tip and files:
+  the child re-picks onto it. A second bounce prints `hotspot`: the
+  change likely can't ship alone (next bullet).
 - When a change can't ship alone (it needs another unshipped change,
   or half-exposes something), say so. Then ship them together, or
   ship one first.
@@ -73,7 +74,7 @@ has the full usage.
   child under STALLED, WAITING ON YOU (asks and OWNER REVIEW) and
   the board's sections (SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
   BLOCKED, SNOOZED, PAUSED), then ORPHANS, RESTACK CONFLICT or IN
-  BASE, STILL ON HEAD, and RESTACK DUE.
+  BASE, STILL ON HEAD, HOTSPOT, and RESTACK DUE.
 - Find X: `head-status <sel>` prints a card per match, batched.
   Selectors: a ticket (`ABC-12`, or a bare `12`), a group (`stalled`,
   `on-me`, `rd`, `rp`, `ra`, … as `wt` names the sections), `all`,
@@ -93,9 +94,11 @@ has the full usage.
   RESTACK CONFLICT.
 - ORPHANS are head commits with no ship path (no ticket, or one with
   no live child and no open PR; in-base ones the code restack
-  drops). RESTACK DUE (orphans or a restack conflict, the first
-  catch-up of the day) means spawn the orphan and restack
-  subagents that turn, in parallel, unasked. Per orphan it drops
+  drops). HOTSPOT: a child bounced twice landing, overlapping the
+  tickets it names. RESTACK DUE (orphans, a restack conflict or a
+  hotspot, the first catch-up of the day) means spawn the orphan
+  and restack subagents that turn, in parallel, unasked; a hotspot
+  goes to the restack one, to say ship together or one first. Per orphan it drops
   it (dead), hands it to the live child whose area it is (brief
   that child), or starts a new child for it. It returns
   `<sha> drop|<ticket>` lines; the restack applies them (drop, or
@@ -104,9 +107,8 @@ has the full usage.
   1. In its own worktree, on a side branch `<head>-restack`, rebase
      on base, applying the orphan lines and resolving the conflict;
      the result must load and its tests pass.
-  2. Report the sha. The head session, unasked, lands picks made
-     since onto it, then in head's worktree `git reset --hard <sha>`,
-     `git push --force-with-lease` and `dev restart`.
+  2. Run `head-status land <sha>` from that worktree: it replays
+     picks landed since onto head, or bounces with the files.
   A restack drops commits, never a child. A child leaves
   head-status only on `wt done` / `wt cancel`.
 - M-w on head shows `head-status --full all` as a launchd job last
@@ -145,7 +147,7 @@ to keep them:
 - Each change: a child ticket under the parent before its commit
   lands on head, one commit with a test, its subject naming that
   child. The child makes the commit on its local branch off head
-  and sends the sha; the head session lands it. A head commit
+  and lands it with `head-status land <sha>`. A head commit
   naming only the parent has no ship path:
   it looks shipped to anyone trying head, and never reaches prod.
 - Ship: `WT_NO_ATTACH=1 wt fix <child ticket url>`, cherry-pick onto

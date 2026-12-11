@@ -22,6 +22,20 @@
                                  an upstream, and `dev restart` its
                                  running stack. A conflict leaves head
                                  alone until head moves.
+  head-status land <sha>         run in a child: land <sha>, prepared
+                                 on a branch off head's tip, onto
+                                 head. Fast-forward, else replay its
+                                 commits onto head's current tip in
+                                 memory, then move head as restack
+                                 does. Queued: one per-head lock,
+                                 shared with restack, waited for up to
+                                 HEAD_LAND_WAIT (600) seconds. Refuses
+                                 a head worktree with uncommitted
+                                 changes or a git operation. Exits 1
+                                 on a conflict, naming head's tip and
+                                 the files to re-pick onto; a child's
+                                 second bounce in a row names the head
+                                 tickets it overlaps (HOTSPOT).
 
 Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
@@ -41,8 +55,9 @@ ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS (head commits not
 in base with no live ship path: no ticket, or a ticket with no live
 child and no open PR); then RESTACK CONFLICT (the code restack's
 conflict on this head tip) or IN BASE, STILL ON HEAD (commits base
-has, with the code restack's state); then RESTACK DUE, the only cue
-for agents: orphans or a restack conflict, shown until the day's
+has, with the code restack's state); HOTSPOT per child that bounced
+twice landing; then RESTACK DUE, the only cue for agents: orphans, a
+restack conflict or a hotspot, shown until the day's
 first overview outside `sync` (a .due-<head> stamp), so judgment
 waits for the morning's catch-up. A child stays listed
 until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
@@ -70,6 +85,7 @@ Stall limits: STALLS below (weekday time, as wt-cold counts it).
 
 import concurrent.futures as cf
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -696,6 +712,9 @@ def collect():
             'inbase': sum(c['inbase'] for c in commits),
             'tip': sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip(),
             'mark': read(cache_path(repo, f'.restack-{head}')),
+            'hotspots': {t: b for t, b in json.loads(read(cache_path(
+                repo, f'.bounces-{head}')) or '{}').items()
+                if b.get('n', 0) >= 2},
             'tickets': len([t for t in bytk if t])}
 
 
@@ -792,12 +811,18 @@ def overview(st):
         why = st['mark'] if mark[0] == 'skipped' else 'within a minute'
         print(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
               f'restack: {why}')
+    for t, b in sorted(st['hotspots'].items()):
+        print(cut(f'HOTSPOT {t}: bounced {b["n"]}× landing, overlaps '
+                  f'{", ".join(b.get("overlaps") or []) or "no ticket"}: '
+                  'can\'t ship alone?'))
     due = cache_path(st['repo'], f'.due-{st["head"]}')
     today = time.strftime('%Y-%m-%d', time.localtime(NOW))
-    if (conflict or st['orphans']) and read(due) < today:
+    if (conflict or st['orphans'] or st['hotspots']) and read(due) < today:
+        hot = len(st['hotspots'])
         print(f'RESTACK DUE: {len(st["orphans"])} orphans'
-              f'{", a restack conflict" if conflict else ""} → orphan and '
-              f'restack subagents')
+              f'{", a restack conflict" if conflict else ""}'
+              f'{f", {hot} hotspots" if hot else ""}'
+              f' → orphan and restack subagents')
         if not os.environ.get('HEAD_STATUS_SYNC'):
             write(due, today)
 
@@ -835,6 +860,11 @@ def card_body(st, c):
                               c['nf'] and f'needs focus: {c["nf"]}') if x]
     if board_bits:
         print('  ' + ' · '.join(board_bits))
+    hot = st['hotspots'].get(c['ticket'])
+    if hot:
+        print(f'  hotspot: bounced {hot["n"]}× landing, overlaps '
+              f'{", ".join(hot.get("overlaps") or []) or "no ticket"}: '
+              "can't ship alone?")
     cs = c['commits']
     if cs:
         out = [x for x in cs if not x['inbase']]
@@ -966,6 +996,7 @@ def sync_one(root, slug):
                   file=sys.stderr)
 
 
+LAND_WAIT = int(os.environ.get('HEAD_LAND_WAIT', 600))
 BUSY = ('rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'MERGE_HEAD',
         'REVERT_HEAD')
 
@@ -985,10 +1016,11 @@ def replay(hpath, onto, commits):
     tip = onto
     for c in commits:
         p = subprocess.run(['git', '-C', hpath, 'merge-tree', '--write-tree',
-                            f'--merge-base={c["sha"]}^', tip, c['sha']],
-                           capture_output=True, text=True)
-        tree = p.stdout.split('\n', 1)[0]
+                            '--name-only', f'--merge-base={c["sha"]}^', tip,
+                            c['sha']], capture_output=True, text=True)
+        tree, _, rest = p.stdout.partition('\n')
         if p.returncode:
+            c['files'] = rest.split('\n\n', 1)[0].split()
             return None, c
         if tree == sh('git', '-C', hpath, 'rev-parse',
                       f'{tip}^{{tree}}').strip():
@@ -1025,31 +1057,70 @@ def restack():
     commits = git_state(hpath, base, repo, head)
     if not any(c['inbase'] for c in commits):
         return
-    gd = sh('git', '-C', hpath, 'rev-parse', '--absolute-git-dir').strip()
     ag = agent(hpath)
-    why = 'a git operation in progress' if any(
-        os.path.exists(os.path.join(gd, b)) for b in BUSY) else \
-        'uncommitted changes' if sh('git', '-C', hpath, 'status',
-                                    '--porcelain', '-uno').strip() else \
-        'head session mid-turn' if ag and ag['mid'] and \
-        NOW - ag['last'] < STALLS['hung'][0] else ''
+    why = busy(hpath) or ('head session mid-turn' if ag and ag['mid'] and
+                          NOW - ag['last'] < STALLS['hung'][0] else '')
     if why:
         write(mark, f'skipped ({why}), retries every minute')
         return
-    keep = [c for c in commits if not c['inbase']]
-    onto = sh('git', '-C', hpath, 'rev-parse', base).strip()
-    new, bad = replay(hpath, onto, keep)
-    if bad:
-        write(mark, f'conflict {old} {bad["short"]} {bad["subj"]} '
-              f'on {base}')
-        return
-    if subprocess.run(['git', '-C', hpath, 'update-ref', '-m',
-                       'head-status restack', f'refs/heads/{branch}', new,
-                       old]).returncode:
-        return
+    with head_lock(repo, head, 0) as got:
+        if not got:
+            write(mark, 'skipped (a head-land holds the lock), retries '
+                  'every minute')
+            return
+        if sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip() != old:
+            return
+        keep = [c for c in commits if not c['inbase']]
+        onto = sh('git', '-C', hpath, 'rev-parse', base).strip()
+        new, bad = replay(hpath, onto, keep)
+        if bad:
+            write(mark, f'conflict {old} {bad["short"]} {bad["subj"]} '
+                  f'on {base}')
+            return
+        note = move_head(hpath, branch, old, new, 'head-status restack')
+        if note:
+            write(mark, f'restacked {old[:9]} → {new[:9]}, '
+                  f'{len(commits) - len(keep)} commits dropped{note}')
+
+
+def busy(hpath):
+    """Why head's worktree can't be reset now, or ''."""
+    gd = sh('git', '-C', hpath, 'rev-parse', '--absolute-git-dir').strip()
+    return 'a git operation in progress' if any(
+        os.path.exists(os.path.join(gd, b)) for b in BUSY) else \
+        'uncommitted changes' if sh('git', '-C', hpath, 'status',
+                                    '--porcelain', '-uno').strip() else ''
+
+
+@contextlib.contextmanager
+def head_lock(repo, head, wait):
+    """The per-head lock head-land and restack share: yields whether
+    it was taken within `wait` seconds."""
+    fn = cache_path(repo, f'.lock-{head}')
+    os.makedirs(os.path.dirname(fn), exist_ok=True)
+    with open(fn, 'w') as fh:
+        end = time.time() + wait
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() >= end:
+                    yield False
+                    return
+                time.sleep(0.5)
+        yield True
+
+
+def move_head(hpath, branch, old, new, why):
+    """Move head old → new (compare-and-swap), reset its worktree, push
+    with lease if it has an upstream, restart a running stack. Returns
+    a note of what followed, or None when head moved meanwhile."""
+    if subprocess.run(['git', '-C', hpath, 'update-ref', '-m', why,
+                       f'refs/heads/{branch}', new, old]).returncode:
+        return None
     sh('git', '-C', hpath, 'reset', '-q', '--hard', new)
-    note = f'restacked {old[:9]} → {new[:9]}, ' \
-        f'{len(commits) - len(keep)} commits dropped'
+    note = ''
     if sh('git', '-C', hpath, 'rev-parse', '-q', '--verify',
           f'refs/remotes/origin/{branch}').strip():
         p = subprocess.run(['git', '-C', hpath, 'push', '-q',
@@ -1058,12 +1129,89 @@ def restack():
         note += ', push failed' if p.returncode else ', pushed'
     s = dev_session(hpath)
     if s:
+        gd = sh('git', '-C', hpath, 'rev-parse',
+                '--absolute-git-dir').strip()
         with open(os.path.join(gd, 'head-restack-dev.log'), 'w') as log:
             subprocess.Popen(['dev', 'restart'], cwd=hpath,
                              env=dict(os.environ, DEV_SESSION=s),
                              stdout=log, stderr=log, start_new_session=True)
         note += f', restarting {s}\'s stack'
-    write(mark, note)
+    return note
+
+
+def land(ref):
+    """Land a child's sha, prepared on a branch off head's tip, onto
+    head: fast-forward, else replay its commits onto head's current
+    tip. A conflict exits 1 naming head's tip and the files, counting
+    the child's bounces; the second names the head tickets it
+    overlaps."""
+    root, repo, head, base, _ = locate()
+    hpath = os.path.join(root, '.worktrees', head)
+    slug = os.path.basename(sh('git', 'rev-parse',
+                               '--show-toplevel').strip())
+    ticket = ticket_of(slug) if slug != head else None
+    sha = sh('git', 'rev-parse', '-q', '--verify',
+             f'{ref}^{{commit}}').strip()
+    if not sha:
+        sys.exit(f'head-land: {ref} is no commit')
+    branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
+    if not branch:
+        sys.exit(f'head-land: {head} is on no branch')
+    with head_lock(repo, head, LAND_WAIT) as got:
+        if not got:
+            sys.exit(f'head-land: {head} stayed locked {LAND_WAIT}s, '
+                     'retry')
+        why = busy(hpath)
+        if why:
+            sys.exit(f'head-land: {head} has {why}: head left alone, '
+                     'retry once it is clean')
+        old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+        if not subprocess.run(['git', 'merge-base', '--is-ancestor', sha,
+                               old]).returncode:
+            print(f'already on head: {old[:11]}')
+            return
+        if not subprocess.run(['git', 'merge-base', '--is-ancestor', old,
+                               sha]).returncode:
+            new = sha
+        else:
+            mb = sh('git', 'merge-base', sha, old).strip()
+            cs = [{'sha': ln[:40], 'short': ln[:11], 'subj': ln[41:]}
+                  for ln in sh('git', 'log', '--reverse', '--no-merges',
+                               '--format=%H %s', f'{mb}..{sha}'
+                               ).splitlines()]
+            new, bad = replay(hpath, old, cs)
+            if bad:
+                bounce(repo, head, ticket, hpath, base, old, bad)
+                sys.exit(1)
+        note = move_head(hpath, branch, old, new, f'head-land {slug}')
+        if note is None:
+            sys.exit(f'head-land: {head} moved meanwhile, retry')
+    fn = cache_path(repo, f'.bounces-{head}')
+    bs = json.loads(read(fn) or '{}')
+    if bs.pop(ticket, None):
+        write(fn, json.dumps(bs))
+    print(f'landed {new[:11]} on {head}{note}')
+
+
+def bounce(repo, head, ticket, hpath, base, tip, bad):
+    files = bad.get('files') or []
+    print(f'conflict: {bad["short"]} {bad["subj"]}', file=sys.stderr)
+    print(f'head is now {tip}: re-pick onto it', file=sys.stderr)
+    print('files: ' + ' '.join(files), file=sys.stderr)
+    if not ticket:
+        return
+    fn = cache_path(repo, f'.bounces-{head}')
+    bs = json.loads(read(fn) or '{}')
+    b = bs.setdefault(ticket, {'n': 0})
+    b['n'] += 1
+    if b['n'] >= 2:
+        subj = sh('git', '-C', hpath, 'log', '--format=%s',
+                  f'{base}..{tip}', '--', *files).splitlines()
+        ts = sorted({t for t in map(ticket_of, subj) if t and t != ticket})
+        b['overlaps'] = ts
+        print(f'hotspot: can\'t-ship-alone? overlaps '
+              f'{", ".join(ts) or "no ticket"}', file=sys.stderr)
+    write(fn, json.dumps(bs))
 
 
 def sync():
@@ -1091,6 +1239,9 @@ def main():
         return
     if args == ['restack']:
         restack()
+        return
+    if len(args) == 2 and args[0] == 'land':
+        land(args[1])
         return
     full = '--full' in args
     args = [a for a in args if a != '--full']
