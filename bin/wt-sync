@@ -82,10 +82,12 @@ fi
 # deduped and wt-tell ends a w8 once told (or skips one pending).
 # Only a deadline in (last run, now] is fresh: it alone triggers the
 # overdue ping below, so an old row doesn't re-ping every minute. A
-# `wt w8 --on` row (7th column, its PR event) has no earlier trigger:
-# its deadline is the event's ceiling, 3x its p90 capped at 55m, so the
-# `$3 <= b` filter below holds it until then, and wt-pr-watch's tell on
-# the event ends it before. Re-running `wt w8 --on` keeps that row's start and
+# `wt w8 --on ci|cr` row (7th column, its PR event) has no earlier
+# trigger: its deadline is the event's ceiling, 3x its p90 capped at
+# 55m, so the `$3 <= b` filter below holds it until then, and
+# wt-pr-watch's tell on the event ends it before. A `merge` or `deploy`
+# one has no deadline (empty 3rd column): never told here, it ends on
+# its event alone. Re-running `wt w8 --on` keeps that row's start and
 # ceiling, so the ceiling is never pushed out. Its overdue tell (key
 # w8over:) marks the row told (8th column) instead of ending it: it is
 # skipped here from then on, and wt-cold keeps it STALLED.

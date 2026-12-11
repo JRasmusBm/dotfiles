@@ -38,7 +38,8 @@ if test -f "$_cfg.waiting"; then
       if (substr($3, 1, 10) != substr(now, 1, 10)) t = substr($3, 6, 5) " " t
       w = $4
       if (length(w) > n) w = substr(w, 1, n - 1) "…"
-      if ($3 <= now) print "#[fg=red]w8 overdue " t " " w " "
+      if ($3 == "") print "#[fg=#5fafd7]w8 " w " "
+      else if ($3 <= now) print "#[fg=red]w8 overdue " t " " w " "
       else print "#[fg=#5fafd7]w8 " t " " w " "
       exit
     }' "$_cfg.waiting")"

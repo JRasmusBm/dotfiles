@@ -5,10 +5,11 @@ hour after my last turn hits a cold prompt cache and costs about 2x,
 so pick by what ends the wait, not by a safe margin:
 
 - Nothing needs me → end the turn.
-- An event (CI while shipping, a merge, a deploy) → `wt w8 --on
-  <event>:#N`, or end the turn and let that event's tell wake me. A
-  draft's CI is no wait: what would I check myself instead
-  (is-it-good node)?
+- An event of a PR I'm shipping (its CI or review, a merge, a
+  deploy) → `wt w8 --on <event>:#N`, only while shipping; or end the
+  turn and let that event's tell wake me. CI or a review before
+  shipping is no wait: what would I check myself instead (is-it-good
+  node)?
 - A check-back within the hour (a bot reply, a backfill) → `wt w8
   <deadline> "<what>"`, under 55 minutes. The deadline is when it
   should be over; `<what>` names the event, not the step after it:

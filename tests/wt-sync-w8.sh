@@ -4,7 +4,8 @@
 # bin/wt-sync and the told-key check in bin/wt-tell (RAS-27: every
 # overdue w8 not yet told is told, old ones too; only a deadline since
 # the last run triggers the wt-cold --overdue ping; RAS-158: a `wt w8
-# --on <event>:#N` row lapses only at its ceiling, 3x the event's p90).
+# --on <event>:#N` row lapses only at its ceiling, 3x the event's p90;
+# RAS-179: a `merge` or `deploy` one has none: never told, WAITING).
 # Nothing real is
 # touched: LOCAL_CONFIG and the repos are a temp dir, every command
 # they call (tmux and notify too) is a logging fake first on PATH. BIN
@@ -131,6 +132,8 @@ git -C "$_t/wr" worktree add -q -b fix/w "$_t/wr/.worktrees/w"
 printf '#!/bin/sh\nexit 1\n' > "$FAKE/bin/pr-push-check"
 chmod +x "$FAKE/bin/pr-push-check"
 _wf="$_w8/wr.waiting"
+# ci and cr are waited on only while shipping.
+printf '%s\n' '# SHIPPING' w > "$_w8/wr"
 (cd "$_t/wr/.worktrees/w" && PATH="$_path" "$_bin/wt" w8 --on ci:7) 2>/dev/null
 check 'the row carries its event, #-normalised' \
   'awk -F "\t" '"'"'$1 == "w" && $7 == "ci:#7" && $4 == "CI on #7"'"'"' \
@@ -170,6 +173,19 @@ _wt8 --on ci:#9
 check 'another PR replaces it' \
   'awk -F "\t" '"'"'$7 == "ci:#9"'"'"' "$_wf" | grep -q .'
 rm -f "$_wf"
+
+echo '# RAS-179: a merge or deploy wait has no deadline: never told'
+_wt8 --on deploy:#7
+check 'deploy: empty deadline, its event kept' \
+  'awk -F "\t" '"'"'$1 == "w" && $3 == "" && $7 == "deploy:#7"'"'"' \
+    "$_wf" | grep -q .'
+_row nodl "" 950 | sed 's/$/	merge:#7/' > "$_w8/ice.waiting"
+_ago 10H > "$LOCAL_CONFIG/wt-w8-stamp"; : > "$_ub"
+sync
+check 'wt-sync tells neither' \
+  'test "$(queued nodl)$(queuedo nodl)$(queued w)$(queuedo w)" = 0000'
+check 'and pings no overdue' '! cold'
+rm -f "$_wf" "$_w8/ice.waiting"
 
 echo '# wt-tell: a told w8 key whose row lingers'
 _r="$_t/r/ice/.worktrees/old"
@@ -298,6 +314,31 @@ ok = it['state'] == 'STALLED' and it.get('since') == dl \
 print(('ok   ' if ok else 'FAIL ') + 'told row: STALLED, original start')
 sys.exit(not ok)
 PY
+echo '# RAS-179: wt-cold counts a wait with no deadline WAITING'
+printf 'nodl\tb/nodl\t\twhat nodl\t950\t\tdeploy:#9\n' \
+  > "$_t/nodl.waiting"
+BIN="$_bin" WF="$_t/nodl.waiting" python3 - <<'PY' || _fail=1
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader(
+    'wt_cold', os.path.join(os.environ['BIN'], 'wt-cold'))
+spec = importlib.util.spec_from_loader('wt_cold', loader)
+w = importlib.util.module_from_spec(spec)
+loader.exec_module(w)
+b = w.Board.__new__(w.Board)
+b.repo, b.root = 'r', '/'
+b.snoozed, b.focus, b.claude, b.inbox = {}, {}, [], []
+b.prs, b.open, b.blocked, b.slug_of = {}, [], {}, {'b/nodl': 'nodl'}
+b.waiting = {r[0]: r for r in w.tsv(os.environ['WF'])}
+it = dict(repo='r', root='/', sec='SHIPPING', branch='b/nodl',
+          slug='nodl', path='/')
+b.items = {'nodl': it}
+w.judge(b, it, {})
+ok = it['state'] == 'WAITING' and 'overdue' not in it['why'] \
+    and not it.get('w8')
+print(('ok   ' if ok else 'FAIL ') + 'no deadline: WAITING, never overdue')
+sys.exit(not ok)
+PY
+
 echo '# the event'"'"'s ending tell (w8: key) removes the told row'
 echo "$_r	w8:cr1:800" >> "$LOCAL_CONFIG/wt-told"
 _run "$_r" w8:cr1:800 m p >/dev/null 2>&1

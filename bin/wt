@@ -130,10 +130,11 @@ _board_has_section() {
 }
 
 # What each waiting worktree waits on and until when (`wt w8`):
-# slug<TAB>branch<TAB>deadline (YYYY-MM-DDTHH:MM)<TAB>what<TAB>start
-# <TAB>main checkout<TAB>event (`ci:#N`, `--on`; empty or absent on a
-# timed wait). wt-sync reads the checkout to tell the agent at the
-# deadline, so a repo outside its list is told too.
+# slug<TAB>branch<TAB>deadline (YYYY-MM-DDTHH:MM; empty on a `merge` or
+# `deploy` event: none)<TAB>what<TAB>start<TAB>main checkout<TAB>event
+# (`ci:#N`, `--on`; empty or absent on a timed wait). wt-sync reads the
+# checkout to tell the agent at the deadline, so a repo outside its
+# list is told too.
 _waiting_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).waiting"
 }
@@ -1552,28 +1553,28 @@ _wt_snooze() {
 
 # The current worktree waits on <what> (a deploy, CI, a review, a
 # colleague's answer) until <when>: a duration (`1h`, `30m`, `+2
-# hours`) or a time (`15:30`, `tomorrow 9am`). `--on <event>:#N` waits
-# on PR #N's event instead (ci, cr, merge, deploy; <what> defaults to
-# it): it ends on the event, and its deadline is a ceiling of 3x that
-# event's p90 (_w8_p90), at most 55 minutes. A deadline past 55
+# hours`) or a time (`15:30`, `tomorrow 9am`). A deadline past 55
 # minutes is refused: the prompt cache lives an hour, and an agent
-# woken after it pays about 2x to rewrite its context. A draft PR's
-# `ci` is refused too: nothing tells it. On a row under # READY TO DEPLOY or
-# # SHIPPING, wt-pr-watch tells the agent on CI green (`ci`) and on a
-# CodeRabbit review of the head with no new threads (`cr`), and that
-# tell ends the wait; elsewhere only its ceiling tells; a `merge` one (the ship queue
-# has it) parks the row under # SHIPPING, ticket Ready to deploy, and
-# `wt merged` ends it and moves the row on;
-# a `deploy` one ends on `wt w8 done`, else its ceiling. Until then
-# `wt-cold` counts it WAITING and sends no stalled ping. Within a
-# minute of the deadline, at any hour and after a reboot too, wt-sync
-# tells its agent to check now (wt-tell, retried); until that lands
-# the row is STALLED with "overdue: <what>" (wt-cold --overdue, listed
-# repos). `wt w8 done` (the event arrived), `ip`, `rt`, `rd`, `rp`,
-# `ra`, `sz`, `done`, `rm` and its deadline tell end the wait; any
-# other tell leaves it open and reminds the agent of it. A wait on CI
-# or a review is refused while the branch's PR conflicts with its base
-# (pr-push-check).
+# woken after it pays about 2x to rewrite its context. `--on
+# <event>:#N` waits on PR #N's event instead (<what> defaults to it):
+# - `ci`, `cr`: only on a row under # READY TO DEPLOY or # SHIPPING,
+#   the only rows wt-pr-watch tells on CI green (`ci`) or on a
+#   CodeRabbit review of the head with no new threads (`cr`); that
+#   tell ends the wait. Elsewhere refused: nothing tells it. Its
+#   ceiling is 3x the event's p90 (_w8_p90), at most 55 minutes.
+# - `merge` (the ship queue has it): parks the row under # SHIPPING,
+#   ticket Ready to deploy; `wt merged` ends it and moves the row on.
+# - `deploy`: `wt w8 done` ends it, after the deployed tell.
+# A `merge` or `deploy` wait has no deadline: it ends only on its
+# event. Until then `wt-cold` counts it WAITING and sends no stalled
+# ping. Within a minute of a deadline, at any hour and after a reboot
+# too, wt-sync tells its agent to check now (wt-tell, retried); until
+# that lands the row is STALLED with "overdue: <what>" (wt-cold
+# --overdue, listed repos). `wt w8 done` (the event arrived), `ip`,
+# `rt`, `rd`, `rp`, `ra`, `sz`, `done`, `rm` and its deadline tell end
+# the wait; any other tell leaves it open and reminds the agent of it.
+# A wait on CI or a review is refused while the branch's PR conflicts
+# with its base (pr-push-check).
 _wt_w8() {
   _require_worktree
   _self="$(basename "$(git rev-parse --show-toplevel)")"
@@ -1590,15 +1591,22 @@ _wt_w8() {
       echo "wt: usage: wt w8 --on ci|cr|merge|deploy:#N [\"<what>\"]" >&2
       exit 1
     fi
-    if test "${_on%%:*}" = ci && test "$(gh pr view "${_on#*#}" \
-      --json isDraft -q .isDraft 2>/dev/null)" = true; then
-      echo "wt: #${_on#*#} is a draft: its CI isn't waited on (nothing" \
-        "tells it). End the turn" >&2
-      exit 1
-    fi
-    _ceil=$(( 3 * $(_w8_p90 "${_on%%:*}") ))
-    test "$_ceil" -le 55 || _ceil=55
-    set -- "+$_ceil minutes" "${3:-$(_w8_what "$_on")}"
+    case "$_on" in
+      ci:*|cr:*)
+        case "$(_board_section "$(git branch --show-current)" "$_self")" in
+          SHIPPING|'READY TO DEPLOY') ;;
+          *)
+            echo "wt: not shipping (# READY TO DEPLOY or # SHIPPING), so" \
+              "nothing tells $_on: end the turn" >&2
+            exit 1
+            ;;
+        esac
+        _ceil=$(( 3 * $(_w8_p90 "${_on%%:*}") ))
+        test "$_ceil" -le 55 || _ceil=55
+        set -- "+$_ceil minutes" "${3:-$(_w8_what "$_on")}"
+        ;;
+      *) set -- - "${3:-$(_w8_what "$_on")}" ;;
+    esac
   fi
   if test -z "${1:-}" || test -z "${2:-}"; then
     echo "wt: usage: wt w8 <1h|30m|15:30|...> \"<what>\"" \
@@ -1623,24 +1631,11 @@ _wt_w8() {
       "until you bring it in (draft: rebase; ready: merge) and push" >&2
     exit 1
   fi
-  _w8_in="$(echo "$1" | sed -E 's/^\+?([0-9]+) ?h$/+\1 hours/;
-    s/^\+?([0-9]+) ?m$/+\1 minutes/')"
-  _until="$(gdate -d "$_w8_in" +%FT%H:%M 2>/dev/null)" || _until=""
-  if test -z "$_until"; then
-    echo "wt: can't read '$1' as a duration or time" >&2
-    exit 1
-  fi
-  if test "$(gdate -d "$_until" +%s)" -le "$(date +%s)"; then
-    echo "wt: $(echo "$_until" | tr T ' ') is not in the future" >&2
-    exit 1
-  fi
-  if test "$(gdate -d "$_until" +%s)" -gt "$(( $(date +%s) + 55 * 60 ))"
-  then
-    echo "wt: $(echo "$_until" | tr T ' ') is over 55m away: woken past" \
-      "the hour-long prompt cache, you'd pay ~2x. A date or time:" \
-      "wt sz <when>; an event: wt w8 --on <event>; else end the turn" >&2
-    exit 1
-  fi
+  _until=""
+  case "$_on" in
+    merge:*|deploy:*) ;;
+    *) _until="$(_w8_until "$1")" || exit 1 ;;
+  esac
   case "$_on" in
     merge:*)
       _branch="$(git branch --show-current)"
@@ -1655,9 +1650,12 @@ _wt_w8() {
   # would hide a PR stuck on it for days.
   if test -n "$_on" && test -f "$(_waiting_file)"; then
     _kept="$(awk -F '\t' -v s="$_self" -v e="$_on" \
-      '$1 == s && $7 == e { print $3; exit }' "$(_waiting_file)")"
+      '$1 == s && $7 == e { print "=" $3; exit }' "$(_waiting_file)")"
     if test -n "$_kept"; then
-      if ! test "$_kept" \> "$(date +%FT%H:%M)"; then
+      _kept="${_kept#=}"
+      if test -z "$_kept"; then
+        echo "wt: already waiting on $_on (no ceiling), kept" >&2
+      elif ! test "$_kept" \> "$(date +%FT%H:%M)"; then
         echo "wt: $_on still overdue since" \
           "$(echo "${_kept#*T}"); Rasmus is pinged"
       else
@@ -1672,11 +1670,37 @@ _wt_w8() {
     "$(git branch --show-current)" "$_until" \
     "$(printf '%s' "$2" | tr '\t\n' '  ')" "$(date +%s)" "$(_main_root)" \
     "$_on" >> "$(_waiting_file)"
-  if test -n "$_on"; then
+  if test -z "$_until"; then
+    echo "wt: waiting on $2 (no ceiling: it ends on the event)" >&2
+  elif test -n "$_on"; then
     echo "wt: waiting on $2 (ceiling $(echo "$_until" | tr T ' '))" >&2
   else
     echo "wt: waiting on $2 until $(echo "$_until" | tr T ' ')" >&2
   fi
+}
+
+# $1 (a duration or time) as YYYY-MM-DDTHH:MM, refused unless it is
+# in the future and at most 55 minutes away.
+_w8_until() {
+  _w8_in="$(echo "$1" | sed -E 's/^\+?([0-9]+) ?h$/+\1 hours/;
+    s/^\+?([0-9]+) ?m$/+\1 minutes/')"
+  _wu="$(gdate -d "$_w8_in" +%FT%H:%M 2>/dev/null)" || _wu=""
+  if test -z "$_wu"; then
+    echo "wt: can't read '$1' as a duration or time" >&2
+    return 1
+  fi
+  if test "$(gdate -d "$_wu" +%s)" -le "$(date +%s)"; then
+    echo "wt: $(echo "$_wu" | tr T ' ') is not in the future" >&2
+    return 1
+  fi
+  if test "$(gdate -d "$_wu" +%s)" -gt "$(( $(date +%s) + 55 * 60 ))"
+  then
+    echo "wt: $(echo "$_wu" | tr T ' ') is over 55m away: woken past" \
+      "the hour-long prompt cache, you'd pay ~2x. A date or time:" \
+      "wt sz <when>; an event: wt w8 --on <event>; else end the turn" >&2
+    return 1
+  fi
+  echo "$_wu"
 }
 
 # Minutes by which 9 in 10 of a PR event come (12-08 sample): CI 22

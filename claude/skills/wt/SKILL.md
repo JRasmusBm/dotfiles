@@ -35,17 +35,18 @@ agent. One tmux server, `default`, holds every session: never
 - Which wait: the flow skill's waiting node. `wt rb
   <worktree|ticket|#pr>` (never free text: nothing lifts it; a PR or
   a worktree's PR lifts it when it merges, closes or another PR
-  carries it), `wt w8 --on ci|cr|merge|deploy:#N` (my PR's event:
-  on a READY TO DEPLOY or SHIPPING row, wt-pr-watch's tell on CI
-  green or a CodeRabbit review with no new threads ends it, elsewhere
-  only its ceiling; wt-pr-watch tells nothing before shipping, and
-  `--on ci` on a draft is refused; `wt merged` a merge, `wt w8 done`
-  a deploy; overdue past its ceiling, 3x its p90 at most 55m; a
-  merge wait, the one once a ship queue has the PR, parks the row
-  under SHIPPING), `wt w8 <estimate> "<what>"` (55m at most: past
-  the hour-long prompt cache a wake costs ~2x; never for a shipping
-  PR; `wt w8 done` when it arrives; other tells don't end it), `wt
-  sz <when>` (a date or time; nothing else schedules a wake-up).
+  carries it), `wt w8 --on ci|cr|merge|deploy:#N` (my PR's event,
+  only while shipping: `ci`/`cr` only on a READY TO DEPLOY or
+  SHIPPING row, refused elsewhere as nothing tells them there;
+  wt-pr-watch's tell on CI green or a CodeRabbit review with no new
+  threads ends it, else overdue past its ceiling, 3x its p90 at most
+  55m; `merge`/`deploy` have no ceiling: `wt merged` ends a merge,
+  `wt w8 done` a deploy; a merge wait, the one once a ship queue has
+  the PR, parks the row under SHIPPING), `wt w8 <estimate> "<what>"`
+  (55m at most: past the hour-long prompt cache a wake costs ~2x;
+  never for a shipping PR; `wt w8 done` when it arrives; other tells
+  don't end it), `wt sz <when>` (a date or time; nothing else
+  schedules a wake-up).
 - My next step needs real focus (manual setup, a direction check):
   `wt fx "<what I must do>"`.
 - Park: `wt rt` team review, `wt rd` ready to deploy (shipping), `wt rp` prod
