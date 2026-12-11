@@ -83,9 +83,9 @@ fi
 # Only a deadline in (last run, now] is fresh: it alone triggers the
 # overdue ping below, so an old row doesn't re-ping every minute. A
 # `wt w8 --on` row (7th column, its PR event) has no earlier trigger:
-# its deadline is the event's ceiling, 3x its p90, so the `$3 <= b`
-# filter below holds it until then, and wt-pr-watch's tell on the event
-# ends it before. Re-running `wt w8 --on` keeps that row's start and
+# its deadline is the event's ceiling, 3x its p90 capped at 55m, so the
+# `$3 <= b` filter below holds it until then, and wt-pr-watch's tell on
+# the event ends it before. Re-running `wt w8 --on` keeps that row's start and
 # ceiling, so the ceiling is never pushed out. Its overdue tell (key
 # w8over:) marks the row told (8th column) instead of ending it: it is
 # skipped here from then on, and wt-cold keeps it STALLED.
@@ -114,7 +114,7 @@ _w8_all="$(test -z "$_w8_files" || W8_REPOS="$_repos" \
       kind = $7 == "" ? "w8" : "w8over"
       by = $7 == "" ? "expected by" : "its ceiling"
       e = $7 == "" ? "deadline passed" : "--on " $7 " hit its ceiling " \
-        "(3x its p90) with no tell of the event"
+        "(3x its p90, at most 55m) with no tell of the event"
       printf "%d\t%s/.worktrees/%s\t%s:%s:%s\tOverdue: %s waited on %s " \
         "(%s %s)\t%s Your wt w8 %s: you waited on %s, %s %s. Check " \
         "on it now. If it arrived, carry on (wt ip). If not, find out " \

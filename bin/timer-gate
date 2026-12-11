@@ -14,7 +14,7 @@
 
 set -e
 
-_reason='Hand-rolled timers are blocked: waiting on something (CI, a deploy, a reply) -> `wt w8 <deadline> "<what>"`; know when you want to wake up -> `wt sz <when>`; waiting on your own command -> run it with run_in_background: true and act on its exit notification. Nothing else schedules a wake-up.'
+_reason='Hand-rolled timers are blocked. Nothing needs you -> end the turn; a shipping PR'"'"'s event (CI, merge, deploy) -> `wt w8 --on <event>:#N`, or end the turn and let its tell wake you; a check-back within the hour -> `wt w8 <under 55m> "<what>"`; a date or time -> `wt sz <when>`; your own command -> run it with run_in_background: true and act on its exit notification. Nothing else schedules a wake-up.'
 
 _hook() {
   jq -c --arg reason "$_reason" '

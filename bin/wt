@@ -1555,7 +1555,10 @@ _wt_snooze() {
 # hours`) or a time (`15:30`, `tomorrow 9am`). `--on <event>:#N` waits
 # on PR #N's event instead (ci, cr, merge, deploy; <what> defaults to
 # it): it ends on the event, and its deadline is a ceiling of 3x that
-# event's p90 (_w8_p90). On a row under # READY TO DEPLOY or
+# event's p90 (_w8_p90), at most 55 minutes. A deadline past 55
+# minutes is refused: the prompt cache lives an hour, and an agent
+# woken after it pays about 2x to rewrite its context. A draft PR's
+# `ci` is refused too: nothing tells it. On a row under # READY TO DEPLOY or
 # # SHIPPING, wt-pr-watch tells the agent on CI green (`ci`) and on a
 # CodeRabbit review of the head with no new threads (`cr`), and that
 # tell ends the wait; elsewhere only its ceiling tells; a `merge` one (the ship queue
@@ -1587,8 +1590,15 @@ _wt_w8() {
       echo "wt: usage: wt w8 --on ci|cr|merge|deploy:#N [\"<what>\"]" >&2
       exit 1
     fi
-    set -- "+$(( 3 * $(_w8_p90 "${_on%%:*}") )) minutes" \
-      "${3:-$(_w8_what "$_on")}"
+    if test "${_on%%:*}" = ci && test "$(gh pr view "${_on#*#}" \
+      --json isDraft -q .isDraft 2>/dev/null)" = true; then
+      echo "wt: #${_on#*#} is a draft: its CI isn't waited on (nothing" \
+        "tells it). End the turn" >&2
+      exit 1
+    fi
+    _ceil=$(( 3 * $(_w8_p90 "${_on%%:*}") ))
+    test "$_ceil" -le 55 || _ceil=55
+    set -- "+$_ceil minutes" "${3:-$(_w8_what "$_on")}"
   fi
   if test -z "${1:-}" || test -z "${2:-}"; then
     echo "wt: usage: wt w8 <1h|30m|15:30|...> \"<what>\"" \
@@ -1622,6 +1632,13 @@ _wt_w8() {
   fi
   if test "$(gdate -d "$_until" +%s)" -le "$(date +%s)"; then
     echo "wt: $(echo "$_until" | tr T ' ') is not in the future" >&2
+    exit 1
+  fi
+  if test "$(gdate -d "$_until" +%s)" -gt "$(( $(date +%s) + 55 * 60 ))"
+  then
+    echo "wt: $(echo "$_until" | tr T ' ') is over 55m away: woken past" \
+      "the hour-long prompt cache, you'd pay ~2x. A date or time:" \
+      "wt sz <when>; an event: wt w8 --on <event>; else end the turn" >&2
     exit 1
   fi
   case "$_on" in

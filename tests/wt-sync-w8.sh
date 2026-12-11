@@ -135,10 +135,10 @@ _wf="$_w8/wr.waiting"
 check 'the row carries its event, #-normalised' \
   'awk -F "\t" '"'"'$1 == "w" && $7 == "ci:#7" && $4 == "CI on #7"'"'"' \
     "$_wf" | grep -q .'
-check 'its deadline is 3x the CI p90 (66 min) away' \
+check 'its deadline is the 55 min cap (3x the CI p90 is 66)' \
   '_d="$(cut -f3 "$_wf")"
-   test "$_d" = "$(date -v+66M +%FT%H:%M)" \
-     || test "$_d" = "$(date -v+65M +%FT%H:%M)"'
+   test "$_d" = "$(date -v+55M +%FT%H:%M)" \
+     || test "$_d" = "$(date -v+54M +%FT%H:%M)"'
 (cd "$_t/wr/.worktrees/w" && PATH="$_path" "$_bin/wt" w8 --on cr:#7 "CR, #7") \
   2>/dev/null
 check 'a new one replaces it, with its own what' \
