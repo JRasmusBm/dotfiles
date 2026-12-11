@@ -206,6 +206,28 @@ check 'and its card shows it' \
 check "one its session moved past, or another head's, is gone" \
   '! grep -q "seen already\|another head" "$_t/ping"'
 rm "$_w/app.pings"
+printf 'abc-6-hung\tabc-1-head\t%s\treport\tdone\tgreen, jrb tries it
+abc-5-live\tabc-1-head\t%s\treport\tlive\tdeployed fine\n' \
+  "$(date +%s)" "$(date +%s)" > "$_w/app.pings"
+HEAD_STATUS_SYNC=1 head-status > "$_t/rep0" 2>&1
+head-status > "$_t/rep1" 2>&1
+head-status > "$_t/rep2" 2>&1
+head-status abc-5 > "$_t/repc" 2>&1
+check "a child's report to head shows under REPORTS" \
+  'awk "/^[A-Z]/ { on = index(\$0, \"REPORTS\") == 1 } on" "$_t/rep1" \
+   | grep -q "ABC-5 .*live: deployed fine"'
+check 'one naming him waits on the head, even mid-turn' \
+  'awk "/^[A-Z]/ { on = index(\$0, \"WAITING ON YOU\") == 1 } on" \
+   "$_t/rep1" | grep -q "ABC-6 .*report: green, jrb tries it"'
+check 'one without an ask does not' \
+  '! awk "/^[A-Z]/ { on = index(\$0, \"WAITING ON YOU\") == 1 } on" \
+   "$_t/rep1" | grep -q "ABC-5"'
+check 'sync leaves them unread; the next overview has read them' \
+  'grep -q "^REPORTS" "$_t/rep0" && ! grep -q "^REPORTS" "$_t/rep2" &&
+   ! grep -q "report: green" "$_t/rep2"'
+check 'its card keeps the newest' \
+  'grep -q "^  report .* ago: live: deployed fine" "$_t/repc"'
+rm "$_w/app.pings"
 head-status --full abc-5 > "$_t/full" 2>&1
 check '--full prints overview and cards' \
   'grep -q "^SHIPPING" "$_t/full" && grep -q "^## ABC-5" "$_t/full"'

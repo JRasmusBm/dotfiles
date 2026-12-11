@@ -807,8 +807,8 @@ _wt_open() {
 # head off` unmarks it, children too). A `wt fix|feat` run in a
 # head's worktree records the new one as its child (<repo>.children:
 # child<TAB>head): `notify` keeps the child's pings out of my inbox
-# for `head-status` to show the head (RAS-182), and `wt-cold` tells
-# the head its stalls (RAS-142).
+# and `wt-tell` its tells to the head out of the head's turns, for
+# `head-status` to show the head (RAS-182), stalls included.
 _heads_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).heads"
 }
@@ -892,8 +892,9 @@ overview, documents, milestones and issues."
       ;;
   esac
   if test -n "$_prompt" && test -n "$_head"; then
-    _prompt="$_prompt Head branch $_head started you: your pings reach \
-its agent, not Rasmus, so ask it what you would ask him."
+    _prompt="$_prompt Head branch $_head started you: your pings and \
+wt-tells reach its agent's head-status, not Rasmus, so ask it what you \
+would ask him; it answers on its next run."
   fi
 
   _root="$(_main_root)"

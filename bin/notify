@@ -48,7 +48,7 @@ esac
 # in <repo>.pings (child head epoch class title message), the newest,
 # for 14 days; head-status shows it until the child's session moves
 # past it. An fyi needs nothing, so none. Not env (machine-wide:
-# mine), stalled (`wt-cold` tells the head itself) or step; and mine
+# mine), stalled (head-status marks the row itself) or step; and mine
 # as before when the head's worktree is gone.
 case "$_class:${NOTIFY_NO_HEAD:-}" in env:*|stalled:*|step:*|*:1) ;; *)
   _head="$(awk -F '\t' -v s="${_wt:-}" '$1 == s { h = $2 } END { print h }' \

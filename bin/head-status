@@ -59,7 +59,8 @@ ticket with no live child and no open PR); then RESTACK CONFLICT (the
 code restack's
 conflict on this head tip) or IN BASE, STILL ON HEAD (commits base
 has, with the code restack's state); HOTSPOT per child that bounced
-twice landing; then JUDGMENT DUE, the only cue for agents: orphans
+twice landing; REPORTS, children's tells to head not yet shown; then
+JUDGMENT DUE, the only cue for agents: orphans
 (→ orphan subagent), a restack conflict or a hotspot (→ restack
 subagent), shown until the day's
 first overview outside `sync` (a .due-<head> stamp), so judgment
@@ -73,7 +74,10 @@ Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.children (child
 .needsfocus/.registry files (wt), <repo>.pings (a child's pings,
 which notify writes instead of telling the head: each shows, newest
 in its row, until the child's session has a later prompt, tell or
-tool result), git (head commits by subject ticket; a commit is in
+tool result; and its reports, the tells wt-tell keeps from its head:
+the newest on its card, unread ones under REPORTS until an overview
+outside `sync` shows them, one naming him in WAITING ON YOU), git
+(head commits by subject ticket; a commit is in
 base when none of its changed lines differ between base and head,
 which squash merges don't defeat), each child's newest session
 JSONL under ~/.claude/projects (last event,
@@ -601,7 +605,9 @@ def judge(ch):
         return group, state.replace('  ', ' ').strip(), el, k, why
 
     relay = ' '.join(x for x in (w8 and w8[3], ch['rest']) if x)
-    on_me = bool(ASK_TO_ME.search(relay)) or \
+    new = ch['new']
+    told = bool(new and ASK_TO_ME.search(f'{new[4]} {new[5]}'))
+    on_me = bool(ASK_TO_ME.search(relay)) or told or \
         ch['rest'] == f'blocked on {ch["head"]}' or bool(ch['pings'])
     if sec in RESTING and not on_me:
         return out(sec, ch['rest'] or sec.lower(), idle)
@@ -624,7 +630,7 @@ def judge(ch):
         return out('SHIPPING', f'{prs} shipping {ci}', idle)
     if w8 and not on_me:
         return out('IN PROGRESS', f'w8: {w8[3]}', idle)
-    if ag and ag['mid'] and not ch['pings']:
+    if ag and ag['mid'] and not ch['pings'] and not told:
         return out('IN PROGRESS', f'{prs} {ci} working', idle)
     text = ' '.join(x for x in (relay, ch['nf'], ag and ag['status'],
                                 ag and ag['ask']) if x)
@@ -638,6 +644,8 @@ def judge(ch):
         if ch['pings']:
             say = f'{prs} {ci} ping {ch["pings"][-1][3]}: ' \
                 f'{ch["pings"][-1][5]}'
+        elif told:
+            say = f'{prs} {ci} report: {new[5]}'
         return out('WAITING ON YOU', say, idle)
     if ag:
         stall('forgotten', ag['last'])
@@ -674,6 +682,7 @@ def collect():
         pings = [r for r in tsv(os.path.join(CONF, 'worktrees',
                                              repo + '.pings'))
                  if len(r) > 5 and r[1] == head and r[2].isdigit()]
+        rseen = int(read(cache_path(repo, f'.reports-{head}')) or 0)
         def closed(slug):
             r = reg.get(slug, [])
             return len(r) > 4 and r[4] in ('Done', 'Canceled') \
@@ -715,8 +724,12 @@ def collect():
                       'w8': w8s.get(slug), 'rest': rest,
                       'nf': nfs[slug][2] if slug in nfs else '',
                       'head': head,
-                      'pings': sorted((r for r in pings if r[0] == slug),
+                      'pings': sorted((r for r in pings if r[0] == slug
+                                       and r[3] != 'report'),
                                       key=lambda r: int(r[2])),
+                      'report': max((r for r in pings if r[0] == slug
+                                     and r[3] == 'report'),
+                                    key=lambda r: int(r[2]), default=None),
                       'commits': cs,
                       'last_commit': max((c['at'] for c in cs),
                                          default=0),
@@ -730,6 +743,8 @@ def collect():
             c['header'] = hfut[t].result() if t in hfut else []
             seen = c['agent']['user'] if c['agent'] else 0
             c['pings'] = [r for r in c['pings'] if int(r[2]) > seen]
+            r = c['report']
+            c['new'] = r if r and int(r[2]) > rseen else None
     bypr = pr_by_ticket(allprs, {c['slug'] for c in chs.values()})
     for t, c in chs.items():
         c['pr'] = bypr.get(t)
@@ -854,6 +869,17 @@ def overview(st):
         print(cut(f'HOTSPOT {t}: bounced {b["n"]}× landing, overlaps '
                   f'{", ".join(b.get("overlaps") or []) or "no ticket"}: '
                   'can\'t ship alone?'))
+    new = sorted((c for c in chs.values() if c['new']),
+                 key=lambda c: int(c['new'][2]))
+    if new:
+        print('REPORTS (children\'s tells to head, unread)')
+        for c in new:
+            r = c['new']
+            print(cut(f' {c["ticket"]:<9} {ago(NOW - int(r[2])):>4}  '
+                      f'{r[4]}: {r[5]}'))
+        if not os.environ.get('HEAD_STATUS_SYNC'):
+            write(cache_path(st['repo'], f'.reports-{st["head"]}'),
+                  str(int(NOW)))
     due = cache_path(st['repo'], f'.due-{st["head"]}')
     today = time.strftime('%Y-%m-%d', time.localtime(NOW))
     if (conflict or st['orphans'] or st['hotspots']) and read(due) < today:
@@ -897,9 +923,9 @@ def card_body(st, c):
               f'{", " + ci_state(pr) if pr["state"] == "OPEN" else ""}'
               f'{", merged " + pr["mergedAt"][:16] if pr["mergedAt"] else ""}'
               f': {pr["title"]}')
-    for r in c['pings']:
-        print(f'  ping {r[3]} {ago(NOW - int(r[2]))} ago: '
-              f'{cut(r[4] + ": " + r[5], 200)}')
+    for r in c['pings'] + [c['report']] * bool(c['report']):
+        print(f'  {"ping " * (r[3] != "report")}{r[3]} '
+              f'{ago(NOW - int(r[2]))} ago: {cut(r[4] + ": " + r[5], 200)}')
     board_bits = [x for x in (c['section'] and f'board {c["section"]}',
                               c['w8'] and f'w8 until {c["w8"][2]}: '
                               f'{c["w8"][3]}', c['rest'],
