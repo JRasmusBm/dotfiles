@@ -105,9 +105,13 @@ has the full usage.
   `<sha> drop|<ticket>` lines; the restack applies them (drop, or
   reword the subject to name the ticket).
 - The restack subagent (on RESTACK DUE only) needs nothing from him:
-  1. In its own worktree, on a side branch `<head>-restack`, rebase
-     on base, applying the orphan lines and resolving the conflict;
-     the result must load and its tests pass.
+  1. First `head-status restack`: the code drops in-base commits and
+     replays the rest. Only when it reports a conflict, or orphan
+     lines remain, does the agent work by hand: in its own worktree,
+     on a side branch `<head>-restack` off head's restacked tip,
+     apply the orphan lines and resolve the conflict, never a full
+     rebase of what the code already did. The result must load and
+     its tests pass (the files it touched).
   2. Run `head-status land <sha>` from that worktree: it replays
      picks landed since onto head, or bounces with the files.
   A restack drops commits, never a child. A child leaves
