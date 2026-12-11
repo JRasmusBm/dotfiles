@@ -242,7 +242,7 @@
   "autoMemoryEnabled": false,
   "theme": "dark-ansi",
   "editorMode": "vim",
-  "remoteControlAtStartup": true,
+  "disableRemoteControl": true,
   "agentPushNotifEnabled": false,
   "skipAutoPermissionPrompt": true,
   "autoMode": {

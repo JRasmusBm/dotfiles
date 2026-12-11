@@ -137,8 +137,7 @@ _closed_worktree() {
 
 case "$TYPE" in
   idle_prompt)
-    # A slash command like cswap-auto's /remote-control left no
-    # reply to wait for.
+    # A slash command left no reply to wait for.
     _after_local_command && exit 0
     ;;
   permission_prompt)

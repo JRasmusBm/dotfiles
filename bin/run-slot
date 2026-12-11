@@ -82,8 +82,7 @@ Close rule: see CLOSE_MIN. A closed session keeps its pane (now a
 shell) and scrollback, its board row and inbox rows; the next tell
 (wt-tell), focus (tmux hook) or `run-slot revive` resumes it. Never
 closed: a session named in keep, one name per line (its Claude
-session name or tmux session), e.g. one I use from my phone through
-Remote Control, which dies with the process.
+session name or tmux session).
 
 State in $LOCAL_CONFIG/run-slots/: keep, queue, reserved, pending
 (epoch id cmd), closed (one row per close: epoch sid pane session cwd
@@ -891,8 +890,7 @@ def revive(key, into=None):
         sess, cmd = at.split('\t', 1)
         if sess == name and cmd in ('zsh', 'bash', 'sh', 'fish'):
             # hash -r: a shell that ran claude before shims/claude
-            # existed has it cached past the shim (Remote Control off
-            # on a borrowed login).
+            # existed has it cached past the shim (private settings).
             args = sh('claude-fresh', 'resume', sid) or f'--resume {sid}'
             tmux('send-keys', '-t', pane, f'hash -r; claude {args}'
                  f' || claude-pane failed {args}', 'Enter')
