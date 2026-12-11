@@ -15,8 +15,10 @@
                                  replay the rest onto base in memory
                                  (merge-tree); if it applies cleanly
                                  and nobody is mid-change on head (no
-                                 uncommitted changes, git operation or
-                                 head session mid-turn), move head
+                                 uncommitted changes or git operation;
+                                 a busy head session never idles, so
+                                 as head-land it doesn't wait on
+                                 that), move head
                                  (compare-and-swap), reset its
                                  worktree, push with lease if it has
                                  an upstream, and `dev restart` its
@@ -1065,9 +1067,7 @@ def restack():
     commits = git_state(hpath, base, repo, head)
     if not any(c['inbase'] for c in commits):
         return
-    ag = agent(hpath)
-    why = busy(hpath) or ('head session mid-turn' if ag and ag['mid'] and
-                          NOW - ag['last'] < STALLS['hung'][0] else '')
+    why = busy(hpath)
     if why:
         write(mark, f'skipped ({why}), retries every minute')
         return

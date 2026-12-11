@@ -90,7 +90,7 @@ has the full usage.
   (`head-status sync`, every minute) drops head's in-base commits
   within a minute of a merge, replays the rest onto base, resets
   head's worktree, pushes and restarts a running stack; it waits
-  while head is dirty, mid-git-operation or its session mid-turn
+  while head is dirty or mid-git-operation, not on its session
   (IN BASE, STILL ON HEAD says why). A conflict leaves head alone:
   RESTACK CONFLICT.
 - ORPHANS are head commits with no ship path (no ticket, or one with
