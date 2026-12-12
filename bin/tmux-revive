@@ -1,68 +1,110 @@
 #!/bin/sh
 #
-# tmux-revive — run by tmux-watch the moment a tmux server dies (and
-# every 5 s while its queue has work, every 20 s otherwise) and by
-# wt-sync every minute: brings the Claude chats back after a server
-# dies (a crash) or restarts (kill-server). One run at a time (a lock).
-#   - Snapshots the live server to $LOCAL_CONFIG/tmux-revive.snapshot:
-#     `server <pid> <start_time>`, then per pane running Claude
-#     session<TAB>window<TAB>cwd<TAB>sid<TAB>work (`claude-pane map`;
-#     sid `-` when Claude wrote no session file; work `1` when the
-#     pane shows Claude's spinner or a background wait, else `-`).
-#   - The server gone, or with another start_time than the snapshot's,
-#     queues each chat of the snapshot that isn't live
-#     (tmux-revive.queue), once per dead server (tmux-revive.done),
-#     with the time the new server started (else now) for a working
-#     one. Mid-turn chats go first.
-#   - Each run starts the queued chats `run-slot` has room for (the
-#     rest keep their place there, for a later run): a mid-turn chat as
-#     `revive` (past the cap, memory alone holds it); an idle one only
-#     once no mid-turn one waits, and only when `run-slot needs-open`
-#     gives a reason (`start`; a wakeup or cron it had set is lost with
-#     its process, so it is told too). Any other idle chat is parked:
-#     its session gets a shell where it was and `run-slot park` records
-#     it closed, so a focus on that pane or a tell resumes it.
-#     A missing session is rebuilt like `wt open` does (its .tmux, else
-#     the run/vim/cli layout) under its old name, and `claude --resume
-#     <sid>` (no sid: `claude --continue`; via claude-fresh resume;
-#     a failed one pings: `claude-pane failed`) is typed into a
-#     window it just built with the old window's name (`cli`), else
-#     into a new window of that name. Panes it didn't build are never touched.
-#   - A later run checks each started pane runs Claude, and once a
-#     chat that was working shows an empty prompt, tells it: `tmux
-#     restarted at <time> while you were working. Check git status and
-#     your last step, then carry on.` (state `told`; no prompt within
-#     10 min: `untold`). Once none is pending, one notify ping sums up
-#     revived, told, parked and failed chats and the cause tmux-watch
-#     logged (rows in tmux-revive.log).
-# tmux-revive forget — drop the snapshot and queue, so a deliberate
-# kill-server stays dead.
+# tmux-revive — remember the tmux sessions and Claude chats, bring them
+# back only when asked (`wt ls … --revive`). Nothing starts by itself:
+# a boot or a crash once revived ~65 sessions and resumed 16 agents
+# nobody wanted (RAS-187).
+#
+#   tmux-revive          snapshot (tmux-watch every 20 s, wt-sync every
+#                        minute); see below
+#   tmux-revive start [--agent]
+#                        rebuild the sessions of the rows on stdin
+#                        (saved's columns, the time optional); a
+#                        window `-` is a session only. --agent also
+#                        resumes each row's chat; without it the chat
+#                        is recorded closed (`run-slot park`), so a
+#                        focus on its pane resumes it. Prints
+#                        <state><TAB><session><TAB><window><TAB><sid>,
+#                        state started|parked|live|session|failed:<why>
+#   tmux-revive save SESSION...
+#                        snapshot, then add those sessions' rows to the
+#                        saved list (before a kill: `wt ls --kill`)
+#   tmux-revive forget [SESSION...]
+#                        drop those sessions from the saved list (none
+#                        named: the whole list and the snapshot)
+#
+# Files in $LOCAL_CONFIG:
+#   tmux-revive.snapshot  the live server: `server <pid> <start_time>`,
+#     then one row per Claude pane, session<TAB>window<TAB>cwd<TAB>sid
+#     <TAB>work (`claude-pane map`; sid `-` when Claude wrote no
+#     session file; work `1` when the pane shows Claude's spinner or a
+#     background wait), and one row per session with no Claude,
+#     session<TAB>-<TAB>its path<TAB>-<TAB>-.
+#   tmux-revive.saved  what dead servers held: the snapshot's rows plus
+#     the epoch saved. A server gone, or one with another start_time
+#     than the snapshot's (a reboot, a crash, a kill-server), adds its
+#     snapshot here, once (tmux-revive.done), and pings once. A later
+#     snapshot never shrinks it: a row leaves only on `start --agent`
+#     (its chat is back), a session-only row on `start`, or `forget`.
+#     Same session and sid (no sid: session, window and cwd): the
+#     newer row replaces the older.
 # Tests: TMUX_TMPDIR (TMUX unset) points every tmux call, children's
 # too, at another server; CLAUDE_CONFIG_DIR at other session files;
 # TMUX_REVIVE_CLAUDE replaces the `claude` typed.
 
 _dir="${LOCAL_CONFIG:?}"
 _snap="$_dir/tmux-revive.snapshot"
-_q="$_dir/tmux-revive.queue"
+_saved="$_dir/tmux-revive.saved"
 _done="$_dir/tmux-revive.done"
-_log="$_dir/tmux-revive.log"
 _lock="$_dir/tmux-revive.lock"
 _claude="${TMUX_REVIVE_CLAUDE:-claude}"
 _t="$(printf '\t')"
 
-if test "${1:-}" = forget; then
-  rm -f "$_snap" "$_q"
-  exit 0
-fi
+_locked() {
+  _n=0
+  while ! mkdir "$_lock" 2>/dev/null; do
+    if ! kill -0 "$(cat "$_lock/pid" 2>/dev/null)" 2>/dev/null; then
+      rm -f "$_lock/pid"
+      rmdir "$_lock" 2>/dev/null
+      continue
+    fi
+    test "${1:-}" = wait || exit 0
+    _n=$((_n + 1))
+    test "$_n" -lt 100 || { echo "tmux-revive: locked" >&2; exit 1; }
+    sleep 0.1
+  done
+  echo $$ > "$_lock/pid"
+  trap 'rm -f "$_lock/pid"; rmdir "$_lock" 2>/dev/null' EXIT
+}
 
-if ! mkdir "$_lock" 2>/dev/null; then
-  kill -0 "$(cat "$_lock/pid" 2>/dev/null)" 2>/dev/null && exit 0
-  rm -f "$_lock/pid"
-  rmdir "$_lock" 2>/dev/null
-  mkdir "$_lock" 2>/dev/null || exit 0
-fi
-echo $$ > "$_lock/pid"
-trap 'rm -f "$_lock/pid"; rmdir "$_lock" 2>/dev/null' EXIT
+# Merge rows (session window cwd sid work [epoch]) on stdin into saved,
+# epoch $1 for rows without one; the newer of two same-key rows wins.
+_merge() {
+  _tmp="$(mktemp)"
+  { cat "$_saved" 2>/dev/null
+    awk -F "$_t" -v OFS="$_t" -v e="$1" \
+      'NF >= 5 { print $1, $2, $3, $4, $5, (NF > 5 ? $6 : e) }'
+  } | awk -F "$_t" '
+    { k = $1 FS ($4 != "-" ? $4 : $2 FS $3)
+      if (!(k in row) || $6 >= at[k]) { row[k] = $0; at[k] = $6 }
+      if (!(k in seen)) { seen[k] = 1; ord[++n] = k } }
+    END { for (i = 1; i <= n; i++) print row[ord[i]] }' > "$_tmp" \
+    && mv "$_tmp" "$_saved"
+}
+
+# Drop saved rows matching awk condition $1 (fields as in saved).
+_drop() {
+  test -f "$_saved" || return 0
+  _tmp="$(mktemp)"
+  awk -F "$_t" "!($1)" "$_saved" > "$_tmp" && mv "$_tmp" "$_saved"
+}
+
+case "${1:-}" in
+  forget)
+    shift
+    _locked wait
+    if test $# = 0; then
+      rm -f "$_snap" "$_saved"
+      exit 0
+    fi
+    for _s in "$@"; do
+      _drop "\$1 == \"$_s\""
+    done
+    exit 0 ;;
+  start|save) ;;
+  "") ;;
+  *) sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac
 
 _is_claude() {
   case "$1" in claude|[0-9]*.[0-9]*.[0-9]*) return 0 ;; esac
@@ -76,13 +118,16 @@ _working() {
     | grep -qE '^[^ ]+ [^ ]+… \([0-9]+[hms]|esc to interrupt|Waiting for [0-9]+ background agent|[0-9]+ (background )?shells? (still )?running|· [0-9]+ shells? ·'
 }
 
-# pane<TAB>session<TAB>window<TAB>cwd<TAB>sid<TAB>work of every Claude
-# pane.
-_claude_panes() {
+# session<TAB>window<TAB>cwd<TAB>sid<TAB>work of every Claude pane,
+# then session<TAB>-<TAB>path<TAB>-<TAB>- of each session without one.
+_rows() {
   _m="$(claude-pane map)"
-  tmux -u list-panes -a -F \
+  _panes="$(tmux -u list-panes -a -F \
     "#{pane_id}$_t#S$_t#W$_t#{pane_current_command}$_t#{pane_current_path}" \
-    2>/dev/null | while IFS="$_t" read -r _p _s _w _c _d; do
+    2>/dev/null)"
+  _claude_rows="$(printf '%s\n' "$_panes" \
+    | while IFS="$_t" read -r _p _s _w _c _d; do
+      test -n "$_p" || continue
       # A Claude under cr shows as bash: its session file still
       # names the pane (claude-pane map).
       _is_claude "$_c" || printf '%s\n' "$_m" | cut -f1 | grep -qxF "$_p" \
@@ -95,53 +140,66 @@ _claude_panes() {
       _cwd="$(cd "${_cwd:-$_d}" 2>/dev/null && pwd -P || echo "$_cwd")"
       _work=-
       _working "$_p" && _work=1
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$_p" "$_s" "$_w" "$_cwd" "${_sid:--}" "$_work"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$_s" "$_w" "$_cwd" "${_sid:--}" "$_work"
+    done)"
+  test -z "$_claude_rows" || printf '%s\n' "$_claude_rows"
+  tmux list-sessions -F "#S$_t#{session_path}" 2>/dev/null \
+    | while IFS="$_t" read -r _s _d; do
+      printf '%s\n' "$_claude_rows" | cut -f1 | grep -qxF "$_s" && continue
+      _d="$(cd "$_d" 2>/dev/null && pwd -P || echo "$_d")"
+      printf '%s\t-\t%s\t-\t-\n' "$_s" "$_d"
     done
 }
 
-_server="$(tmux display-message -p '#{pid} #{start_time}' 2>/dev/null)"
-_live="$(test -z "$_server" || _claude_panes)"
-
-# The server the snapshot saw is gone: queue its chats, once.
-_prev="$(sed -n '1s/^server //p' "$_snap" 2>/dev/null)"
-if test -n "$_prev" && test "$_prev" != "$_server" \
-  && ! grep -qxF "$_prev" "$_done" 2>/dev/null; then
-  echo "$_prev" >> "$_done"
-  _rt="$(date +%H:%M)"
-  test -z "$_server" || _rt="$(date -r "${_server#* }" +%H:%M)"
-  sed 1d "$_snap" | while IFS="$_t" read -r _s _w _cwd _sid _work; do
-    test -n "$_s" || continue
-    if test "$_sid" != -; then
-      printf '%s\n' "$_live" | cut -f5 | grep -qxF "$_sid" && continue
-    else
-      printf '%s\n' "$_live" | cut -f4 | grep -qxF "$_cwd" && continue
+if test "${1:-}" != start; then
+  _save=""
+  test "${1:-}" != save || { shift; _save="$*"; }
+  # A save must not be skipped for a snapshot already running.
+  _locked ${_save:+wait}
+  _server="$(tmux display-message -p '#{pid} #{start_time}' 2>/dev/null)"
+  _prev="$(sed -n '1s/^server //p' "$_snap" 2>/dev/null)"
+  if test -n "$_prev" && test "$_prev" != "$_server" \
+    && ! grep -qxF "$_prev" "$_done" 2>/dev/null; then
+    echo "$_prev" >> "$_done"
+    sed 1d "$_snap" | _merge "$(date +%s)"
+    _ns="$(sed 1d "$_snap" | cut -f1 | sort -u | grep -c .)"
+    _nc="$(sed 1d "$_snap" | awk -F "$_t" '$2 != "-"' | grep -c .)"
+    _nw="$(sed 1d "$_snap" | awk -F "$_t" '$5 == 1' | grep -c .)"
+    _why="$(paste -sd ';' "$_dir/tmux-watch.last" 2>/dev/null)"
+    test "$_ns" = 0 || TMUX_PANE='' NOTIFY_CLASS=env notify "tmux restarted" \
+      "${_why:+$_why. }saved $_ns session(s), $_nc chat(s), $_nw \
+mid-turn; nothing restarted: wt ls dormant, then \
+wt ls <filter> --revive [--agents]"
+  fi
+  if test -n "$_server"; then
+    _live="$(_rows)"
+    if test "$_server" = \
+      "$(tmux display-message -p '#{pid} #{start_time}' 2>/dev/null)"; then
+      _tmp="$(mktemp)"
+      { echo "server $_server"; printf '%s\n' "$_live"; } | grep . > "$_tmp" \
+        && mv "$_tmp" "$_snap"
     fi
-    _tell=-
-    test "$_work" != 1 || _tell="$_rt"
-    printf 'todo\t%s\t%s\t%s\t%s\t-\t%s\t%s\n' "$_s" "$_w" "$_cwd" \
-      "$_sid" "$(date +%s)" "$_tell"
-  done >> "$_q"
+  fi
+  test -z "$_save" || sed 1d "$_snap" \
+    | awk -F "$_t" -v s=" $_save " 'index(s, " " $1 " ")' \
+    | _merge "$(date +%s)"
+  exit 0
 fi
 
-if test -n "$_server" && test "$_server" = \
-  "$(tmux display-message -p '#{pid} #{start_time}' 2>/dev/null)"; then
-  _tmp="$(mktemp)"
-  { echo "server $_server"; printf '%s\n' "$_live" | cut -f2-; } \
-    | grep . > "$_tmp" && mv "$_tmp" "$_snap"
-fi
-
-test -s "$_q" || exit 0
+# --- start
+shift
+_agent=""
+test "${1:-}" != --agent || _agent=1
+_locked wait
 
 # Sessions this run built (their windows run nothing yet), and the
 # pane ids it typed into.
 _built=""
 _used=""
 
-# Sets _st (started, failed:<why>) and _pane. PARK (5th arg): only
-# make the shell pane, type nothing.
+# Sets _st and _pane for one row.
 _start() {
-  _s="$1" _w="$2" _cwd="$3" _sid="$4" _st="" _pane=""
+  _s="$1" _w="$2" _cwd="$3" _sid="$4" _work="$5" _st="" _pane=""
   test -d "$_cwd" || { _st="failed:no dir"; return; }
   _home="$(git -C "$_cwd" rev-parse --show-toplevel 2>/dev/null)" \
     || _home="$_cwd"
@@ -154,16 +212,19 @@ _start() {
     tmux has-session -t "=$_s" 2>/dev/null \
       || { _st="failed:no session"; return; }
     _built="$_built$_s$_t"
+    _st=session
+  else
+    _st=live
   fi
-  # A chat already back (started by hand, or this very session) is
-  # never typed into again: the text would land in its prompt.
+  test "$_w" != - || return 0
+  # A chat already back is never typed into again: the text would
+  # land in its prompt.
   if test "$_sid" != - \
     && claude-pane map | cut -f2 | grep -qxF "$_sid"; then
-    _st=ok; return
+    _st=live; return
   fi
   # Reuse only a shell pane of a session this run built that no
-  # earlier start typed into (a pane still shows zsh right after
-  # send-keys, so the pane id list is what guards it).
+  # earlier start typed into.
   case "$_t$_built" in *"$_t$_s$_t"*)
     _pane="$(tmux -u list-panes -t "=$_s:=$_w" \
       -F "#{pane_id}$_t#{pane_current_path}$_t#{pane_current_command}" \
@@ -177,97 +238,42 @@ _start() {
     _pane="$(tmux new-window -d -P -F '#{pane_id}' -t "=$_s:" \
       -c "$_cwd" -n "$_w")" || { _st="failed:no window"; return; }
   fi
-  if test -n "${5:-}"; then
+  if test -z "$_agent"; then
+    test "$_sid" = - && return 0
     run-slot park "$_sid" "$_pane" "$_s" "$_cwd" >/dev/null \
       && _st=parked || _st="failed:park"
     return
   fi
   if test "$_sid" != -; then
     _a="$(claude-fresh resume "$_sid" 2>/dev/null)" || _a="--resume $_sid"
-    tmux send-keys -t "$_pane" "$_claude $_a || claude-pane failed $_a" \
-      Enter
   else
     _a="$(claude-fresh resume - "$_cwd" 2>/dev/null)" || _a=--continue
-    tmux send-keys -t "$_pane" "$_claude $_a || claude-pane failed $_a" \
-      Enter
   fi
+  # A chat that was mid-turn hears why it stopped.
+  _say=""
+  test "$_work" != 1 || _say=" 'tmux restarted while you were \
+working. Check git status and your last step, then carry on (flow skill).'"
+  # Its pane shows its place while run-slot finds room for it.
+  tmux send-keys -t "$_pane" "run-slot wait start revive:$_s:$_sid \
+&& $_claude $_a$_say || claude-pane failed $_a" Enter
   _st=started
 }
 
-_now="$(date +%s)"
-_tmp="$(mktemp)"
-# Mid-turn chats first; an idle one waits while one of them does.
-_hot=""
-{ awk -F "$_t" '$1 == "todo" && $8 != "-"' "$_q"
-  awk -F "$_t" '!($1 == "todo" && $8 != "-")' "$_q"
-} | while IFS="$_t" read -r _st _s _w _cwd _sid _pane _at _tell; do
-  _id="revive:$_s:$_w:$_sid"
-  case "$_st" in
-    todo)
-      if test "${_tell:--}" != -; then
-        if run-slot gate revive "$_id" -- >/dev/null; then
-          _start "$_s" "$_w" "$_cwd" "$_sid"
-          _at="$_now"
-        else
-          _hot=1
-        fi
-      elif test -z "$_hot"; then
-        if test "$_sid" = - \
-          || _why="$(run-slot needs-open "$_sid" "$_s")"; then
-          if run-slot gate start "$_id" -- >/dev/null; then
-            case "${_why:-}" in wakeup*|cron*)
-              _tell="$(date -r "$_at" +%H:%M)" ;;
-            esac
-            _start "$_s" "$_w" "$_cwd" "$_sid"
-            _at="$_now"
-          fi
-        else
-          _start "$_s" "$_w" "$_cwd" "$_sid" park
-        fi
-        _why=""
-      fi ;;
-    started)
-      _c="$(tmux display-message -p -t "$_pane" \
-        '#{pane_current_command}' 2>/dev/null)"
-      if test -z "$_c"; then _st="failed:pane gone"
-      elif _is_claude "$_c"; then _st=ok
-      elif test "$(( _now - _at ))" -ge 300; then _st="failed:not running"
-      fi ;;
-  esac
-  if test "$_st" = ok && test "${_tell:--}" != - \
-    && test "${_pane:--}" != -; then
-    if claude-pane-idle "$_pane"; then
-      tmux send-keys -t "$_pane" -l "tmux restarted at $_tell while you \
-were working. Check git status and your last step, then carry on (flow \
-skill)."
-      sleep 0.5
-      tmux send-keys -t "$_pane" Enter
-      _st=told
-    elif test "$(( _now - _at ))" -lt 600; then _st=started
-    else _st=untold
+_out="$(while IFS="$_t" read -r _s _w _cwd _sid _work _at; do
+  test -n "$_s" || continue
+  _start "$_s" "${_w:--}" "$_cwd" "${_sid:--}" "${_work:--}"
+  printf '%s\t%s\t%s\t%s\n' "$_st" "$_s" "${_w:--}" "${_sid:--}"
+done)"
+printf '%s\n' "$_out" | grep .
+# Back: a started chat, a rebuilt session-only row.
+printf '%s\n' "$_out" | awk -F "$_t" '
+  ($1 == "started" || $1 == "live") && $4 != "-" { print $2 "\t" $4 }
+  ($1 == "session" || $1 == "live") && $3 == "-" { print $2 "\t-" }' \
+  | while IFS="$_t" read -r _s _sid; do
+    if test "$_sid" = -; then
+      _drop "\$1 == \"$_s\" && \$2 == \"-\""
+    else
+      _drop "\$1 == \"$_s\" && \$4 == \"$_sid\""
     fi
-  fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$_st" "$_s" "$_w" "$_cwd" "$_sid" "${_pane:--}" "$_at" "${_tell:--}"
-done > "$_tmp"
-mv "$_tmp" "$_q"
-
-cut -f1 "$_q" | grep -qxE 'todo|started' && exit 0
-
-while IFS="$_t" read -r _st _s _w _cwd _sid _pane _at _tell; do
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$(date '+%F %T')" "$_st" "$_s" "$_w" "$_cwd" "$_sid"
-done < "$_q" >> "$_log"
-_ok="$(grep -cE '^(ok|told|untold)' "$_q")"
-_told="$(grep -c '^told' "$_q")"
-_park="$(grep -c '^parked' "$_q")"
-_bad="$(grep -vE '^(ok|told|untold|parked)' "$_q" | cut -f2 | sort -u \
-  | tr '\n' ' ')"
-_msg="revived $_ok Claude chat(s), told $_told to carry on"
-test "$_park" = 0 || _msg="$_msg, $_park idle ones closed (focus resumes)"
-test -z "$_bad" || _msg="$_msg; failed: $_bad(tmux-revive.log)"
-_why="$(paste -sd ';' "$_dir/tmux-watch.last" 2>/dev/null \
-  | sed 's/;/; /g')"
-test -z "$_why" || _msg="$_msg; cause $_why"
-rm -f "$_q"
-TMUX_PANE='' NOTIFY_CLASS=env notify "tmux revive" "$_msg"
+  done
+exit 0

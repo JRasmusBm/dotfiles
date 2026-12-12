@@ -4,10 +4,11 @@
 # tmux server in a temp socket dir with 30 chats (20 mid-turn, 10
 # idle), and the real shim, tmux-watch, tmux-revive, run-slot and
 # claude-pane; only `claude` is a fake that takes FAKE_BOOT seconds to
-# start. The server is SIGKILLed: timed from the kill to the last
-# mid-turn chat resumed and told to carry on (bar: 300 s), mid-turn
-# ones admitted before any idle one is parked, every idle one parked
-# and resumable by focus.
+# start. The server is SIGKILLed: tmux-watch starts a new one, and
+# nothing else comes back (RAS-187): every chat saved, one ping with
+# the cause. Then the 20 mid-turn ones are revived on demand
+# (`tmux-revive start --agent`, as `wt ls --revive --agents` does):
+# timed to the last one resumed with why it stopped (bar: 300 s).
 # Prints the timings; needs cc. Nothing real is touched.
 
 set -u
@@ -85,7 +86,8 @@ _until() {
 }
 _now() { perl -MTime::HiRes=time -e 'printf "%.2f", time'; }
 _r="$_t/r/.worktrees"
-_told() { grep -c '^said [0-9.]* tmux restarted at' "$_r/$1/.got" 2>/dev/null; }
+_told() { grep -c '^argv [0-9.]* --resume s[c0-9]* tmux restarted while' \
+  "$_r/$1/.got" 2>/dev/null; }
 _resumed() { grep -c '^argv [0-9.]* --resume' "$_r/$1/.got" 2>/dev/null; }
 
 # _given: a fresh world, tmux-watch up, 30 chats (c01-c20 mid-turn),
@@ -110,14 +112,23 @@ _given() {
     2>/dev/null)" = 20' 80
 }
 
-_quiet() {
-  ! test -s "$LOCAL_CONFIG/tmux-revive.queue" && test -s "$FAKE/notify"
-}
+_s="$LOCAL_CONFIG/tmux-revive.saved"
 
 # --- all30: the server dies
 _given
-_t0="$(_now)"
 kill -9 "$(tmux -L default display -p '#{pid}')"
+_until 'test -s "$FAKE/notify"' 200
+_check "all30: every chat saved, one ping with the cause" \
+  'test "$(wc -l < "$_s")" -eq 30 && test "$(wc -l < "$FAKE/notify")" -eq 1 \
+    && grep -q "default: killed by SIGKILL. saved 30 session(s), 30 \
+chat(s), 20 mid-turn; nothing restarted" "$FAKE/notify"'
+_nap 3
+_check "all30: no session, no chat comes back by itself" \
+  'test -z "$(tmux -L default list-sessions 2>/dev/null)" \
+    && test "$(cat "$_r"/*/.got | grep -c -- --resume)" = 0'
+
+_t0="$(_now)"
+awk -F "\t" '$5 == 1' "$_s" | tmux-revive start --agent >/dev/null
 _hotdone() {
   _k=0
   for _c in $(cd "$_r" && ls); do
@@ -126,33 +137,15 @@ _hotdone() {
   test "$_k" = 20
 }
 if _until _hotdone 1200; then
-  _t1="$(_now)"
-  _dt="$(echo "$_t1 - $_t0" | bc)"
-  _check "all30: the 20 mid-turn chats resumed and told in ${_dt}s \
-(bar 300s, boot ${FAKE_BOOT}s each)" 'test "${_dt%.*}" -lt 300'
+  _dt="$(echo "$(_now) - $_t0" | bc)"
+  _check "all30: the 20 mid-turn chats resumed on demand, told why, in \
+${_dt}s (bar 300s, boot ${FAKE_BOOT}s each)" 'test "${_dt%.*}" -lt 300'
 else
-  _no "all30: the 20 mid-turn chats resumed and told within 300s"
+  _no "all30: the 20 mid-turn chats resumed within 300s"
 fi
-_until _quiet 400
-_l="$LOCAL_CONFIG/run-slots/run-slot.log"
-_last="$(grep -n '	admit	revive:.*	revive$' "$_l" | tail -1 | cut -d: -f1)"
-_first="$(grep -n '	park	' "$_l" | head -1 | cut -d: -f1)"
-_check "all30: every mid-turn chat admitted (past the cap of 12) before \
-the first idle one parked" \
-  'test "$(grep -c "	admit	revive:.*	revive$" "$_l")" = 20 \
-    && test -n "$_first" && test "$_last" -lt "$_first"'
-_check "all30: the 10 idle chats parked as closed" \
-  'test "$(grep -c "	closed$" "$LOCAL_CONFIG/run-slots/closed")" = 10'
-_p="$(tmux display -p -t =c25:cli '#{pane_id}')"
-run-slot focus "$_p" >/dev/null
-_until 'test "$(_resumed c25)" = 1' 40
-_check "all30: focusing a parked chat's pane resumes it" \
-  'test "$(_resumed c25)" = 1'
-_check "all30: one ping sums it up" \
-  'test "$(wc -l < "$FAKE/notify" | tr -d " ")" = 1 && grep -q \
-    "revived 20 Claude chat(s), told 20 to carry on, 10 idle ones closed.*\
-default: killed by SIGKILL" "$FAKE/notify"'
+_check "all30: the idle ones stay saved, not started" \
+  'test "$(wc -l < "$_s")" -eq 10 \
+    && test "$(cat "$_r"/c2[1-9]/.got "$_r"/c30/.got | grep -c -- --resume)" = 0'
 
-test "$_fail" = 0 || cat "$FAKE/notify"
 echo "$_pass passed, $_fail failed"
 test "$_fail" = 0

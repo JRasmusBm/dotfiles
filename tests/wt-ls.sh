@@ -1,0 +1,148 @@
+#!/bin/sh
+#
+# tests/wt-ls.sh — scenarios for bin/wt-ls (`wt ls`) against a temp
+# repo with worktrees, a board, heads, Claude session files, a saved
+# list and a throwaway tmux server. tmux-revive, wt and run-slot are
+# fakes that log what they get. Nothing real is touched.
+
+set -u
+_root="$(cd "$(dirname "$0")/.." && pwd)"
+_t="$(mktemp -d /tmp/wls.XXXX)"
+unset TMUX TMUX_PANE
+export TMUX_TMPDIR="$_t/s" LOCAL_CONFIG="$_t/cfg" HOME="$_t/home" \
+  CLAUDE_CONFIG_DIR="$_t/cc" FAKE="$_t/fake" SHELL=/bin/sh ENV= \
+  GIT_CONFIG_NOSYSTEM=1
+test -n "${KEEP:-}" || trap 'tmux kill-server 2>/dev/null; rm -rf "$_t"' EXIT
+mkdir -p "$TMUX_TMPDIR" "$FAKE/bin" "$HOME/.config" \
+  "$LOCAL_CONFIG/worktrees" "$LOCAL_CONFIG/wt-ls.prs" \
+  "$CLAUDE_CONFIG_DIR/sessions"
+export PATH="$FAKE/bin:$_root/bin:$PATH"
+for _c in tmux-revive wt run-slot; do
+  printf '#!/bin/sh\necho "%s $*" >> "$FAKE/log"\n' "$_c" > "$FAKE/bin/$_c"
+done
+# tmux-revive start: log its rows too.
+cat > "$FAKE/bin/tmux-revive" <<'X'
+#!/bin/sh
+echo "tmux-revive $*" >> "$FAKE/log"
+test "$1" != start || sed 's/^/row /' >> "$FAKE/log"
+X
+chmod +x "$FAKE/bin/"*
+
+_pass=0 _fail=0
+_ok() { _pass=$((_pass + 1)); echo "ok   $1"; }
+_no() { _fail=$((_fail + 1)); echo "FAIL $1"; }
+_check() { if eval "$2"; then _ok "$1"; else _no "$1"; fi; }
+
+# The repo `r`: main checkout plus worktrees x-10 .. x-14.
+_r="$_t/r"
+git init -q -b main "$_r"
+git -C "$_r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m 0
+for _n in 10 11 12 13 14; do
+  git -C "$_r" worktree add -q -b "fix/x-$_n" "$_r/.worktrees/x-$_n"
+done
+echo "$_r" > "$HOME/.config/wt-sync-repos"
+# Board: x-14 is P0, the rest IN PROGRESS, x-12 merged under SHIPPING.
+cat > "$LOCAL_CONFIG/worktrees/r" <<X
+# P0
+fix/x-14
+# IN PROGRESS
+fix/x-11
+fix/x-10
+fix/x-13
+# SHIPPING
+fix/x-12
+X
+echo x-10 > "$LOCAL_CONFIG/worktrees/r.heads"
+printf 'x-11\tx-10\n' > "$LOCAL_CONFIG/worktrees/r.children"
+printf '{"fix/x-13": [7, "MERGED"], "fix/x-12": [6, "MERGED"]}' \
+  > "$LOCAL_CONFIG/wt-ls.prs/r"
+
+# Live: x-10 a working Claude, x-11 an idle one, r a session only.
+tmux -f /dev/null new-session -d -s x-10 -c "$_r/.worktrees/x-10" \
+  'sleep 600'
+tmux new-session -d -s x-11 -c "$_r/.worktrees/x-11" 'sleep 600'
+tmux new-session -d -s r -c "$_r" /bin/sh
+_claude() {
+  _p="$(tmux display-message -p -t "=$1:" '#{window_id}.#{pane_id}')"
+  sleep 600 & _pid=$!
+  printf '{"sessionId":"%s","cwd":"%s","tmux":"%s:%s","status":"%s",
+"statusUpdatedAt":%s}\n' "s$1" "$_r/.worktrees/$1" "$1" "$_p" "$2" \
+    "$(( ($(date +%s) - 600) * 1000 ))" \
+    > "$CLAUDE_CONFIG_DIR/sessions/$_pid.json"
+}
+_claude x-10 busy
+_claude x-11 idle
+# Saved from a dead server: x-12's chat, a gone worktree's chat.
+printf 'x-12\tcli\t%s\tsx12\t1\t1\ngone-1\tcli\t%s\tsg\t-\t1\n' \
+  "$_r/.worktrees/x-12" "$_r/.worktrees/gone-1" \
+  > "$LOCAL_CONFIG/tmux-revive.saved"
+
+_ls() { wt-ls --offline "$@" 2>&1; }
+_st() { _ls --tsv | awk -F '\t' -v s="$1" '$2 == s { print $1 }'; }
+
+_check "status: working and idle from the session files" \
+  'test "$(_st x-10)" = working && test "$(_st x-11)" = idle'
+_check "status: idle says for how long" \
+  '_ls --tsv | grep -q "^idle	x-11	r	fix/x-11	sx-11	10m	"'
+_check "status: a session with no Claude is shell, the main one too" \
+  'test "$(_st r)" = shell'
+_check "status: a saved or session-less worktree is dormant" \
+  'test "$(_st x-12)" = dormant && test "$(_st x-14)" = dormant'
+_check "status: merged PR is stale, but not under SHIPPING" \
+  'test "$(_st x-13)" = stale && test "$(_st x-12)" = dormant'
+_check "status: a gone worktree is stale" \
+  'test "$(_st gone-1)" = stale \
+    && _ls --tsv | grep -q "^stale	gone-1	.*worktree gone"'
+_check "status: head and child shown" \
+  '_ls --tsv | grep -q "^working	x-10	.*	head	" \
+    && _ls --tsv | grep -q "^idle	x-11	.*	child:x-10	"'
+_check "view: grouped in status order with counts" \
+  'test "$(_ls | grep "^#" | tr "\n" ";")" = \
+    "# WORKING (1);# IDLE (1);# SHELL (1);# DORMANT (2);# STALE (2);"'
+_check "view: within a status, board order, then ticket number" \
+  'test "$(_ls dormant --tsv | cut -f2 | tr "\n" " ")" = "x-14 x-12 "'
+_check "filter: a session glob, a repo, a head" \
+  'test "$(_ls "x-1[01]" --tsv | wc -l)" -eq 2 \
+    && test "$(_ls r --tsv | wc -l)" -eq 7 \
+    && test "$(_ls head:x-10 --tsv | cut -f2 | tr "\n" " ")" = "x-10 x-11 "'
+_check "filter: kinds narrow (status and repo)" \
+  'test "$(_ls r idle --tsv | cut -f2)" = x-11'
+
+: > "$FAKE/log"
+_check "action: needs a filter" \
+  '! wt-ls --offline --kill 2>/dev/null && ! test -s "$FAKE/log"'
+_ls x-12 x-14 --revive >/dev/null
+_check "revive: saved chats and bare worktrees go to tmux-revive start" \
+  'grep -qx "tmux-revive start" "$FAKE/log" \
+    && grep -q "^row x-12	cli	.*	sx12	1$" "$FAKE/log" \
+    && grep -q "^row x-14	-	.*/x-14	-	-$" "$FAKE/log"'
+: > "$FAKE/log"
+_ls x-12 --revive --agents >/dev/null
+_check "revive: --agents passes --agent" \
+  'grep -qx "tmux-revive start --agent" "$FAKE/log"'
+: > "$FAKE/log"
+_out="$(_ls x-10 x-13 --revive)"
+_check "revive: never a live one, a stale one only with --force" \
+  'printf "%s\n" "$_out" | grep -q "^live	x-10" \
+    && printf "%s\n" "$_out" | grep -q "^skip	x-13	stale" \
+    && ! grep -q "^row" "$FAKE/log"'
+_out="$(_ls x-10 --kill)"
+_check "kill: refused while its agent works" \
+  'printf "%s\n" "$_out" | grep -q "^skip	x-10	agent working" \
+    && tmux has-session -t =x-10'
+_out="$(_ls x-10 --stop)"
+_check "stop: refused while its agent works" \
+  'printf "%s\n" "$_out" | grep -q "^skip	x-10	working"'
+_ls x-11 --kill >/dev/null
+_check "kill: saves the session first, then kills it" \
+  'grep -qx "tmux-revive save x-11" "$FAKE/log" \
+    && ! tmux has-session -t =x-11'
+: > "$FAKE/log"
+_ls stale --clean >/dev/null
+_check "clean: merged PR is wt done, gone worktree leaves the list" \
+  'grep -qx "wt done fix/x-13" "$FAKE/log" \
+    && grep -qx "tmux-revive forget gone-1" "$FAKE/log"'
+
+kill $(jobs -p) 2>/dev/null; wait 2>/dev/null
+echo "$_pass passed, $_fail failed"
+test "$_fail" = 0

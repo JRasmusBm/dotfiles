@@ -16,10 +16,9 @@ the last minute (tmux-guard.log, naming the caller) and any new tmux
 crash report. The cause line also goes to tmux-watch.last for
 tmux-revive's ping (deaths within a minute share it).
 The server is started again at once (backing off when it dies
-again within a minute), then tmux-revive runs right away and every
-5 s while its queue has work, so the chats it held come back without
-waiting for wt-sync's minute. Otherwise it runs every 20 s, so
-its snapshot knows which chats were mid-turn when the server dies.
+again within a minute). tmux-revive runs right after (it saves the
+dead server's sessions and pings; it starts nothing) and every 20 s,
+so its snapshot knows which chats were mid-turn when the server dies.
 
 The server's socket dir is ~/.local/state/tmux (TMUX_WATCH_LIVE), not
 /tmp (RAS-41). tmux falls back to /tmp for a TMUX_TMPDIR it can't use,
@@ -45,11 +44,9 @@ LOG = os.path.join(CFG, "tmux-watch.log")
 LAST = os.path.join(CFG, "tmux-watch.last")
 STATE = os.path.join(CFG, "tmux-watch.state")
 GUARD = os.path.join(CFG, "tmux-guard.log")
-QUEUE = os.path.join(CFG, "tmux-revive.queue")
 REPORTS = os.path.join(HOME, "Library/Logs/DiagnosticReports")
 TMUX = os.environ.get("TMUX_REAL", "/opt/homebrew/bin/tmux")
 TICK = float(os.environ.get("TMUX_WATCH_TICK", "1"))
-REVIVE_EVERY = float(os.environ.get("TMUX_WATCH_REVIVE_EVERY", "5"))
 SNAPSHOT_EVERY = float(os.environ.get("TMUX_WATCH_SNAPSHOT_EVERY", "20"))
 REVIVE = os.environ.get("TMUX_WATCH_REVIVE", "tmux-revive")
 
@@ -282,17 +279,6 @@ class Server:
         self.proc = self.pid = self.since = None
 
 
-def queue_busy():
-    try:
-        with open(QUEUE) as f:
-            return any(
-                line.split("\t", 1)[0] in ("todo", "started", "ok")
-                for line in f
-            )
-    except FileNotFoundError:
-        return False
-
-
 def save(watch):
     data = {
         s.name: {
@@ -349,10 +335,7 @@ def main():
         if revive is not None and revive.poll() is not None:
             revive = None
         since = time.time() - last_revive
-        due = kick or since >= SNAPSHOT_EVERY or (
-            since >= REVIVE_EVERY and queue_busy()
-        )
-        if due and revive is None:
+        if (kick or since >= SNAPSHOT_EVERY) and revive is None:
             env["TMUX_TMPDIR"] = sock_dir()
             revive = subprocess.Popen(
                 [REVIVE], env=env, cwd=HOME, stdin=subprocess.DEVNULL,

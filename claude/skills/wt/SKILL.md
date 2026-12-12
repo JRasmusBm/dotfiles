@@ -11,7 +11,7 @@ them together; never move one by hand (raw git, the ticket's state
 in the UI, renaming sessions). Run every step unasked.
 
 Usage and mechanics: `wt help`, and each script's header
-(`bin/wt`, `wt-cold`, `notif`, `run-slot`, `prio`, `tmux-revive`). This
+(`bin/wt`, `wt-cold`, `notif`, `run-slot`, `prio`, `wt-ls`). This
 skill is only what changes your decisions.
 
 ## Board and where work runs
@@ -19,9 +19,11 @@ skill is only what changes your decisions.
 The board is `$LOCAL_CONFIG/worktrees/<repo>`: sections under `# Foo`
 headings. `wt` commands move rows and the branch's Linear ticket with
 them; never edit rows by hand or use raw `git worktree`.
-Where work *runs* is tmux, not `git worktree list`: start from
-`tmux list-panes -a` and map session (= worktree slug) → worktree →
-agent. One tmux server, `default`, holds every session: never
+Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
+status (working, idle, shell, dormant, stale) with its board row,
+head and PR. Nothing comes back by itself after a restart: `wt ls
+<filter> --revive [--agents]` (a head brings its children),
+`--stop`, `--kill`, `--clean`; each needs a filter. One tmux server, `default`, holds every session: never
 `kill-server` it, and a test's tmux gets its own `TMUX_TMPDIR`.
 
 ## Which command

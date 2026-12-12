@@ -14,15 +14,15 @@ _rev="${1:-$_root/bin/tmux-revive}"
 _t="$(mktemp -d /tmp/trv.XXXX)"
 unset TMUX TMUX_PANE
 export TMUX_TMPDIR="$_t/s" LOCAL_CONFIG="$_t/cfg" \
-  CLAUDE_CONFIG_DIR="$_t/cc" FAKE="$_t/fake"
+  CLAUDE_CONFIG_DIR="$_t/cc" FAKE="$_t/fake" SHELL=/bin/sh ENV=
 test -n "${KEEP:-}" || trap 'tmux kill-server 2>/dev/null; rm -rf "$_t"' EXIT
 mkdir -p "$TMUX_TMPDIR" "$FAKE/bin"
 export PATH="$FAKE/bin:$_root/shims:$_root/bin:$PATH"
 
 # claude: forks the zsh below. It writes the session file
 # claude-pane reads, logs argv and each line typed to $PWD/.got, and
-# shows the spinner when $PWD/.busy exists, or $PWD/.work on a fresh
-# start; else an empty prompt in INSERT mode.
+# shows the spinner when $PWD/.work exists on a fresh start; else an
+# empty prompt in INSERT mode.
 cat > "$FAKE/claude.c" <<'X'
 #include <stdlib.h>
 #include <unistd.h>
@@ -47,7 +47,7 @@ printf '{"sessionId":"%s","cwd":"%s","tmux":"%s.%s"}\n' \
   "$sid" "$PWD" "$w" "$TMUX_PANE" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
 echo "argv $*" >> .got
 idle() { printf '\n❯ \n-- INSERT --\n'; }
-if test -f .busy || { test -z "${1:-}" && test -f .work; }; then
+if test -z "${1:-}" && test -f .work; then
   echo '✻ Cogitating… (3s · esc to interrupt)'
 else idle
 fi
@@ -56,19 +56,10 @@ X
 for _c in notify; do
   printf '#!/bin/sh\necho "$*" >> "$FAKE/%s"\n' "$_c" > "$FAKE/bin/$_c"
 done
-# run-slot: logs each call; needs-open gives $FAKE/open's reason for a
-# sid listed there (`sid<TAB>reason`), else exit 1; a revive gate
-# refuses while $FAKE/full exists.
-cat > "$FAKE/bin/run-slot" <<'X'
-#!/bin/sh
-echo "$*" >> "$FAKE/run-slot.log"
-case "$1" in
-  needs-open) _r="$(awk -F '\t' -v s="$2" '$1 == s { print $2 }' \
-      "$FAKE/open" 2>/dev/null)"
-    test -n "$_r" && echo "$_r" ;;
-  gate) test "$2" != revive || ! test -f "$FAKE/full" ;;
-esac
-X
+# run-slot: logs each call, admits every wait.
+printf '#!/bin/sh\necho "$*" >> "$FAKE/run-slot.log"\n' \
+  > "$FAKE/bin/run-slot"
+printf '#!/bin/sh\necho "--resume $2"\n' > "$FAKE/bin/claude-fresh"
 printf '#!/bin/sh\nexit 1\n' > "$FAKE/bin/source_tmux_script"
 cat > "$FAKE/bin/default_tmux_session" <<'X'
 #!/bin/sh
@@ -84,11 +75,11 @@ _check() { if eval "$2"; then _ok "$1"; else _no "$1"; fi; }
 _given() {
   tmux kill-server 2>/dev/null
   rm -rf "$LOCAL_CONFIG" "$CLAUDE_CONFIG_DIR" "$_t/w" "$FAKE/notify" \
-    "$FAKE/open" "$FAKE/full" "$FAKE/run-slot.log"
+    "$FAKE/run-slot.log"
   mkdir -p "$LOCAL_CONFIG" "$CLAUDE_CONFIG_DIR/sessions" "$_t/w"
 }
 
-# _chat NAME [work|busy]: session NAME, window cli, in $_t/w/NAME,
+# _chat NAME [work]: session NAME, window cli, in $_t/w/NAME,
 # running claude with session id sNAME.
 _chat() {
   mkdir -p "$_t/w/$1"
@@ -120,106 +111,78 @@ _said() {
     "$_t/w/$1/.got" 2>/dev/null
 }
 
-# --- crash: the server dies, a later run finds none
+_run() { "$_rev" "$@" >/dev/null 2>&1; }
+_s="$LOCAL_CONFIG/tmux-revive.saved"
+_snap="$LOCAL_CONFIG/tmux-revive.snapshot"
+_gone() { tmux kill-server; rm -f "$CLAUDE_CONFIG_DIR"/sessions/*; }
+_argv() { grep -c '^argv' "$_t/w/$1/.got" 2>/dev/null; }
+
+# --- snapshot: Claude panes and sessions without one
 _given
 _chat a work; _chat b; _settle 2
-printf 'sb\tturn ended 2m ago\n' > "$FAKE/open"
+mkdir -p "$_t/w/c"
+tmux new-session -d -s c -c "$_t/w/c" /bin/sh
 _run
-_check "snapshot marks the spinning chat working, the idle one not" \
-  'grep -q "^a	cli	.*	sa	1$" "$LOCAL_CONFIG/tmux-revive.snapshot" \
-    && grep -q "^b	cli	.*	sb	-$" "$LOCAL_CONFIG/tmux-revive.snapshot"'
-rm -f "$_t/w/a/.work"
-tmux kill-server; rm -f "$CLAUDE_CONFIG_DIR"/sessions/*
-_run
-_check "crash: both queued and started, the working one with a time" \
-  'test "$(cut -f1,2,8 "$_q" | sort | tr "\t\n" ",;")" \
-    = "started,a,$(date +%H:%M);started,b,-;"'
-_run; _settle 2
-_check "crash: the working chat through a revive gate, first" \
-  'test "$(grep -E "^gate|^needs-open" "$FAKE/run-slot.log" | cut -d" " -f1-3 \
-    | tr "\n" ";")" = "gate revive revive:a:cli:sa;needs-open sb b;$(
-    )gate start revive:b:cli:sb;"'
-_check "crash: both resumed by session id" \
-  'grep -qx "argv --resume sa" "$_t/w/a/.got" \
-    && grep -qx "argv --resume sb" "$_t/w/b/.got"'
-_run; _settle 2
-_check "crash: the working chat is told once, the idle one not" \
-  'test "$(_said a)" = 1 && test "$(_said b)" = 0'
-_check "crash: one ping sums it up" \
-  'grep -qx "tmux revive revived 2 Claude chat(s), told 1 to carry on" \
-    "$FAKE/notify" && test ! -e "$_q"'
-_run
-_check "crash: a later run tells nobody again" \
-  'test "$(_said a)" = 1 && test "$(wc -l < "$FAKE/notify")" -eq 1'
+_check "snapshot: the spinning chat working, the idle one not" \
+  'grep -q "^a	cli	.*	sa	1$" "$_snap" && grep -q "^b	cli	.*	sb	-$" "$_snap"'
+_check "snapshot: a session with no Claude is a session-only row" \
+  'grep -q "^c	-	.*/w/c	-	-$" "$_snap"'
 
-# --- park: an idle chat with no reason to be up waits as closed, and
-# only once no working chat waits for room
-_given
-_chat a work; _chat c; _settle 2
+# --- crash: the server dies; the next run saves, pings, starts nothing
+rm -f "$_t/w/a/.work" "$_t/w/a/.got" "$_t/w/b/.got"
+_gone
 _run
-rm -f "$_t/w/a/.work"
-tmux kill-server; rm -f "$CLAUDE_CONFIG_DIR"/sessions/*
-: > "$FAKE/full"
-_run
-_check "park: the idle chat waits while a working one has no room" \
-  'test "$(cut -f1,2 "$_q" | sort | tr "\t\n" ",;")" = "todo,a;todo,c;" \
-    && ! grep -q "needs-open" "$FAKE/run-slot.log"'
-rm -f "$FAKE/full"
-_run; _settle 1
-_p="$(tmux display-message -p -t =c:cli '#{pane_id}' 2>/dev/null)"
-_check "park: the idle one gets a shell where it was, recorded closed" \
-  'grep -q "^park sc $_p c /.*/w/c$" "$FAKE/run-slot.log" \
-    && test "$(tmux display-message -p -t "$_p" "#{pane_current_command}")" \
-      != claude && test "$(cut -f1 "$_q" | grep -c parked)" = 1'
-_run; _settle 1; _run
-_check "park: the ping counts it" \
-  'grep -q "revived 1 Claude chat(s), told 1 to carry on, 1 idle ones $(
-    )closed (focus resumes)" "$FAKE/notify"'
+_check "crash: nothing comes back by itself" \
+  '! tmux has-session 2>/dev/null && test "$(_argv a)$(_argv b)" = "" \
+    && ! test -s "$FAKE/run-slot.log"'
+_check "crash: every row saved with the time" \
+  'test "$(cut -f1,4,5 "$_s" | sort | tr "\t\n" ",;")" = \
+    "a,sa,1;b,sb,-;c,-,-;" && test "$(cut -f6 "$_s" | sort -u | wc -l)" -eq 1'
+_check "crash: one ping, pointing at wt ls" \
+  'test "$(wc -l < "$FAKE/notify")" -eq 1 \
+    && grep -q "saved 3 session(s), 2 chat(s), 1 mid-turn; nothing restarted: wt ls dormant" \
+      "$FAKE/notify"'
+_chat d; _settle 1; _run; _run
+_check "crash: later snapshots never shrink it, nor ping again" \
+  'test "$(wc -l < "$_s")" -eq 3 && test "$(wc -l < "$FAKE/notify")" -eq 1'
 
-# --- timer: an idle chat whose wakeup died with it is told too
-_given
-_chat d; _settle 1
-_run
-tmux kill-server; rm -f "$CLAUDE_CONFIG_DIR"/sessions/*
-printf 'sd\twakeup at 10:00\n' > "$FAKE/open"
-_run; _run; _settle 1; _run
-_check "timer: resumed and told to carry on" \
-  'grep -qx "argv --resume sd" "$_t/w/d/.got" && test "$(_said d)" = 1'
+# --- start: sessions back, chats only with --agent
+grep -v '^c	' "$_s" | _run start
+_pa="$(tmux display-message -p -t =a:cli '#{pane_id}' 2>/dev/null)"
+_check "start: the sessions are rebuilt, no Claude typed" \
+  'tmux has-session -t =a && tmux has-session -t =b \
+    && test "$(_argv a)$(_argv b)" = ""'
+_check "start: each chat recorded closed in its pane, for a focus" \
+  'grep -q "^park sa $_pa a /.*/w/a$" "$FAKE/run-slot.log"'
+_check "start: the chats stay saved" 'grep -q "	sa	" "$_s"'
+grep '^c	' "$_s" | _run start
+_check "start: a session-only row is rebuilt and leaves the list" \
+  'tmux has-session -t =c && ! grep -q "^c	" "$_s"'
 
-# --- restart: kill-server, a new server is up before the next run
+# --- agent: resumed through run-slot, the mid-turn one told why
 _given
-_chat a work; _chat b work; _settle 2
-_run
-rm -f "$_t/w/a/.work" "$_t/w/b/.work"
-tmux kill-server; rm -f "$CLAUDE_CONFIG_DIR"/sessions/*
-sleep 1
-_chat b; _settle 1
-_st="$(date -r "$(tmux display-message -p '#{start_time}')" +%H:%M)"
-_run
-_check "restart: a chat live again is not queued" \
-  'test "$(cut -f2 "$_q")" = a'
-_check "restart: the time told is the new server's start" \
-  'test "$(cut -f8 "$_q")" = "$_st"'
-_run; _settle 2; _run; _settle 1
-_check "restart: told, and the ping counts one" \
-  'test "$(_said a)" = 1 && grep -q "revived 1 Claude chat(s), told 1" \
-    "$FAKE/notify"'
+_chat a work; _chat b; _settle 2; _run
+rm -f "$_t/w/a/.work" "$_t/w/a/.got" "$_t/w/b/.got"
+_gone; _run
+_out="$("$_rev" start --agent < "$_s")"; _settle 2
+_check "agent: both resumed by session id after a run-slot wait" \
+  'grep -q "^argv --resume sa tmux restarted while you were working" \
+    "$_t/w/a/.got" && grep -qx "argv --resume sb" "$_t/w/b/.got" \
+    && grep -q "^wait start revive:a:sa$" "$FAKE/run-slot.log"'
+_check "agent: they leave the saved list" '! test -s "$_s"'
+printf 'a\tcli\t%s\tsa\t1\n' "$_t/w/a" | _run start --agent
+_settle 1
+_check "agent: a chat already running is never started twice" \
+  'test "$(_argv a)" = 1'
 
-# --- untold: the resumed chat never shows an empty prompt
+# --- forget
 _given
-_chat a busy; _settle 1
-_run
-tmux kill-server; rm -f "$CLAUDE_CONFIG_DIR"/sessions/*
-_run; _run; _settle 1; _run
-_check "untold: still pending within 10 minutes" \
-  'test "$(cut -f1 "$_q")" = started && test ! -e "$FAKE/notify"'
-gawk -F '\t' -v OFS='\t' '{ $7 -= 700 } 1' "$_q" > "$_q.n" \
-  && mv "$_q.n" "$_q"
-_run
-_check "untold: given up after 10 minutes, nothing typed" \
-  'test "$(_said a)" = 0 && grep -q "revived 1 Claude chat(s), told 0" \
-    "$FAKE/notify" && grep -q "	untold	a	" \
-    "$LOCAL_CONFIG/tmux-revive.log"'
+_chat a; _chat b; _settle 2; _run; _gone; _run
+_run forget a
+_check "forget: drops that session only" \
+  '! grep -q "^a	" "$_s" && grep -q "^b	" "$_s"'
+_run forget
+_check "forget: none named drops the list" '! test -e "$_s"'
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" = 0
