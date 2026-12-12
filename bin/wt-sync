@@ -15,9 +15,9 @@
 # CodeRabbit review wait 5-7 (RAS-93). Load it once:
 #   launchctl bootstrap gui/$(id -u) \
 #     ~/Library/LaunchAgents/com.jrasmusbm.wt-pr-watch.plist
-# First, offline too: tmux-revive snapshots the Claude panes and, once
-# the tmux server died or restarted, brings them back as run-slot
-# makes room; run-slot closes stalled Claude sessions and starts queued agents
+# First, offline too: tmux-revive snapshots the sessions and Claude
+# panes and, once the tmux server died or restarted, saves the old
+# ones for `wt ls` (it starts nothing); run-slot closes stalled Claude sessions and starts queued agents
 # (run-slot ls). `wt wake` in each repo of the list and each repo with a
 # snooze: a timed `wt sz` fires within a minute, after a reboot too.
 # Then `prio sync`: board rows on a priority move into `# P0` (and back

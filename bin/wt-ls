@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""wt ls — every unit of work (tmux session + worktree + agent + board
+row) by status, and the actions on them. Read-only unless an action
+flag is given; nothing is started at boot (RAS-187).
+
+  wt ls [FILTER...] [--tsv] [--offline]
+  wt ls FILTER... --revive [--agents]   bring dormant units back:
+        their sessions, and with --agents their chats (resumed through
+        run-slot, never one already running; a chat that was mid-turn
+        is told why it stopped). Without --agents a chat is recorded
+        closed: a focus on its pane resumes it. A head brings its
+        children.
+  wt ls FILTER... --stop [--force]   /exit the agents (recorded closed,
+        so a focus resumes them); a working one only with --force
+  wt ls FILTER... --kill [--force]   save, then kill the sessions (they
+        list as dormant); one with a working agent only with --force
+  wt ls FILTER... --clean   stale units: a merged PR `wt done`,
+        a closed one `wt cancel`, a gone worktree leaves the saved
+        list; untouched or branch-gone ones are named, left to you
+
+Statuses (in this order; within one, board section order, then the
+ticket number):
+  working  Claude mid-turn (its session file says busy)
+  idle     Claude up, waiting for input (IDLE: since its turn ended;
+           `background shells` when some still run)
+  shell    the session is up, no Claude in it
+  dormant  not up: saved from a dead tmux server (tmux-revive) or a
+           worktree with no session
+  stale    not working or idle, and: PR merged or closed, upstream
+           branch gone, worktree gone, or untouched 14 days
+           (WT_LS_STALE_DAYS); a merged PR under PROD REVIEW, TO
+           ANNOUNCE or SHIPPING is not stale
+
+FILTER: a status, a repo, a session (glob), `head:<head>` (it and its
+children), `all`. Filters of one kind widen, of different kinds
+narrow. An action needs at least one.
+--tsv: status session repo branch agent idle board head pr why path,
+one row per unit, no headings. Working/idle come from Claude's
+session files (status, statusUpdatedAt), the same signal run-slot
+uses. PR state: one `gh pr list` per repo, cached 5 minutes
+($LOCAL_CONFIG/wt-ls.prs/); --offline skips it.
+"""
+
+import fnmatch
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+HOME = os.path.expanduser("~")
+CFG = os.environ.get("LOCAL_CONFIG") or os.path.join(
+    HOME, ".config/jrasmusbm")
+CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(
+    HOME, ".claude")
+SAVED = os.path.join(CFG, "tmux-revive.saved")
+CLOSED = os.path.join(CFG, "run-slots", "closed")
+BOARDS = os.path.join(CFG, "worktrees")
+PRS = os.path.join(CFG, "wt-ls.prs")
+STALE_DAYS = float(os.environ.get("WT_LS_STALE_DAYS", "14"))
+ORDER = ["working", "idle", "shell", "dormant", "stale"]
+NOW = time.time()
+NOT_STALE = {"PROD REVIEW", "TO ANNOUNCE", "SHIPPING"}
+
+
+def run(cmd, cwd=None, timeout=30):
+    try:
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                           timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return p.stdout if p.returncode == 0 else ""
+
+
+def tmux(*a):
+    return run(["tmux", *a], timeout=10)
+
+
+def session_name(path):
+    return os.path.basename(path.rstrip("/")).replace(".", "_")
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (ProcessLookupError, ValueError):
+        return False
+    except PermissionError:
+        return True
+
+
+def ago(t):
+    s = max(0, int(NOW - t))
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 86400}d"
+
+
+def claude_sessions():
+    """Live Claude sessions by tmux session name."""
+    out = {}
+    for f in glob.glob(os.path.join(CLAUDE, "sessions", "*.json")):
+        pid = os.path.basename(f)[:-5]
+        if not alive(pid):
+            continue
+        try:
+            with open(f) as fh:
+                s = json.JSONDecoder().raw_decode(fh.read().lstrip())[0]
+        except (OSError, ValueError):
+            continue
+        tm = s.get("tmux") or ""
+        if not tm:
+            continue
+        s["pid"] = int(pid)
+        s["pane"] = tm.rsplit(".", 1)[-1] if "." in tm else ""
+        out.setdefault(tm.split(":")[0], []).append(s)
+    return out
+
+
+def rows(path):
+    try:
+        with open(path) as f:
+            return [ln.rstrip("\n").split("\t") for ln in f if ln.strip()]
+    except OSError:
+        return []
+
+
+def main_root(path):
+    """The main checkout of PATH, also when PATH is gone."""
+    d = run(["git", "-C", path, "rev-parse", "--git-common-dir"]).strip()
+    if d:
+        return os.path.dirname(os.path.realpath(os.path.join(path, d)))
+    if "/.worktrees/" in path:
+        return path.split("/.worktrees/")[0]
+    return None
+
+
+def board(repo):
+    """branch-or-slug -> (section, section rank)."""
+    out, sec, rank = {}, None, 0
+    for ln in rows(os.path.join(BOARDS, repo)):
+        t = ln[0].strip()
+        if t.startswith("# "):
+            sec, rank = t[2:], rank + 1
+        elif t and sec:
+            out.setdefault(t, (sec, rank))
+            out.setdefault(t.rsplit("/", 1)[-1], (sec, rank))
+    return out
+
+
+def heads(repo):
+    hs = {r[0] for r in rows(os.path.join(BOARDS, repo + ".heads"))}
+    kids = {r[0]: r[1] for r in rows(os.path.join(BOARDS, repo + ".children"))
+            if len(r) > 1}
+    return hs, kids
+
+
+def prs(repo, root, offline):
+    """branch -> (number, state) of its newest PR."""
+    f = os.path.join(PRS, repo)
+    try:
+        if NOW - os.path.getmtime(f) < 300 or offline:
+            with open(f) as fh:
+                return json.load(fh)
+    except (OSError, ValueError):
+        if offline:
+            return {}
+    out = run(["gh", "pr", "list", "--state", "all", "--limit", "1000",
+               "--json", "number,state,headRefName"], cwd=root, timeout=40)
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return {}
+    m = {}
+    for p in sorted(data, key=lambda p: p["number"]):
+        m[p["headRefName"]] = [p["number"], p["state"]]
+    os.makedirs(PRS, exist_ok=True)
+    with open(f + ".tmp", "w") as fh:
+        json.dump(m, fh)
+    os.replace(f + ".tmp", f)
+    return m
+
+
+def worktrees(root):
+    """(path, branch) of every worktree, the main checkout first."""
+    out, path = [], None
+    for ln in run(["git", "-C", root, "worktree", "list",
+                   "--porcelain"]).splitlines():
+        if ln.startswith("worktree "):
+            path = ln[9:]
+            out.append([path, ""])
+        elif ln.startswith("branch ") and out:
+            out[-1][1] = ln[7:].replace("refs/heads/", "", 1)
+    return out
+
+
+def gone_upstream(root):
+    out = set()
+    for ln in run(["git", "-C", root, "for-each-ref", "--format",
+                   "%(refname:short)\t%(upstream:track)",
+                   "refs/heads"]).splitlines():
+        b, _, tr = ln.partition("\t")
+        if tr == "[gone]":
+            out.add(b)
+    return out
+
+
+def touched(path, root):
+    """Last change to a worktree: its index or HEAD in the git dir."""
+    g = os.path.join(root, ".git") if path == root else os.path.join(
+        root, ".git", "worktrees", os.path.basename(path))
+    ts = [os.path.getmtime(p) for p in (os.path.join(g, "index"),
+                                        os.path.join(g, "HEAD"))
+          if os.path.exists(p)]
+    return max(ts) if ts else NOW
+
+
+def ticket(*names):
+    for n in names:
+        m = re.search(r"(?:^|/)([a-z]+)-(\d+)(?:-|$)", n or "", re.I)
+        if m:
+            return int(m.group(2))
+    return 10 ** 9
+
+
+def collect(offline):
+    live_panes = {}
+    for ln in tmux("list-sessions", "-F",
+                   "#S\t#{session_path}").splitlines():
+        s, _, p = ln.partition("\t")
+        live_panes[s] = p
+    agents = claude_sessions()
+    saved = {}
+    for r in rows(SAVED):
+        if len(r) >= 5:
+            saved.setdefault(r[0], []).append(r)
+    closed = {}
+    for r in rows(CLOSED):
+        if len(r) > 7 and r[7] == "closed":
+            closed[r[3]] = r
+
+    roots = {}
+    for r in rows(os.path.join(HOME, ".config/wt-sync-repos")):
+        roots[r[0].strip()] = True
+    for s, p in live_panes.items():
+        r = main_root(p) if os.path.isdir(p) else None
+        if r:
+            roots[r] = True
+    for s, rs in saved.items():
+        r = main_root(rs[0][2])
+        if r:
+            roots[r] = True
+    roots = [r for r in roots if os.path.isdir(r)]
+
+    def per_repo(root):
+        repo = os.path.basename(root)
+        return root, repo, worktrees(root), board(repo), heads(repo), \
+            prs(repo, root, offline), gone_upstream(root)
+
+    with ThreadPoolExecutor(8) as ex:
+        info = list(ex.map(per_repo, roots))
+
+    units = {}
+
+    def unit(sess):
+        return units.setdefault(sess, {
+            "session": sess, "repo": "-", "root": None, "branch": "-",
+            "path": "-", "agent": "-", "idle": "-", "board": "-",
+            "rank": 10 ** 6, "head": "-", "pr": "-", "why": [],
+            "status": None, "up": sess in live_panes,
+            "saved": saved.get(sess, []), "agents": agents.get(sess, []),
+            "closed": closed.get(sess), "main": False, "touched": NOW})
+
+    for root, repo, wts, bd, (hs, kids), pr, gone in info:
+        for path, branch in wts:
+            u = unit(session_name(path))
+            u.update(repo=repo, root=root, branch=branch or "(detached)",
+                     path=path, main=path == root,
+                     touched=touched(path, root))
+            slug = os.path.basename(path)
+            sec = bd.get(branch) or bd.get(slug)
+            if sec:
+                u["board"], u["rank"] = sec
+            if slug in hs:
+                u["head"] = "head"
+            elif slug in kids:
+                u["head"] = "child:" + kids[slug]
+            if branch in pr:
+                n, st = pr[branch]
+                u["pr"] = f"#{n}:{st.lower()}"
+            if branch in gone:
+                u["why"].append("branch gone")
+    for s, p in live_panes.items():
+        u = unit(s)
+        if u["path"] == "-":
+            u["path"] = p
+    for s, rs in saved.items():
+        u = unit(s)
+        if u["path"] == "-":
+            u["path"] = rs[0][2]
+            r = main_root(rs[0][2])
+            if r:
+                u["root"], u["repo"] = r, os.path.basename(r)
+
+    for u in units.values():
+        live = u["agents"]
+        busy = [a for a in live if a.get("status") == "busy"]
+        if busy:
+            u["status"] = "working"
+            u["agent"] = ",".join(a["sessionId"][:8] for a in busy)
+        elif live:
+            u["status"] = "idle"
+            u["agent"] = ",".join(a["sessionId"][:8] for a in live)
+            t = max(a.get("statusUpdatedAt", 0) for a in live) / 1000
+            u["idle"] = ago(t) if t else "?"
+            if any(a.get("status") == "shell" for a in live):
+                u["why"].append("background shells")
+        else:
+            sids = [r[3] for r in u["saved"] if r[3] != "-"]
+            if u["closed"]:
+                sids.append(u["closed"][1])
+            if sids:
+                u["agent"] = "saved:" + ",".join(
+                    dict.fromkeys(x[:8] for x in sids))
+        if u["path"] != "-" and not os.path.isdir(u["path"]):
+            u["why"].append("worktree gone")
+        if not u["main"]:
+            st = u["pr"].split(":")[-1]
+            if st in ("merged", "closed") and u["board"] not in NOT_STALE:
+                u["why"].append("pr " + st)
+            if os.path.isdir(u["path"]) and \
+                    NOW - u["touched"] > STALE_DAYS * 86400:
+                u["why"].append("untouched " + ago(u["touched"]))
+        if u["status"] is None:
+            stale = [w for w in u["why"] if w != "background shells"]
+            u["status"] = "stale" if stale and not u["main"] else (
+                "shell" if u["up"] else "dormant")
+    return units
+
+
+def matches(u, units, filters):
+    if not filters or "all" in filters:
+        return True
+    kinds = {}
+    for f in filters:
+        if f in ORDER:
+            ok = u["status"] == f
+            k = "status"
+        elif f.startswith("head:"):
+            h = f[5:]
+            ok = u["session"] == h or u["head"] == "child:" + h
+            k = "head"
+        elif any(x["repo"] == f for x in units.values()):
+            ok = u["repo"] == f
+            k = "repo"
+        else:
+            ok = fnmatch.fnmatchcase(u["session"], f) or \
+                fnmatch.fnmatchcase(u["branch"], f)
+            k = "session"
+        kinds[k] = kinds.get(k, False) or ok
+    return all(kinds.values())
+
+
+def sort_key(u):
+    return (ORDER.index(u["status"]), u["rank"],
+            ticket(u["branch"], u["session"]), u["session"])
+
+
+COLS = ["status", "session", "repo", "branch", "agent", "idle", "board",
+        "head", "pr", "why", "path"]
+
+
+def cell(u, c):
+    v = u[c]
+    if c == "why":
+        v = ",".join(v) or "-"
+    return str(v)
+
+
+def show(sel, tsv):
+    if tsv:
+        for u in sel:
+            print("\t".join(cell(u, c) for c in COLS))
+        return
+    w = min(60, max([len(u["session"]) for u in sel] + [7]))
+    for st in ORDER:
+        group = [u for u in sel if u["status"] == st]
+        if not group:
+            continue
+        print(f"# {st.upper()} ({len(group)})")
+        for u in group:
+            extra = [u["repo"], u["board"]]
+            if u["idle"] != "-":
+                extra.append("idle " + u["idle"])
+            if u["agent"] != "-":
+                extra.append(u["agent"])
+            for c in ("head", "pr"):
+                if u[c] != "-":
+                    extra.append(u[c])
+            if u["why"]:
+                extra.append(",".join(u["why"]))
+            print(f"{u['session'][:w]:<{w}}  " + "  ".join(extra))
+        print()
+
+
+def say(state, u, detail=""):
+    print(f"{state}\t{u['session']}" + (f"\t{detail}" if detail else ""))
+
+
+def here_session():
+    if not os.environ.get("TMUX_PANE"):
+        return None
+    return tmux("display-message", "-p", "-t", os.environ["TMUX_PANE"],
+                "#S").strip()
+
+
+def revive(sel, units, agents, force):
+    # A head brings its children.
+    names = {u["session"] for u in sel}
+    for u in list(sel):
+        if u["head"] == "head":
+            for c in units.values():
+                if c["head"] == "child:" + u["session"] and \
+                        c["session"] not in names:
+                    sel.append(c)
+                    names.add(c["session"])
+    feed = []
+    for u in sel:
+        if u["status"] in ("working", "idle"):
+            say("live", u)
+            continue
+        if u["status"] == "stale" and not force:
+            say("skip", u, "stale (" + ",".join(u["why"]) +
+                "); --force to revive anyway")
+            continue
+        if not os.path.isdir(u["path"]):
+            say("skip", u, "worktree gone")
+            continue
+        chats = [r for r in u["saved"] if r[1] != "-"]
+        if u["up"]:
+            sids = [r[3] for r in chats if r[3] != "-"]
+            if u["closed"] and u["closed"][1] not in sids:
+                sids.append(u["closed"][1])
+            if not agents or not sids:
+                say("live", u, "session up" + (
+                    "; --agents resumes its chat" if sids else ""))
+                continue
+            # A chat closed in its pane comes back there, when
+            # run-slot has room (else its pump does it later).
+            for sid in sids:
+                work = any(r[3] == sid and r[4] == "1" for r in chats)
+                cmd = ["run-slot", "revive", sid]
+                g = subprocess.run(
+                    ["run-slot", "gate", "revive" if work else "start",
+                     f"revive:{u['session']}:{sid}", "--"] + cmd,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if g.returncode == 75:
+                    say("queued", u, sid)
+                    continue
+                p = subprocess.run(cmd, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+                if p.returncode == 0:
+                    say("started", u, sid)
+                else:
+                    feed += [r[:5] for r in chats if r[3] == sid]
+            continue
+        feed += [r[:5] for r in chats] or [
+            [u["session"], "-", u["path"], "-", "-"]]
+    if not feed:
+        return 0
+    p = subprocess.run(
+        ["tmux-revive", "start"] + (["--agent"] if agents else []),
+        input="".join("\t".join(r) + "\n" for r in feed), text=True)
+    return p.returncode
+
+
+def stop(sel, force):
+    rc = 0
+    for u in sel:
+        if not u["agents"]:
+            continue
+        if u["status"] == "working" and not force:
+            say("skip", u, "working; --force to stop it mid-turn")
+            rc = 1
+            continue
+        for a in u["agents"]:
+            pane = a["pane"]
+            tmux("send-keys", "-t", pane, "-l", "/exit")
+            time.sleep(0.3)
+            tmux("send-keys", "-t", pane, "Enter")
+            for _ in range(40):
+                if not alive(a["pid"]):
+                    break
+                time.sleep(0.25)
+            else:
+                say("failed", u, f"{a['sessionId']} still up")
+                rc = 1
+                continue
+            run(["run-slot", "park", a["sessionId"], pane, u["session"],
+                 a.get("cwd") or u["path"]])
+            say("stopped", u, a["sessionId"])
+    return rc
+
+
+def kill(sel, force):
+    me = here_session()
+    todo = []
+    for u in sel:
+        if not u["up"]:
+            continue
+        if u["session"] == me:
+            say("skip", u, "this pane's own session")
+            continue
+        if u["status"] == "working" and not force:
+            say("skip", u, "agent working; --force to kill it")
+            continue
+        todo.append(u)
+    if not todo:
+        return 0
+    run(["tmux-revive", "save"] + [u["session"] for u in todo], timeout=120)
+    for u in todo:
+        tmux("kill-session", "-t", "=" + u["session"])
+        say("killed", u, "saved: wt ls " + u["session"] + " --revive")
+    return 0
+
+
+def clean(sel):
+    rc = 0
+    for u in sel:
+        if u["status"] != "stale":
+            continue
+        why = u["why"]
+        if "worktree gone" in why:
+            run(["tmux-revive", "forget", u["session"]])
+            say("forgot", u, "worktree gone")
+            continue
+        cmd = None
+        if "pr merged" in why:
+            cmd = "done"
+        elif "pr closed" in why:
+            cmd = "cancel"
+        if cmd is None:
+            say("skip", u, ",".join(why) + ": wt done|cancel it yourself")
+            continue
+        p = subprocess.run(["wt", cmd, u["branch"]], cwd=u["root"],
+                           stdin=subprocess.DEVNULL)
+        say("cleaned" if p.returncode == 0 else "failed", u, "wt " + cmd)
+        rc |= p.returncode != 0
+    return rc
+
+
+def main(argv):
+    flags = {a for a in argv if a.startswith("--")}
+    filters = [a for a in argv if not a.startswith("--")]
+    known = {"--tsv", "--offline", "--revive", "--agents", "--stop",
+             "--kill", "--clean", "--force", "--help"}
+    if flags - known or "--help" in flags or filters[:1] in (["help"],):
+        print(__doc__, file=sys.stderr)
+        return 0 if flags <= known else 2
+    actions = flags & {"--revive", "--stop", "--kill", "--clean"}
+    if len(actions) > 1:
+        print("wt ls: one action at a time", file=sys.stderr)
+        return 2
+    if actions and not filters:
+        print("wt ls: an action needs a filter (`all` for every unit)",
+              file=sys.stderr)
+        return 2
+    units = collect("--offline" in flags)
+    sel = sorted((u for u in units.values()
+                  if matches(u, units, filters)), key=sort_key)
+    force = "--force" in flags
+    if "--revive" in actions:
+        return revive(sel, units, "--agents" in flags, force)
+    if "--stop" in actions:
+        return stop(sel, force)
+    if "--kill" in actions:
+        return kill(sel, force)
+    if "--clean" in actions:
+        return clean(sel)
+    show(sel, "--tsv" in flags)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
