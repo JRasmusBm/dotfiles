@@ -35,7 +35,8 @@ FILTER: a status, a repo, a session (glob), `head:<head>` (it and its
 children), `all`. Filters of one kind widen, of different kinds
 narrow. An action needs at least one.
 --tsv: status session repo branch agent idle board head pr why path,
-one row per unit, no headings. Working/idle come from Claude's
+one row per unit, no headings; why has `quiet` for a quiet one
+(`wt quiet`: its tells are held). Working/idle come from Claude's
 session files (status, statusUpdatedAt), the same signal run-slot
 uses. PR state: one `gh pr list` per repo, cached 5 minutes
 ($LOCAL_CONFIG/wt-ls.prs/); --offline skips it.
@@ -383,7 +384,27 @@ def cell(u, c):
     return str(v)
 
 
+def quiet_of():
+    """wt-quiet's quiet(path, rules) and its rules, loaded once."""
+    import importlib.util
+    from importlib.machinery import SourceFileLoader
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                     "wt-quiet")
+    ld = SourceFileLoader("wt_quiet", f)
+    m = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader("wt_quiet", ld))
+    ld.exec_module(m)
+    return m.quiet, m.rules()
+
+
 def show(sel, tsv):
+    quiet, rules = quiet_of()
+    for u in sel:
+        if rules and u["path"] != "-" and quiet(u["path"], rules):
+            u["why"] = list(u["why"]) + ["quiet"]
+    if not tsv and rules:
+        print("# quiet: " + "; ".join(
+            f"{s} {'default' if sc == 'all' else sc}" for s, sc in rules))
     if tsv:
         for u in sel:
             print("\t".join(cell(u, c) for c in COLS))

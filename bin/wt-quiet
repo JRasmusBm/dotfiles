@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""wt quiet — one switch, per target, for everything that wakes or
+messages an agent. Quiet, nothing types into, starts or resumes a
+Claude there on its own; the sources keep running and collecting, and
+what they would have delivered is held here until it is loud again.
+
+  wt quiet                    the state: `default quiet|loud`, then
+                              each override, then `held N`
+  wt quiet on [SCOPE...]      quiet: no SCOPE sets the default
+  wt quiet off [SCOPE...]     loud again, and deliver what was held
+                              there, oldest first
+  wt quiet held               what is held: epoch target kind key
+  wt quiet ok TARGET          exit 0 when TARGET (a worktree path or a
+                              tmux session) is loud, 1 when quiet
+  wt quiet hold ROOT KEY PING PROMPT [FROM]   (wt-tell) keep a tell
+  wt quiet start ROOT NAME CMDLINE   type CMDLINE (a Claude start)
+                              into a new window NAME of ROOT's tmux
+                              session (made if missing), or hold it
+  wt quiet badge [DIR]        tmux status: `quiet` (plus held count)
+                              when DIR's worktree is quiet
+
+SCOPE: a repo name, a worktree (slug, glob, or a ticket id: RAS-187
+is ras-187*), `.` (this worktree, a main checkout its repo) or `all`
+(the default). An override beats the default, a worktree's beats its
+repo's: `wt quiet on; wt quiet off recipe-notes dotfiles` keeps
+everything quiet but those two. State: $LOCAL_CONFIG/quiet (rules),
+quiet.held (JSON lines).
+
+Quiet at boot: tmux-revive sets the default quiet once it finds the
+tmux server restarted (RAS-187: a boot woke 16 agents nobody asked
+for); overrides stay. `wt quiet off` when you want them all back.
+
+Pings to me (notify, the inbox) are another channel: never held.
+
+What each source does while its target is quiet:
+  wt-tell (every tell: wt-pr-watch CI/review/merge, head-status,
+      wt-sync's w8/sz deadlines, `wt` unblocked/awake, pr-merged-tell,
+      the overlay's inbox tells)  held here in order, one per key; CI
+      and status keys (ci, ci-early, cr-head, stale) keep only the
+      newest per worktree and PR. A w8/sz deadline stays due: wt-sync
+      offers it each minute, it is held once and told on `off` (moot
+      when the w8 ended meanwhile).
+  wt quiet start (new chats the inbox watchers open)  held, run on off.
+  run-slot pump  its queued tells and pending deliveries rerun
+      wt-tell, which holds them; starts you asked for (wt new, wt ls
+      --revive) go.
+  a watcher that starts new work on a ticket (`wt feat`)  skips a
+      quiet repo; its next run tries again.
+  an inbox's triage agent  runs: a one-shot classifier in its own
+      window that wakes nobody; what it decides goes through the above.
+  tmux-revive    starts nothing anyway: `wt ls --revive` is yours.
+  focus hook, M-i jumps  you act: never held.
+"""
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+CFG = os.environ.get('LOCAL_CONFIG') or os.path.expanduser(
+    '~/.config/jrasmusbm')
+RULES = os.path.join(CFG, 'quiet')
+HELD = os.path.join(CFG, 'quiet.held')
+# Status updates: only the newest per worktree and PR matters.
+LATEST = ('ci', 'ci-early', 'cr-head', 'stale')
+TICKET = re.compile(r'^[A-Za-z]+-\d+$')
+
+
+def rules():
+    """[state, scope] rows; scope `all` is the default."""
+    try:
+        with open(RULES) as f:
+            return [ln.rstrip('\n').split('\t', 1) for ln in f
+                    if '\t' in ln]
+    except OSError:
+        return []
+
+
+def write_rules(rs):
+    rs = [r for r in rs if r != ['loud', 'all']]
+    if not rs:
+        try:
+            os.remove(RULES)
+        except OSError:
+            pass
+        return
+    tmp = RULES + '.tmp'
+    with open(tmp, 'w') as f:
+        f.writelines(f'{s}\t{sc}\n' for s, sc in rs)
+    os.replace(tmp, RULES)
+
+
+def top(d):
+    p = subprocess.run(['git', '-C', d, 'rev-parse', '--show-toplevel'],
+                       capture_output=True, text=True)
+    return p.stdout.strip() or d
+
+
+def unit(target):
+    """(worktree slug or '', repo) of a path or a session name."""
+    if '/' not in target:
+        p = subprocess.run(['tmux', 'display-message', '-p', '-t',
+                            f'={target}:', '#{session_path}'],
+                           capture_output=True, text=True)
+        if p.returncode != 0 or not p.stdout.strip():
+            return target, ''
+        target = p.stdout.strip()
+    path = target.rstrip('/')
+    if '/.worktrees/' in path:
+        main, rest = path.split('/.worktrees/', 1)
+        return rest.split('/')[0], os.path.basename(main)
+    return '', os.path.basename(path)
+
+
+def scope_of(sc):
+    if sc == '.':
+        slug, repo = unit(top(os.getcwd()))
+        return slug or repo
+    return sc.lower() if TICKET.match(sc) else sc
+
+
+def quiet(target, rs=None):
+    rs = rules() if rs is None else rs
+    slug, repo = unit(target)
+    state = {'all': 'loud'}
+    for s, sc in rs:
+        if sc == 'all':
+            state['all'] = s
+        elif slug and (fnmatch.fnmatchcase(slug, sc) or (
+                TICKET.match(sc) and slug.startswith(sc + '-'))):
+            state['wt'] = s
+        elif sc == repo or (not slug and fnmatch.fnmatchcase(repo, sc)):
+            state['repo'] = s
+    return (state.get('wt') or state.get('repo') or state['all']) \
+        == 'quiet'
+
+
+def held():
+    try:
+        with open(HELD) as f:
+            return [json.loads(ln) for ln in f if ln.strip()]
+    except OSError:
+        return []
+
+
+def write_held(rows):
+    if not rows:
+        try:
+            os.remove(HELD)
+        except OSError:
+            pass
+        return
+    tmp = HELD + '.tmp'
+    with open(tmp, 'w') as f:
+        f.writelines(json.dumps(r) + '\n' for r in rows)
+    os.replace(tmp, HELD)
+
+
+class Lock:
+    def __enter__(self):
+        self.p = HELD + '.lock'
+        for _ in range(300):
+            try:
+                os.mkdir(self.p)
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(self.p) > 120:
+                        os.rmdir(self.p)
+                except OSError:
+                    pass
+                time.sleep(0.1)
+        raise SystemExit('wt quiet: locked')
+
+    def __exit__(self, *a):
+        os.rmdir(self.p)
+
+
+def cls(key):
+    parts = key.split(':')
+    return parts[:2] if parts[0] in LATEST else None
+
+
+def keep(row):
+    """Add row to the held list: one per key, the newest per status
+    class; a key held already keeps its place (and its first text)."""
+    with Lock():
+        rows = held()
+        c = cls(row['key'])
+        same = [r for r in rows if r['root'] == row['root'] and (
+            r['key'] == row['key'] or (c and cls(r['key']) == c))]
+        if same and not c:
+            return
+        write_held([r for r in rows if r not in same] + [row])
+
+
+def hold(root, key, ping, prompt, frm=''):
+    keep({'t': int(time.time()), 'kind': 'tell', 'root': root,
+          'key': key, 'ping': ping, 'prompt': prompt, 'from': frm,
+          'sid': os.environ.get('WT_TELL_SID', ''),
+          'turn': os.environ.get('WT_TELL_TURN', '')})
+    print(f'held: {os.path.basename(root)} is quiet; '
+          '`wt quiet off` delivers it')
+
+
+def start(root, name, cmdline, force=False):
+    if not force and quiet(root):
+        keep({'t': int(time.time()), 'kind': 'start', 'root': root,
+              'key': f'start:{name}:{cmdline}', 'name': name,
+              'cmd': cmdline})
+        print(f'held: {os.path.basename(root)} is quiet')
+        return 0
+    sess = subprocess.run(['tmux-session-name-from-path', root],
+                          capture_output=True, text=True).stdout.strip()
+    if not sess:
+        return 1
+    if subprocess.run(['tmux', 'has-session', '-t', '=' + sess],
+                      capture_output=True).returncode != 0:
+        subprocess.run(['default_tmux_session'], cwd=root,
+                       capture_output=True,
+                       env=dict(os.environ, INITIATED_EXTERNALLY='true'))
+    pane = subprocess.run(['tmux', 'new-window', '-d', '-P', '-F',
+                           '#{pane_id}', '-t', f'={sess}:', '-c', root,
+                           '-n', name], capture_output=True,
+                          text=True).stdout.strip()
+    if not pane:
+        return 1
+    subprocess.run(['tmux', 'send-keys', '-t', pane, cmdline, 'Enter'])
+    print(f'started\t{sess}\t{pane}')
+    return 0
+
+
+def deliver():
+    """Deliver what is held where it is loud now, oldest first."""
+    with Lock():
+        rows = held()
+        rs = rules()
+        go = [r for r in rows if not quiet(r['root'], rs)]
+        write_held([r for r in rows if r not in go])
+    for r in go:
+        name = os.path.basename(r['root'])
+        if r['kind'] == 'start':
+            ok = start(r['root'], r['name'], r['cmd'], force=True) == 0
+            print(f"{'started' if ok else 'failed'}\t{name}\t{r['name']}")
+            continue
+        env = dict(os.environ, WT_TELL_FROM=r.get('from', ''))
+        for k in ('sid', 'turn'):
+            v = r.get(k)
+            if v:
+                env['WT_TELL_' + k.upper()] = v
+            else:
+                env.pop('WT_TELL_' + k.upper(), None)
+        p = subprocess.run(['wt-tell', r['root'], r['key'], r['ping'],
+                            r['prompt']], env=env, capture_output=True,
+                           text=True)
+        out = (p.stdout + p.stderr).strip().splitlines()
+        print(f"told\t{name}\t{r['key']}\t"
+              f"{out[-1] if out else p.returncode}")
+    subprocess.run(['run-slot', 'pump'], capture_output=True)
+
+
+def switch(state, scopes):
+    rs = rules()
+    for sc in [scope_of(s) for s in scopes] or ['all']:
+        rs = [r for r in rs if r[1] != sc]
+        rs = ([[state, sc]] + rs) if sc == 'all' else rs + [[state, sc]]
+    write_rules(rs)
+    show()
+    if state == 'loud':
+        deliver()
+
+
+def show():
+    rs = rules()
+    print('default\t' + next((s for s, sc in rs if sc == 'all'), 'loud'))
+    for s, sc in rs:
+        if sc != 'all':
+            print(f'{s}\t{sc}')
+    n = len(held())
+    if n:
+        print(f'held\t{n}')
+
+
+def badge(d):
+    if os.path.exists(RULES) and quiet(top(d)):
+        n = len(held())
+        print(f"#[fg=red]quiet{f' {n}' if n else ''} ", end='')
+
+
+def main(a):
+    cmd = a[0] if a else ''
+    if cmd == '':
+        show()
+    elif cmd in ('on', 'off'):
+        switch('quiet' if cmd == 'on' else 'loud', a[1:])
+    elif cmd == 'held':
+        for r in held():
+            print(f"{r['t']}\t{os.path.basename(r['root'])}\t{r['kind']}"
+                  f"\t{r['key']}")
+    elif cmd == 'ok' and len(a) == 2:
+        return 1 if quiet(a[1]) else 0
+    elif cmd == 'hold' and len(a) in (5, 6):
+        hold(*a[1:])
+    elif cmd == 'start' and len(a) == 4:
+        return start(*a[1:])
+    elif cmd == 'badge':
+        badge(a[1] if len(a) > 1 else os.getcwd())
+    else:
+        sys.stderr.write(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

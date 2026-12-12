@@ -33,7 +33,9 @@
 #   tmux-revive.saved  what dead servers held: the snapshot's rows plus
 #     the epoch saved. A server gone, or one with another start_time
 #     than the snapshot's (a reboot, a crash, a kill-server), adds its
-#     snapshot here, once (tmux-revive.done), and pings once. A later
+#     snapshot here, once (tmux-revive.done), sets `wt quiet on` (the
+#     default: no tell wakes an agent till `wt quiet off`) and pings
+#     once. A later
 #     snapshot never shrinks it: a row leaves only on `start --agent`
 #     (its chat is back), a session-only row on `start`, or `forget`.
 #     Same session and sid (no sid: session, window and cwd): the
@@ -166,10 +168,13 @@ if test "${1:-}" != start; then
     _nc="$(sed 1d "$_snap" | awk -F "$_t" '$2 != "-"' | grep -c .)"
     _nw="$(sed 1d "$_snap" | awk -F "$_t" '$5 == 1' | grep -c .)"
     _why="$(paste -sd ';' "$_dir/tmux-watch.last" 2>/dev/null)"
+    # A boot or restart starts quiet: no tell wakes an agent till
+    # `wt quiet off` (its overrides stay).
+    wt-quiet on >/dev/null 2>&1
     test "$_ns" = 0 || TMUX_PANE='' NOTIFY_CLASS=env notify "tmux restarted" \
       "${_why:+$_why. }saved $_ns session(s), $_nc chat(s), $_nw \
 mid-turn; nothing restarted: wt ls dormant, then \
-wt ls <filter> --revive [--agents]"
+wt ls <filter> --revive [--agents]. Tells held: wt quiet off"
   fi
   if test -n "$_server"; then
     _live="$(_rows)"

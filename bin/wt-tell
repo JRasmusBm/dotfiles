@@ -40,7 +40,8 @@
 # (wt-sync, at the deadline) ends the w8 and drops the worktree's
 # overdue inbox row: its agent checks now, sets a new w8 or pings me if
 # it needs me. A w8over:* tell (an `--on` row past its ceiling) leaves
-# the row, marked told, until the event ends it.
+# the row, marked told, until the event ends it. A quiet worktree
+# (`wt quiet`) gets nothing: the tell is held, `wt quiet off` tells it.
 
 _told="${LOCAL_CONFIG:?}/wt-told"
 # Sent, not yet read: worktree, key, chat, msg id, epoch, pinged (0/1).
@@ -239,6 +240,9 @@ esac
 ! _sent_k || _used "sent $(date -r "$(awk -F '\t' -v r="$_root" \
   -v k="$_key" '$1 == r && $2 == k { t = $5 } END { print t + 0 }' \
   "$_sent")" '+%m-%d %H:%M'), not read yet"
+# Its worktree is quiet (`wt quiet`): held there, told on `wt quiet off`.
+wt-quiet ok "$_root" || exec wt-quiet hold "$_root" "$_key" "$_msg" \
+  "$_prompt" "$_from"
 # $1: a run-slot id, revive per worktree (two tells, one revive) or
 # tell per key. A pumped rerun keeps WT_TELL_NO_REVIVE.
 _rerun() {

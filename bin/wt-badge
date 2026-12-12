@@ -8,9 +8,13 @@
 # A worktree on a priority (`prio rank`) gets
 # `P<rank-1>` first (P0, P1, …); in the board's `# P0` section, the section shown is
 # the one it came from. Prints nothing outside a worktree.
+# `quiet` (and how many tells are held) leads while the worktree is
+# quiet (`wt quiet`), in a main checkout too.
 # Usage: wt-badge [dir]
 
 cd "${1:-.}" 2>/dev/null || exit 0
+# Quiet here (`wt quiet`): tells are held, in red, first.
+! test -f "${LOCAL_CONFIG:-$HOME/.config/jrasmusbm}/quiet" || wt-quiet badge .
 _top="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 case "$_top" in
   */.worktrees/?*) ;;
