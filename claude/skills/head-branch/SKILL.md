@@ -24,7 +24,8 @@ helps or hurts.
 
 - A ticket's work (code, checks, builds, its branch and PR)
   happens in its child, built off base in its own worktree; head
-  tells the child, or starts one with `wt` if none is live. Head's
+  tells the child, or starts one with `wt` if none is live (`wt
+  fix|feat` in a child makes head's child too, off base). Head's
   own job shrinks to routing tells: landing on head and restacks
   are code, and subagents in head are for judgment only, never for
   a child's ticket.
