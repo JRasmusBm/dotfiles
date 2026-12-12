@@ -805,8 +805,9 @@ _wt_open() {
 # Head branches (head-branch skill): `wt head` marks this worktree a
 # head ($LOCAL_CONFIG/worktrees/<repo>.heads, one slug per line; `wt
 # head off` unmarks it, children too). A `wt fix|feat` run in a
-# head's worktree records the new one as its child (<repo>.children:
-# child<TAB>head): `notify` keeps the child's pings out of my inbox
+# head's worktree, or in one of its children's, records the new one as
+# that head's child (<repo>.children: child<TAB>head), branched off
+# origin/<base>: `notify` keeps the child's pings out of my inbox
 # and `wt-tell` its tells to the head out of the head's turns, for
 # `head-status` to show the head (RAS-182), stalls included.
 _heads_file() {
@@ -831,11 +832,15 @@ _wt_head() {
   esac
 }
 
-# The head this worktree is (its slug), when it is one.
+# The head this worktree is, or is a child of (its slug), when there
+# is one: work a child starts is its head's too (RAS-186).
 _this_head() {
   _th="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
   case "$_th" in */.worktrees/*) ;; *) return 0 ;; esac
   _th="$(basename "$_th")"
+  _cf="$LOCAL_CONFIG/worktrees/$(_repo_name).children"
+  test ! -f "$_cf" || _th="$(awk -F '\t' -v s="$_th" '$1 == s { h = $2 }
+    END { print h ? h : s }' "$_cf")"
   ! $_grep -qxF "$_th" "$(_heads_file)" 2>/dev/null || echo "$_th"
 }
 

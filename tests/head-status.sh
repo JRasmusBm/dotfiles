@@ -62,7 +62,7 @@ git -C "$_r" update-ref refs/remotes/origin/main main
 _w="$LOCAL_CONFIG/worktrees"
 echo abc-1-head > "$_w/app.heads"
 for s in abc-3-ready abc-5-live abc-6-hung abc-7-done abc-8-merged \
-  abc-9-announce abc-10-ships abc-20-fresh; do
+  abc-9-announce abc-10-ships abc-20-fresh abc-21-held; do
   mkdir -p "$_r/.worktrees/$s/.jrb"
   printf '%s\t%s\n' "$s" abc-1-head >> "$_w/app.children"
 done
@@ -71,7 +71,8 @@ printf '# ABC-3: the ready one\nWhat: shows a ready thing\nWorkstream: W9\n' \
 printf '%s\n' '# P0' feat/me/abc-3-ready feat/me/abc-6-hung \
   feat/me/abc-8-merged feat/me/abc-20-fresh '# PROD REVIEW' feat/me/abc-5-live \
   '# TO ANNOUNCE' feat/me/abc-9-announce '# SHIPPING' \
-  feat/me/abc-10-ships > "$_w/app"
+  feat/me/abc-10-ships '# BLOCKED' feat/me/abc-21-held > "$_w/app"
+printf 'abc-21-held\tfeat/me/abc-21-held\t\tXYZ-9\n' > "$_w/app.blocked"
 printf 'abc-10-ships\tfeat/me/abc-10-ships\t2099-01-02T08:00\tSHIPPING\n' \
   > "$_w/app.snoozed"
 printf 'abc-7-done\tfeat/me/abc-7-done\tdeadbeef\t2026-12-01\tDone\n' \
@@ -266,8 +267,8 @@ echo abc-7-old-head >> "$_w/app.heads"
 git -C "$_r" worktree add -q -b other "$_r/.worktrees/abc-12-moved-head"
 echo abc-12-moved-head >> "$_w/app.heads"
 printf 'abc-12-moved-head\tfeat/me/abc-12-moved-head\n' >> "$_w/app.registry"
-printf '#!/bin/sh\necho "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"\n' \
-  > "$FAKE/bin/jrb-hook"
+printf '#!/bin/sh\necho "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"
+echo "said $*"\necho "failed $*" >&2\n' > "$FAKE/bin/jrb-hook"
 chmod +x "$FAKE/bin/jrb-hook"
 WT_SYNC_REPOS="$_r" head-status sync \
   2> "$_t/sync.err"
@@ -277,18 +278,25 @@ check 'sync runs the children hook, live heads only' \
   'test "$(cat "$FAKE/hook")" = "$_r children abc-1-head"'
 check 'sync hands the hook each child, its group as a selector last' \
   'grep -qx "ABC-3	W9	$_r/.worktrees/abc-3-ready	the ready one	\
-waiting-on-you" "$FAKE/hook.in" &&
-   grep -q "^ABC-5	-	.*	prod-review$" "$FAKE/hook.in" &&
-   grep -q "^ABC-6	-	.*	in-progress$" "$FAKE/hook.in" &&
-   grep -q "^ABC-10	-	.*	shipping$" "$FAKE/hook.in"'
+waiting-on-you	-" "$FAKE/hook.in" &&
+   grep -q "^ABC-5	-	.*	prod-review	-$" "$FAKE/hook.in" &&
+   grep -q "^ABC-6	-	.*	in-progress	-$" "$FAKE/hook.in" &&
+   grep -q "^ABC-10	-	.*	shipping	-$" "$FAKE/hook.in"'
 check 'a child with no commit, PR or doc: not-started' \
-  'grep -q "^ABC-20	-	.*	not-started$" "$FAKE/hook.in"'
+  'grep -q "^ABC-20	-	.*	not-started	-$" "$FAKE/hook.in"'
+check 'a blocked child: what it is blocked on, last' \
+  'grep -q "^ABC-21	-	.*	blocked	XYZ-9$" "$FAKE/hook.in"'
 check 'and a closed child: done' \
-  'grep -qx "ABC-7	-	$_r/.worktrees/abc-7-done	-	done" "$FAKE/hook.in"'
+  'grep -qx "ABC-7	-	$_r/.worktrees/abc-7-done	-	done	-" "$FAKE/hook.in"'
+check 'the hook'"'"'s output and errors go to the sync log, by head' \
+  'grep -qx "head-status children abc-1-head: said .* children abc-1-head" \
+     "$_t/sync.err" &&
+   grep -qx "head-status children abc-1-head: failed .* children abc-1-head" \
+     "$_t/sync.err"'
 check 'sync writes --full all to the cache' \
   'cmp -s "$_t/cache/head-status/app/abc-1-head" "$_t/all"'
 check 'a stale head entry: exit 0, quiet, named in its cache' \
-  'test $_sync = 0 && ! test -s "$_t/sync.err" &&
+  'test $_sync = 0 && ! grep -v "^head-status children " "$_t/sync.err" &&
    grep -qx "stale head entry: abc-7-old-head has no worktree: drop it from \
 app.heads" "$_t/cache/head-status/app/abc-7-old-head"'
 check 'a head entry whose worktree moved branch: says so, not "drop it"' \

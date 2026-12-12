@@ -117,14 +117,17 @@ iskeyword+=- a `*` on an overview ID lands on its card. Each head's
 sync then runs the repo's `jrb-hook <root> children <head>`, so the
 repo can mirror each child where it tracks work. Its stdin has one
 line per child with a worktree, `<ticket> TAB <workstream> TAB
-<worktree> TAB <title> TAB <state>`: the workstream id its doc
+<worktree> TAB <title> TAB <state> TAB <held>`: the workstream id its doc
 header's `Workstream:` line names (`-`: none), so the repo can give
 each child a task there and write a move back into the header; the
 state is its group as a selector names it (waiting-on-you,
 shipping, in-progress, prod-review, to-announce, blocked, snoozed,
 paused), not-started for one in progress with no commit, PR or doc;
-then one line per child `wt done`/`wt cancel` closed, `<ticket> TAB
-- TAB <worktree> TAB - TAB done|canceled`.
+held, what a `wt rb` child is blocked on (its .blocked worktree, PR
+or ticket; `-`: none); then one line per child `wt done`/`wt cancel`
+closed, `<ticket> TAB - TAB <worktree> TAB - TAB done|canceled TAB
+-`. The hook's output and errors go to sync's stderr (the launchd
+job's log), each line `head-status children <head>: ...`.
 
 Stall limits: STALLS below (weekday time, as wt-cold counts it).
 """
@@ -789,14 +792,16 @@ def collect():
             path = os.path.join(root, '.worktrees', slug)
             sec = bd.get(slug, ('', ''))[0]
             rest = ''
+            held = blk[slug][2] or blk[slug][3] if slug in blk else ''
             if slug in snz:
                 rest = f'snoozed to {snz[slug][2]}'
             elif slug in blk:
-                rest = f'blocked on {blk[slug][2] or blk[slug][3]}'
+                rest = f'blocked on {held}'
             cs = bytk.get(t, [])
             chs[t] = {'ticket': t, 'slug': slug, 'path': path,
                       'disk': os.path.isdir(path), 'section': sec,
                       'w8': w8s.get(slug), 'rest': rest,
+                      'held': held,
                       'nf': nfs[slug][2] if slug in nfs else '',
                       'head': head,
                       'pings': sorted((r for r in pings if r[0] == slug
@@ -1154,8 +1159,12 @@ def sync_one(root, slug):
         return
     kids = read(cache_path(os.path.basename(root), f'.children-{slug}'))
     try:
-        subprocess.run(['jrb-hook', root, 'children', slug], input=kids,
-                       text=True, capture_output=True, timeout=120)
+        p = subprocess.run(['jrb-hook', root, 'children', slug],
+                           input=kids, text=True, capture_output=True,
+                           timeout=120)
+        # What it did and what failed, into sync's log (launchd's).
+        for ln in (p.stdout + p.stderr).splitlines():
+            print(f'head-status children {slug}: {ln}', file=sys.stderr)
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status children: {slug}: hook failed',
               file=sys.stderr)
@@ -1587,10 +1596,11 @@ def main():
     if os.environ.get('HEAD_STATUS_SYNC'):
         write(cache_path(st['repo'], f'.children-{st["head"]}'),
               ''.join(f'{t}\t{c["workstream"] or "-"}\t{c["path"]}\t'
-                      f'{" ".join(what_of(c).split())}\t{phase(c)}\n'
+                      f'{" ".join(what_of(c).split())}\t{phase(c)}\t'
+                      f'{" ".join(c["held"].split()) or "-"}\n'
                       for t, c in sorted(st['chs'].items())
                       if c['disk'])
-              + ''.join(f'{t}\t-\t{p}\t-\t{how}\n'
+              + ''.join(f'{t}\t-\t{p}\t-\t{how}\t-\n'
                         for t, (p, how) in sorted(st['ended'].items())))
     if full or not args:
         overview(st)
