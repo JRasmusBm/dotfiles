@@ -2733,7 +2733,7 @@ _wt_clean() {
 }
 
 _usage() {
-  echo "Usage: wt [.|:|ls|quiet|open|wc|ref|add|fix|feat|review|id|doc|head|parent|child|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|sh|rp|rm|done|cancel|clean|resume|forget|dedup|move|settopic|e]" >&2
+  echo "Usage: wt [.|:|ls|quiet|open|wc|moved|ref|add|fix|feat|review|id|doc|head|parent|child|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|sh|rp|rm|done|cancel|clean|resume|forget|dedup|move|settopic|e]" >&2
 }
 
 # An agent's `wt add|fix|feat <free text>` makes a worktree with no
@@ -2751,9 +2751,9 @@ _wt_no_orphan() {
 }
 
 # Snoozed worktrees whose date has come wake up on any wt run but a
-# read (ls, wc, ref: wt-sync wakes them within the minute).
+# read (ls, wc, moved, ref: wt-sync wakes them within the minute).
 case "${1:-}" in
-  wake|ls|wc|ref|"") : ;;
+  wake|ls|wc|moved|ref|"") : ;;
   *) _wt_wake || true ;;
 esac
 
@@ -2763,6 +2763,7 @@ case "${1:-}" in
   .) _wt_evict . ;;
   ls) shift; exec wt-ls "$@" ;;
   wc) shift; exec wt-ls --wc "$@" ;;
+  moved) shift; exec wt-moved "$@" ;;
   ref) shift; exec wt-ls --resolve "$@" ;;
   quiet) shift; exec wt-quiet "$@" ;;
   e|edit) shift; _wt_edit "$@" ;;

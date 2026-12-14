@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""wt moved — how my work moved on a day, or per day/week over a
+range: the Linear tickets assigned to me that started (startedAt),
+shipped (completedAt) or were cancelled (canceledAt) then. One ticket
+counts in each movement it made. Days are local.
+
+  wt moved [DAY] [FILTER...] [--by topic] [--tsv]   one day (default
+        today), per movement its total, with --by topic indented
+        under it per topic (`other`: in none):
+          started    4
+            topic  Threads 3, other 1
+        --tsv: movement dim value count (dim total, value all; topic
+        rows with --by topic), one row per nonzero count
+  wt moved [DAY] --days N | --weeks N [FILTER...] [--by topic] [--tsv]
+  wt moved FROM..TO [FILTER...] [--by topic] [--tsv]
+        history: one row per day (per ISO week, from its Monday, with
+        --weeks) ending at DAY, newest first, zero rows kept:
+          day         started  shipped  cancelled
+          2026-12-14        4        3          1
+        --by topic: each row's topics indented under it, per movement.
+        --tsv: bucket movement dim value count
+  DAY: today, yesterday, -N (N days ago) or YYYY-MM-DD
+  FILTER: topic:NAME (t:NAME) or a bare NAME: exact, prefix or word
+        initials, as `wt ls`; several widen; -FILTER excludes
+  Piped (no --tsv/--view): the counted ticket ids, one per line
+        (not wt refs: `wt ls` takes refs, not ids)
+
+Linear is bin/prio's client (its key, its fake), one paginated query
+for the whole range; topics are bin/topic's.
+"""
+import datetime as dt
+import importlib.util
+import os
+import sys
+from importlib.machinery import SourceFileLoader
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+MOVES = [("started", "startedAt"), ("shipped", "completedAt"),
+         ("cancelled", "canceledAt")]
+QUERY = """query($f: IssueFilter, $a: String) {
+  issues(first: 100, after: $a, filter: $f, includeArchived: true) {
+    nodes { identifier startedAt completedAt canceledAt }
+    pageInfo { hasNextPage endCursor } } }"""
+
+
+def module(name):
+    ld = SourceFileLoader(name.replace("-", "_"), os.path.join(BIN, name))
+    m = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(ld.name, ld))
+    ld.exec_module(m)
+    return m
+
+
+lf = module("ls-filter")
+wls = module("wt-ls")
+tp = module("topic")
+
+
+def day(s, today):
+    if s == "today":
+        return today
+    if s == "yesterday":
+        return today - dt.timedelta(days=1)
+    if s[:1] == "-" and s[1:].isdigit():
+        return today - dt.timedelta(days=int(s[1:]))
+    try:
+        return dt.date.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def is_day(s):
+    return day(s, dt.date.today()) is not None or (
+        ".." in s and all(day(x, dt.date.today())
+                          for x in s.split("..", 1)))
+
+
+def bucket_of(d, weeks):
+    return d - dt.timedelta(days=d.weekday()) if weeks else d
+
+
+def utc(d):
+    t = dt.datetime.combine(d, dt.time()).astimezone()
+    return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def fetch(lo, hi):
+    """My tickets with a movement in [lo, hi) (dates, local)."""
+    gql = module("prio").gql
+    r = {"gte": utc(lo), "lt": utc(hi)}
+    f = {"assignee": {"isMe": {"eq": True}},
+         "or": [{k: r} for _, k in MOVES]}
+    out, after = [], None
+    for _ in range(100):
+        d = gql(QUERY, {"f": f, "a": after})["issues"]
+        out += d["nodes"]
+        if not d["pageInfo"]["hasNextPage"]:
+            break
+        after = d["pageInfo"]["endCursor"]
+    return out
+
+
+def local(ts):
+    return dt.datetime.fromisoformat(ts.replace("Z", "+00:00")) \
+        .astimezone().date()
+
+
+def topic(i, _c={}):
+    if i not in _c:
+        t = tp.topic_of((i,))
+        _c[i] = t[1] if t else "other"
+    return _c[i]
+
+
+def picks(f):
+    """The topic names filter f picks."""
+    d, sep, v = f.partition(":")
+    return lf.named("wt moved", "topic", lf.norm(v if sep else f),
+                    lambda: {lf.norm(t[1]) for t in tp.load()} | {"other"},
+                    loose=bool(sep))
+
+
+def test(i, f):
+    return "topic", lf.norm(topic(i)) in picks(f)
+
+
+def keep(i, inc, exc):
+    return lf.matches(inc, lambda f: test(i, f)) and not any(
+        lf.matches([x], lambda f: test(i, f)) for x in exc)
+
+
+def tally(moves, by):
+    """{movement: (total, [(topic, n)])}."""
+    out = {}
+    for m, _ in MOVES:
+        ids = moves.get(m, [])
+        c = {}
+        for i in ids:
+            c[topic(i)] = c.get(topic(i), 0) + 1
+        out[m] = (len(ids), sorted(c.items(), key=lambda x: (-x[1], x[0]))
+                  if by else [])
+    return out
+
+
+def rows(t, pre=""):
+    for m, _ in MOVES:
+        n, ts = t[m]
+        if n:
+            print(f"{pre}{m}\ttotal\tall\t{n}")
+        for v, c in ts:
+            print(f"{pre}{m}\ttopic\t{v}\t{c}")
+
+
+def main(argv):
+    if {"--help", "-h", "help"} & set(argv):
+        print(__doc__, file=sys.stderr)
+        return 0
+    by, tsv, view, n, weeks = False, False, False, None, False
+    args, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--by", "--days", "--weeks"):
+            v = argv[i + 1] if i + 1 < len(argv) else ""
+            i += 2
+            if a == "--by":
+                if v != "topic":
+                    print("wt moved: --by takes topic", file=sys.stderr)
+                    return 2
+                by = True
+            elif not v.isdigit() or int(v) < 1:
+                print(f"wt moved: {a} takes a count", file=sys.stderr)
+                return 2
+            else:
+                n, weeks = int(v), a == "--weeks"
+            continue
+        if a in ("--tsv", "--view"):
+            tsv, view = tsv or a == "--tsv", view or a == "--view"
+        elif a.startswith("--"):
+            print(__doc__, file=sys.stderr)
+            return 2
+        else:
+            args.append(a)
+        i += 1
+    today = dt.date.today()
+    when = args.pop(0) if args and is_day(args[0]) else "today"
+    if ".." in when:
+        lo, hi = (day(x, today) for x in when.split("..", 1))
+        lo, hi = min(lo, hi), max(lo, hi)
+        hist = True
+    else:
+        hi = day(when, today)
+        hist = n is not None
+        if weeks:
+            lo = bucket_of(hi, True) - dt.timedelta(weeks=n - 1)
+            hi = bucket_of(hi, True) + dt.timedelta(days=6)
+        else:
+            lo = hi - dt.timedelta(days=(n or 1) - 1)
+    inc, exc = lf.split(args)
+    for f in inc + exc:
+        d, sep, _ = f.partition(":")
+        if sep and d not in ("topic", "t"):
+            print(f"wt moved: {f}: filter by topic:", file=sys.stderr)
+            return 2
+        if not sep and not picks(f):
+            print(f"wt moved: {f} names no topic; topics: "
+                  + ", ".join([t[1] for t in tp.load()] + ["other"]),
+                  file=sys.stderr)
+            return 2
+    try:
+        issues = fetch(lo, hi + dt.timedelta(days=1))
+    except RuntimeError as e:
+        print(f"wt moved: Linear: {e}", file=sys.stderr)
+        return 1
+    by_b = {}
+    for x in issues:
+        if not keep(x["identifier"], inc, exc):
+            continue
+        for m, k in MOVES:
+            if x.get(k) and lo <= local(x[k]) <= hi:
+                b = bucket_of(local(x[k]), weeks)
+                by_b.setdefault(b, {}).setdefault(m, []).append(
+                    x["identifier"])
+    if not tsv and not view and not sys.stdout.isatty():
+        print("\n".join(sorted({i for b in by_b.values()
+                                for ids in b.values() for i in ids})))
+        return 0
+    if not hist:
+        t = tally(by_b.get(hi, {}), by)
+        if tsv:
+            rows(t)
+            return 0
+        for m, _ in MOVES:
+            print(f"{m:<10} {t[m][0]}")
+            if t[m][1]:
+                print("\n".join(wls.wrap("  topic  ", [
+                    f"{v} {c}" for v, c in t[m][1]])))
+        return 0
+    step = dt.timedelta(weeks=1 if weeks else 0, days=0 if weeks else 1)
+    b, buckets = bucket_of(hi, weeks), []
+    while b >= bucket_of(lo, weeks):
+        buckets.append(b)
+        b -= step
+    if not tsv:
+        print(f"{'week' if weeks else 'day':<10}  started  shipped"
+              "  cancelled")
+    for b in buckets:
+        t = tally(by_b.get(b, {}), by)
+        if tsv:
+            rows(t, f"{b}\t")
+            continue
+        print(f"{b}  {t['started'][0]:>7}  {t['shipped'][0]:>7}"
+              f"  {t['cancelled'][0]:>9}")
+        for m, _ in MOVES:
+            if t[m][1]:
+                print("\n".join(wls.wrap(f"  {m:<9}  ", [
+                    f"{v} {c}" for v, c in t[m][1]])))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
