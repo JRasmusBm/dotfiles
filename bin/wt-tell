@@ -189,10 +189,10 @@ unset RUN_SLOT_PENDING WT_TELL_FROM
 # row in <repo>.pings (class report, the newest per child) that
 # head-status shows on the head's next run, as notify does with a
 # child's ping. The sender is the pane's worktree (else the cwd's).
-# hand:/w8 keys and WT_TELL_TURN=1 (an ask the head must answer now)
-# still tell.
+# w8 keys and WT_TELL_TURN=1 (an ask the head must answer now) still
+# tell; a hand relay's `-` key from the child does not.
 _report() {
-  case "$_key:${WT_TELL_TURN:-}" in hand:*|w8:*|w8over:*|*:1) return 1 ;;
+  case "$_key:${WT_TELL_TURN:-}" in w8:*|w8over:*|*:1) return 1 ;;
   esac
   _wd="$PWD"
   test -z "$_from" || _wd="$(tmux display-message -p -t "$_from" \

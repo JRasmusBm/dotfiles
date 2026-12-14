@@ -2,11 +2,11 @@
 #
 # tests/wt-tell-head-report.sh [BIN] — a head's child telling its head
 # takes no turn there: wt-tell keeps it as a report row in <repo>.pings
-# (newest per child) for head-status. hand: keys, WT_TELL_TURN=1 and
-# anyone not that head's child still tell. WT_TELL_NO_REVIVE makes a
-# tell that passes fail fast at the ping (notify, a logging fake);
-# LOCAL_CONFIG and TMUX_TMPDIR are a temp dir. BIN defaults to this
-# checkout's bin/.
+# (newest per child) for head-status, a hand relay's `-` key too.
+# WT_TELL_TURN=1 and anyone not that head's child still tell.
+# WT_TELL_NO_REVIVE makes a tell that passes fail fast at the ping
+# (notify, a logging fake); LOCAL_CONFIG and TMUX_TMPDIR are a temp
+# dir. BIN defaults to this checkout's bin/.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,8 +47,12 @@ from c "$_r/.worktrees/h" k2 'ask' "$(printf 'two\tlines\nhere')"
 check 'the newest replaces it, flattened' \
   'test "$(wc -l < "$_cf.pings")" -eq 1 &&
    test "$(cut -f5,6 "$_cf.pings")" = "$(printf "ask\ttwo lines here")"'
+from c "$_r/.worktrees/h" - - 'relayed'
+check 'a hand key (-): a report too, nothing told' \
+  'test "$(wc -l < "$_cf.pings")" -eq 1 &&
+   test "$(cut -f6 "$_cf.pings")" = relayed && ! test -e "$FAKE/pinged"'
 
-for _c in "hand key|c|-" "WT_TELL_TURN=1|c|k3" "not its child|o|k4"; do
+for _c in "WT_TELL_TURN=1|c|k3" "not its child|o|k4"; do
   _n="${_c%%|*}" _x="${_c#*|}"; _s="${_x%%|*}" _k="${_x#*|}"
   echo "# $_n: told as before"
   reset
