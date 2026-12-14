@@ -87,6 +87,8 @@ check 'clean, pushed worktree leaves the board' '! onboard fix/jrb/clean'
 check 'and leaves the disk' '! test -d "$_r/.worktrees/clean"'
 check 'registered as Done, so wt resume brings it back' \
   'grep -q "^clean	fix/jrb/clean	.*	Done$" "$LOCAL_CONFIG/worktrees/app.registry"'
+check 'the repo hook hears how it ended' \
+  'grep -q "^jrb-hook .* rm clean fix/jrb/clean Done$" "$FAKE/calls"'
 
 retire fix/jrb/dirty Canceled
 check 'dirty worktree leaves the board' '! onboard fix/jrb/dirty'

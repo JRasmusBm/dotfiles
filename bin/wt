@@ -1384,7 +1384,7 @@ _wt_evict() {
     _registry_append "$_slug" "$_branch" "$_sha" "$_left"
   fi
   test "$_left" = Canceled && _close_my_prs "$_root" "$_branch"
-  _repo_hook rm "$_slug"
+  _repo_hook rm "$_slug" "$_branch" "${_left:--}"
   tsp unpin "$(_repo_name):$_slug" 2>/dev/null || true
 
   _of="$(_order_file)"
