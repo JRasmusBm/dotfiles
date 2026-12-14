@@ -4,7 +4,8 @@
 # topics from prio once; ls shows names and Linear ids; mv renames
 # only; link sets a topic's Linear grouping and reads its tickets into
 # the cache; set (wt settopic) moves a ticket into a linked topic's
-# grouping in Linear, else writes a local override; wt-ls's topic_of
+# grouping in Linear, else writes a local override; merge sets every
+# member of one topic into another; wt-ls's topic_of
 # reads all of it. Linear is tests/prio-linear-fake; a temp
 # LOCAL_CONFIG and repo, nothing real touched.
 
@@ -45,7 +46,7 @@ cat > "$PRIO_FAKE" <<X
 {"project:abc12345": ["X-50 started me t", "X-51 started - not mine"],
  "label:x": ["X-14 started me t", "X-70 started me t"],
  "parent:AB-1": [],
- "issues": {"X-60": {"x": 1}, "X-14": {"x": 1}}}
+ "issues": {"X-60": {"x": 1}, "X-14": {"x": 1}, "X-70": {"x": 1}}}
 X
 
 _check "seed: first run makes topics from prio's ranked outcomes" \
@@ -99,6 +100,18 @@ _check "set: an unknown topic lists the names, changes nothing" \
   'cp "$_c/topics.members" "$_t/m" \
     && topic set zzz fix/x-60 2>&1 | grep -q "names no topic" \
     && cmp -s "$_c/topics.members" "$_t/m"'
+
+_check "merge: B unlinked takes A's branches as overrides; N keeps A" \
+  'echo n | topic merge local parented | grep -q "Local kept" \
+    && test "$(_of feat/no-ticket)" = Parented && topic | grep -qx Local'
+_check "merge: B linked takes A's tickets in Linear; y deletes A" \
+  'echo y | topic merge "ship it" later | grep -q "Ship it deleted" \
+    && grep -q "update id-X-70 {\"projectId\": \"proj-abc12345\"}" \
+      "$PRIO_FAKE.calls" \
+    && test "$(_of fix/x-70)" = "Later stuff" \
+    && ! topic | grep -q "^Ship it" && ! grep -q "	t1$" "$_c/topics.tickets"'
+_check "merge: a topic into itself is refused" \
+  '! topic merge later later 2>/dev/null'
 
 # wt settopic: the pane's worktree's branch, target only.
 _r="$_t/r"

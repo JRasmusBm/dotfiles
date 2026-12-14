@@ -18,6 +18,9 @@ everywhere at once.
                         ticket) into TOPIC: into its Linear grouping
                         when linked and REF names a ticket, else a
                         local override
+  topic merge A B       move every ticket and branch of A into B (as
+                        set), then ask to delete A [y/N]; a ticket
+                        Linear refuses keeps A
 
 A name argument picks by exact name, else a unique prefix; case and
 `-`/`_`/space alike.
@@ -291,31 +294,68 @@ def cmd_sync(_args):
 def cmd_set(args):
     if len(args) != 2:
         sys.exit('usage: topic set TOPIC REF')
-    ts = topics()
-    t = find(args[0], ts)
-    ref = args[1]
+    t = find(args[0], topics())
+    try:
+        print(move(t, args[1]))
+    except RuntimeError as e:
+        sys.exit(f'topic: {e}')
+    return 0
+
+
+def move(t, ref):
+    """Move REF (a branch or ticket) into topic T: into T's Linear
+    grouping when linked and REF names a ticket, else a local
+    override. Returns what it did; raises RuntimeError when Linear
+    refuses."""
     tk = (TICKETS.findall(ref) or [''])[0].upper()
     drop = {ref.casefold(), tk.casefold()} - {''}
     over = [r for r in rows(MEMBERS) if len(r) > 1
             and r[0].casefold() not in drop]
     if t[2] and tk:
-        p = prio()
         try:
-            p.join(tk, t[2], 'topic', t[1])
+            prio().join(tk, t[2], 'topic', t[1])
         except RuntimeError as e:
-            sys.exit(f'topic: {tk} not moved to {t[1]}: {e}')
+            raise RuntimeError(f'{tk} not moved to {t[1]}: {e}')
         cache = [r for r in rows(CACHE) if len(r) > 1 and r[0].upper() != tk]
         save(CACHE, sorted(cache + [[tk, t[0]]]))
         save(MEMBERS, over)
-        print(f'{tk} -> {t[1]} ({linear_id(t[2])})')
-        return 0
+        return f'{tk} -> {t[1]} ({linear_id(t[2])})'
     save(MEMBERS, over + [[ref, t[0]]])
-    print(f'{ref} -> {t[1]}')
+    return f'{ref} -> {t[1]}'
+
+
+def cmd_merge(args):
+    if len(args) != 2:
+        sys.exit('usage: topic merge A B')
+    ts = topics()
+    a, b = find(args[0], ts), find(args[1], ts)
+    if a is b:
+        sys.exit(f'topic: {a[1]} into itself')
+    refs = [r[0] for r in rows(CACHE) + rows(MEMBERS)
+            if len(r) > 1 and r[1] == a[0]]
+    bad = []
+    for ref in dict.fromkeys(refs):
+        try:
+            print(move(b, ref))
+        except RuntimeError as e:
+            bad.append(str(e))
+    if bad:
+        print('\n'.join(bad) + f'\ntopic: {a[1]} kept: not all moved',
+              file=sys.stderr)
+        return 1
+    link = f' (linked to {linear_id(a[2])})' if a[2] else ''
+    print(f'Also delete {a[1]}{link}? [y/N] ', end='', flush=True)
+    if sys.stdin.readline().strip().lower() not in ('y', 'yes'):
+        print(f'{a[1]} kept, empty')
+        return 0
+    save(FILE, [t for t in topics() if t[0] != a[0]])
+    save(CACHE, [r for r in rows(CACHE) if len(r) > 1 and r[1] != a[0]])
+    print(f'{a[1]} deleted')
     return 0
 
 
 CMDS = {'ls': cmd_ls, 'add': cmd_add, 'mv': cmd_mv, 'link': cmd_link,
-        'sync': cmd_sync, 'set': cmd_set}
+        'sync': cmd_sync, 'set': cmd_set, 'merge': cmd_merge}
 
 
 def main():
