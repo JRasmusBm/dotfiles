@@ -25,12 +25,10 @@ Ship word (the latest of the first kind found):
                 "gave the ship word"); `jrb via X` when it names him
   <login>       a colleague's approving review on the PR
   agent         no word, but the agent shipped it itself (a ship tool,
-                `gh pr merge`, `wt sh`, `wt w8 --on merge`), as the
-                rd skill or a repo's self-merge rule allows
+                `gh pr merge`, `wt sh`, `wt w8 --on merge`), as a
+                repo's self-merge rule allows
   unknown       none of these, with why (e.g. the word was only asked
                 for)
-The `rd` Linear label is not a ship word (design-right only); its
-tell is not read as one.
 
 Blockers: no PR, PR closed; draft, CI red (the jobs) or pending,
 conflicts, behind base, changes requested, review required, unresolved
@@ -188,8 +186,7 @@ def entries(files):
     tells, the agent's ship acts."""
     out = []
     pat = r'"kind":"human"|cross-session-message|"type":"tool_use"'
-    for ln in grep(files, pat, r"(?i)ship|gh pr merge|wt sh|wt w8 --on m|"
-                               r'"skill":"rd"'):
+    for ln in grep(files, pat, r"(?i)ship|gh pr merge|wt sh|wt w8 --on m"):
         try:
             e = json.loads(ln)
         except ValueError:
@@ -210,7 +207,7 @@ def entries(files):
                     continue
                 n, i = b.get("name", ""), b.get("input") or {}
                 if n == "Skill" and i.get("skill") in (
-                        "shipp", "ship-tomorrow", "rd"):
+                        "shipp", "ship-tomorrow"):
                     out.append(("skill", t, i["skill"]))
                 elif n == "Bash" and BASH_SHIP.search(i.get("command", "")):
                     out.append(("act", t, BASH_SHIP.search(
@@ -307,10 +304,7 @@ def word(u, gh):
     acts = [e for e in ev if e[0] == "act"]
     if acts:
         _, t, a = acts[0]
-        rd = any(e[0] == "skill" and e[2] == "rd" and e[1] <= t
-                 for e in ev)
-        why = "after the rd skill" if rd else "no word found"
-        return "agent", t, f"shipped it itself ({a}), {why}"
+        return "agent", t, f"shipped it itself ({a}), no word found"
     if asked:
         t, snd = asked[-1]
         return "unknown", t, f"word only asked for (tell from {snd})"
