@@ -28,8 +28,8 @@ alone moves it.
 
 ## Joining and leaving
 
-`wt parent <head>` in your worktree joins, and `wt parent off`
-leaves. It is refused for a branch holding head's own commits:
+New units join the repo's default head on their own; `wt parent
+<head>` in your worktree joins another, and `wt parent off` leaves. It is refused for a branch holding head's own commits:
 rebase onto base, keeping only yours (it names the command).
 
 ## Who you answer to
