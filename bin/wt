@@ -2170,42 +2170,67 @@ _wt_dedup() {
   ' sh {}
 }
 
-# Remove Claude Code's isolated subagent worktrees
-# (`.claude/worktrees/agent-*`) untouched for WT_AGENT_TTL hours
-# (default 6). Claude only auto-removes the unchanged ones, and
-# `wt` never shows them, so the rest are invisible work that
-# piles up GBs. One whose dir is gone (its agent died uncleanly)
-# is deleted outright, whatever its lock says: unlocked, pruned,
-# its registry rows dropped, its branch deleted if merged. Skips one a live process has as cwd or a live
-# Claude pid has locked. Uncommitted changes get a snapshot
-# commit; every head is pinned to refs/wt/<id> and logged to the
-# registry first. The dir moves into <git-common-dir>/wt-trash
-# and is deleted in the background (utility QoS, nice 19).
+# True when the agent worktree $1's work is safe elsewhere: its
+# HEAD is on a remote ref, or every file it changed since it forked
+# from origin/<base> reads the same there (squash-merged). False
+# negatives just keep it.
+_agent_landed() {
+  _un="$(git -C "$1" rev-list -1 HEAD --not --remotes 2>/dev/null)" \
+    || return 1
+  test -z "$_un" && return 0
+  _ob="origin/$(_default_branch)"
+  _mb="$(git -C "$1" merge-base HEAD "$_ob" 2>/dev/null)" \
+    || return 1
+  ( cd "$1" && git diff --name-only -z "$_mb" HEAD \
+    | xargs -0 sh -c 'test $# -eq 0 \
+      || git diff --quiet "$0" HEAD -- "$@"' "$_ob" )
+}
+
+# Remove Claude Code's isolated worktrees (`.claude/worktrees/*`:
+# subagents' agent-*, and whatever other names the harness picks)
+# once chat-less and landed: no live process has it as cwd, no live
+# Claude pid has it locked, its tree is clean (any `git status`
+# output keeps it) and its HEAD is pushed or squash-merged into
+# origin/<base> (_agent_landed). Claude only auto-removes the
+# unchanged ones, and `wt` never shows them, so the rest are
+# invisible work that piles up GBs. One whose dir is gone (its agent
+# died uncleanly) is deleted outright, whatever its lock says:
+# unlocked, pruned, its registry rows dropped, its branch deleted if
+# merged. Every swept head is pinned to refs/wt/<id> and logged to
+# the registry first. The dir moves into <git-common-dir>/wt-trash
+# and is deleted in the background (utility QoS, nice 19). Prints
+# `removed <id> <branch> <short sha>` per worktree (`(dir gone)`
+# appended for a gone one). $1 = -n: a dry run, printing `would
+# remove …` for each and changing nothing.
 # `wt clean --agents` runs only this (hourly: wt-agent-sweep).
 _wt_clean_agents() {
+  _dry="${1:-}"
   _root="$(_main_root)"
-  _ttl=$(( ${WT_AGENT_TTL:-6} * 3600 ))
   _now="$(date +%s)"
   _n=0
   _tmp="${TMPDIR:-/tmp}/wt-agents.$$"
   git -C "$_root" worktree list --porcelain | awk '
-    /^worktree /{ p=$2; b=""; l=""; next }
+    /^worktree /{ p=$2; h=""; b=""; l=""; next }
+    /^HEAD /{ h=substr($2, 1, 7); next }
     /^branch /{ b=$2; sub(/^refs\/heads\//, "", b); next }
     /^locked/{ l="-"; if (match($0, /pid [0-9]+/))
       l=substr($0, RSTART + 4, RLENGTH - 4); next }
-    /^$/{ if (p ~ /\/\.claude\/worktrees\/agent-/)
-      print p "\t" b "\t" l; p="" }
+    /^$/{ if (p ~ /\/\.claude\/worktrees\/[^\/]+$/)
+      print p "\t" b "\t" l "\t" h; p="" }
   ' > "$_tmp"
   test -s "$_tmp" || { rm -f "$_tmp"; return 0; }
+  test "$_dry" = -n && _say="would remove" || _say=removed
   lsof -a -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' > "$_tmp.cwd"
   _trash="$(git -C "$_root" rev-parse --path-format=absolute \
     --git-common-dir)/wt-trash"
-  while IFS="$(printf '\t')" read -r _p _b _l; do
+  while IFS="$(printf '\t')" read -r _p _b _l _h; do
     _id="$(basename "$_p")"
     # Dir gone (agent killed uncleanly, e.g. a reboot): nothing runs
     # in it, whatever pid its lock names (reused after a reboot).
     # Unlock so prune deletes git's entry; its branch only if merged.
     if ! test -d "$_p"; then
+      echo "$_say $_id ${_b:--} ${_h:--} (dir gone)" >&2
+      test "$_dry" = -n && continue
       test -z "$_l" || git -C "$_root" worktree unlock "$_p" \
         2>/dev/null || true
       echo "$_id" >> "$_tmp.gone"
@@ -2218,24 +2243,22 @@ _wt_clean_agents() {
     fi
     awk -v p="$_p" 'index($0, p "/") == 1 || $0 == p { f=1 }
       END { exit !f }' "$_tmp.cwd" && continue
-    _at="$(git -C "$_p" log -1 --format=%ct 2>/dev/null || echo 0)"
-    _mt="$(cd "$_p" && git status --porcelain 2>/dev/null \
-      | cut -c4- | xargs stat -f %m 2>/dev/null | sort -n | tail -1)"
-    test "${_mt:-0}" -gt "$_at" && _at="$_mt"
-    test $((_now - _at)) -ge "$_ttl" || continue
-    if test -n "$(git -C "$_p" status --porcelain 2>/dev/null)"; then
-      git -C "$_p" add -A
-      git -C "$_p" commit -q --no-verify \
-        -m "wip: snapshot of $_id before wt clean"
-    fi
+    test -z "$(git -C "$_p" status --porcelain 2>/dev/null)" \
+      || continue
+    _agent_landed "$_p" || continue
     _sha="$(git -C "$_p" rev-parse -q --verify HEAD || true)"
     test -n "$_sha" || continue
+    if test "$_dry" = -n; then
+      echo "$_say $_id ${_b:--} $(echo "$_sha" | cut -c1-7)" >&2
+      continue
+    fi
     git -C "$_root" update-ref "refs/wt/$_id" "$_sha"
     _registry_append "$_id" "${_b:-DETACHED}" "$_sha"
     test -z "$_l" || git -C "$_root" worktree unlock "$_p" 2>/dev/null \
       || true
     mkdir -p "$_trash"
     mv "$_p" "$_trash/$_id.$_now" || continue
+    echo "$_say $_id ${_b:--} $(echo "$_sha" | cut -c1-7)" >&2
     test -z "$_b" || echo "$_b" >> "$_tmp.br"
     _n=$((_n + 1))
   done < "$_tmp"
@@ -2252,16 +2275,12 @@ _wt_clean_agents() {
       !($1 in g)' "$_tmp.gone" "$_rf" > "$_rf.$$" \
       && mv "$_rf.$$" "$_rf"
     _board_unlock
-    echo "pruned $(wc -l < "$_tmp.gone" | tr -d ' ') gone agent" \
-      "worktrees" >&2
   fi
   rm -f "$_tmp" "$_tmp.cwd" "$_tmp.br" "$_tmp.gone" "$_tmp.gbr"
   test "$_n" -eq 0 && return 0
   pgrep -qf "rm -rf $_trash" \
     || nohup taskpolicy -c utility nice -n 19 rm -rf "$_trash" \
       >/dev/null 2>&1 &
-  echo "removed $_n agent worktrees" \
-    "(heads pinned in refs/wt/)" >&2
 }
 
 # Remove every active worktree whose PR is merged, except
@@ -2269,14 +2288,23 @@ _wt_clean_agents() {
 # announce). Confirms
 # each (read from /dev/tty); `-f`/`--force` skips prompts.
 # Needs gh. Safe to run — removal is reversible via resume.
-# Sweeps stale subagent worktrees first (_wt_clean_agents).
+# Sweeps stale Claude worktrees first (_wt_clean_agents).
+# `-n`: a dry run of both, printing `would remove …` per worktree
+# and changing nothing. `--agents`: only the Claude sweep.
 _wt_clean() {
   _force=false
-  case "${1:-}" in
-    -f|--force) _force=true ;;
-    --agents) _wt_clean_agents; return ;;
-  esac
-  _wt_clean_agents
+  _dry=
+  _only_agents=false
+  for _a in "$@"; do
+    case "$_a" in
+      -f|--force) _force=true ;;
+      -n|--dry-run) _dry=-n ;;
+      --agents) _only_agents=true ;;
+      *) echo "Usage: wt clean [-n] [-f] [--agents]" >&2; exit 1 ;;
+    esac
+  done
+  _wt_clean_agents $_dry
+  test "$_only_agents" = true && return
 
   if ! command -v gh >/dev/null 2>&1; then
     echo "wt clean needs the gh CLI" >&2
@@ -2321,6 +2349,10 @@ _wt_clean() {
     if test "$_sec" = 'PROD REVIEW' || test "$_sec" = 'TO ANNOUNCE'
     then
       echo "  kept $_b ($_sec: wt done once verified and announced)" >&2
+      continue
+    fi
+    if test -n "$_dry"; then
+      echo "would remove $_b" >&2
       continue
     fi
     if test "$_force" = true; then

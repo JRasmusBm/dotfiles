@@ -84,8 +84,11 @@ fix it once and say so, so others don't too.
 
 ## Git
 
-Worktrees live at `${repo}/.worktrees/${branch}` and move only
-through `wt` (never raw `git worktree add`).
+Ticket work goes through `wt` (worktrees at
+`${repo}/.worktrees/${branch}`, never raw `git worktree add`).
+Temporary agent work uses the harness's worktree isolation (Agent
+`isolation: "worktree"`); the agent removes its worktree once its
+branch is pushed.
 
 Use `g s <branch>` to switch branches: it refreshes the tmux
 status bar. Bring base in when stale code bites or when preparing

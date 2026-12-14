@@ -27,7 +27,8 @@ whenever a prompt says your copy is stale.
 ## Building and landing on head
 
 - One commit with a test, its subject naming your ticket (never
-  the parent's: a commit naming only the parent has no ship path).
+  the parent's: `land` refuses a commit naming none, and the
+  restack drops one no live child owns).
 - Commit only code that loads: head runs the stack he tries
   things on.
 - Land as soon as it loads, since he reviews only what is on head:
@@ -38,9 +39,13 @@ whenever a prompt says your copy is stale.
   new tip and files: re-pick onto it. A second bounce prints
   `hotspot`: your change likely can't ship alone; say so to head
   (ship together, or one first).
-- A restack conflict on your commit is yours: rebase your own
-  branch onto base with rerere on and resolve it; don't report back
-  to head. One that doesn't reproduce goes on your doc's `Open:`.
+- A restack conflict on your commit is yours, never head's: the
+  restack leaves head alone and tells you (a `wt-tell` naming the
+  commit). Rebase your own branch onto base with rerere on
+  (`git -c rerere.enabled=true rebase <base>`), resolve, test:
+  rerere records it and the next minute's restack replays it onto
+  head. Don't report back to head. One that doesn't reproduce goes
+  on your doc's `Open:`.
 
 ## What head-status reads from you
 
