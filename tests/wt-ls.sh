@@ -40,6 +40,12 @@ git -C "$_r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m 0
 for _n in 10 11 12 13 14; do
   git -C "$_r" worktree add -q -b "fix/x-$_n" "$_r/.worktrees/x-$_n"
 done
+# Claude subagent worktrees: one live, one whose dir is gone.
+for _a in live gone; do
+  git -C "$_r" worktree add -q --lock --detach \
+    "$_r/.claude/worktrees/agent-$_a"
+done
+rm -rf "$_r/.claude/worktrees/agent-gone"
 echo "$_r" > "$HOME/.config/wt-sync-repos"
 # Board: x-14 is P0, the rest IN PROGRESS, x-12 merged under SHIPPING.
 cat > "$LOCAL_CONFIG/worktrees/r" <<X
@@ -93,6 +99,8 @@ _check "status: merged PR is stale, but not under SHIPPING" \
 _check "status: a gone worktree is stale" \
   'test "$(_st gone-1)" = stale \
     && _ls --tsv | grep -q "^stale	gone-1	.*worktree gone"'
+_check "agents: subagent worktrees, live or gone, are not listed" \
+  '! _ls all --tsv | grep -q agent- && ! _ls --wc | grep -q agent-'
 _check "status: head and child shown" \
   '_ls --tsv | grep -q "^working	x-10	.*	head	" \
     && _ls --tsv | grep -q "^idle	x-11	.*	child:x-10	"'

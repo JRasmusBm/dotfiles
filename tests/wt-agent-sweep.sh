@@ -3,7 +3,8 @@
 # tests/wt-agent-sweep.sh [BIN] — RAS-124: `wt clean --agents` sweeps
 # a subagent worktree untouched past WT_AGENT_TTL (head pinned in
 # refs/wt first, dir moved aside), keeps a fresh one, one a live
-# process has as cwd and one a live pid has locked. Everything runs
+# process has as cwd and one a live pid has locked; deletes one whose
+# dir is gone outright, whatever its lock says. Everything runs
 # in a temp dir. BIN defaults to this checkout's bin/.
 
 set -u
@@ -49,6 +50,17 @@ git -C "$_r" worktree lock --reason \
   "claude agent agent-locked (pid $! start now)" \
   "$_r/.claude/worktrees/agent-locked"
 _stale_sha="$(git -C "$_r/.claude/worktrees/agent-stale" rev-parse HEAD)"
+# Gone: its agent died uncleanly (a reboot), its dir went, the lock
+# stayed and names a pid now reused by a live process.
+git -C "$_r" worktree add -q -b worktree-agent-gone \
+  "$_r/.claude/worktrees/agent-gone"
+git -C "$_r" worktree lock --reason \
+  "claude agent agent-gone (pid $! start now)" \
+  "$_r/.claude/worktrees/agent-gone"
+rm -rf "$_r/.claude/worktrees/agent-gone"
+mkdir -p "$LOCAL_CONFIG/worktrees"
+printf 'agent-gone\tDETACHED\tabc\tt\t-\nkeep\tb\tdef\tt\t-\n' \
+  > "$LOCAL_CONFIG/worktrees/app.registry"
 
 ( cd "$_r" && wt clean --agents ) 2>"$_t/err"
 _w="$_r/.claude/worktrees"
@@ -65,6 +77,17 @@ check "fresh kept" "test -d $_w/agent-fresh"
 check "live cwd kept" "test -d $_w/agent-cwd"
 check "live lock kept" "test -d $_w/agent-locked"
 check "reports count" "grep -q 'removed 2 agent' $_t/err"
+check "gone deleted though a live pid holds its lock" \
+  "! git -C $_r worktree list | grep -q agent-gone \
+    && ! test -e $_r/.git/worktrees/agent-gone"
+check "gone merged branch deleted" \
+  "! git -C $_r rev-parse -q --verify refs/heads/worktree-agent-gone"
+check "gone registry rows dropped, others kept" \
+  "! grep -q '^agent-gone' $LOCAL_CONFIG/worktrees/app.registry \
+    && grep -q '^keep' $LOCAL_CONFIG/worktrees/app.registry"
+check "gone not moved to trash" \
+  "! ls $_r/.git/wt-trash 2>/dev/null | grep -q agent-gone"
+check "gone reported" "grep -q 'pruned 1 gone agent' $_t/err"
 
 kill $_pids 2>/dev/null; wait 2>/dev/null; _pids=""
 ( cd "$_r" && wt clean --agents ) 2>/dev/null

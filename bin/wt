@@ -2028,7 +2028,9 @@ _wt_dedup() {
 # (`.claude/worktrees/agent-*`) untouched for WT_AGENT_TTL hours
 # (default 6). Claude only auto-removes the unchanged ones, and
 # `wt` never shows them, so the rest are invisible work that
-# piles up GBs. Skips one a live process has as cwd or a live
+# piles up GBs. One whose dir is gone (its agent died uncleanly)
+# is deleted outright, whatever its lock says: unlocked, pruned,
+# its registry rows dropped, its branch deleted if merged. Skips one a live process has as cwd or a live
 # Claude pid has locked. Uncommitted changes get a snapshot
 # commit; every head is pinned to refs/wt/<id> and logged to the
 # registry first. The dir moves into <git-common-dir>/wt-trash
@@ -2054,6 +2056,16 @@ _wt_clean_agents() {
     && pwd)/wt-trash"
   while IFS="$(printf '\t')" read -r _p _b _l; do
     _id="$(basename "$_p")"
+    # Dir gone (agent killed uncleanly, e.g. a reboot): nothing runs
+    # in it, whatever pid its lock names (reused after a reboot).
+    # Unlock so prune deletes git's entry; its branch only if merged.
+    if ! test -d "$_p"; then
+      test -z "$_l" || git -C "$_root" worktree unlock "$_p" \
+        2>/dev/null || true
+      echo "$_id" >> "$_tmp.gone"
+      test -z "$_b" || echo "$_b" >> "$_tmp.gbr"
+      continue
+    fi
     if test -n "$_l" && test "$_l" != - \
       && kill -0 "$_l" 2>/dev/null; then
       continue
@@ -2081,10 +2093,21 @@ _wt_clean_agents() {
     test -z "$_b" || echo "$_b" >> "$_tmp.br"
     _n=$((_n + 1))
   done < "$_tmp"
-  test "$_n" -eq 0 || git -C "$_root" worktree prune
+  test "$_n" -eq 0 && ! test -s "$_tmp.gone" \
+    || git -C "$_root" worktree prune
   test -s "$_tmp.br" && xargs git -C "$_root" branch -D -q \
     < "$_tmp.br" 2>/dev/null || true
-  rm -f "$_tmp" "$_tmp.cwd" "$_tmp.br"
+  test -s "$_tmp.gbr" && xargs git -C "$_root" branch -d -q \
+    < "$_tmp.gbr" >/dev/null 2>&1 || true
+  if test -s "$_tmp.gone"; then
+    _rf="$(_registry_file)"
+    test -f "$_rf" && awk -F '\t' 'NR == FNR { g[$1]; next }
+      !($1 in g)' "$_tmp.gone" "$_rf" > "$_rf.$$" \
+      && mv "$_rf.$$" "$_rf"
+    echo "pruned $(wc -l < "$_tmp.gone" | tr -d ' ') gone agent" \
+      "worktrees" >&2
+  fi
+  rm -f "$_tmp" "$_tmp.cwd" "$_tmp.br" "$_tmp.gone" "$_tmp.gbr"
   test "$_n" -eq 0 && return 0
   pgrep -qf "rm -rf $_trash" \
     || nohup taskpolicy -c utility nice -n 19 rm -rf "$_trash" \
