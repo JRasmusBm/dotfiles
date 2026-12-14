@@ -20,8 +20,11 @@ wait as `on: what`, TAB-separated. --offline: no refresh.
 
 On whom (or what):
   jrb       `wt fx` (NEEDS FOCUS), OWNER REVIEW (the ship word), TO
-            ANNOUNCE (the send), or the agent's last message asks
-            him something
+            ANNOUNCE (the send), the agent's last message asks
+            him something, or no Claude runs and nothing above
+            would bring one: when it last ran (or that he
+            interrupted it, or none ever ran in the worktree) and
+            what resumes it
   <unit>    `wt rb` on a unit, ticket or PR; its section and PR
             follow
   CI        red (the jobs) or pending, on the open PR
@@ -29,7 +32,6 @@ On whom (or what):
   base      conflicts or behind base
   time      `wt w8` (what, till when), `wt sz` (till when)
   agent     working, or idle with nothing recorded
-  nobody    no agent running and nothing above: it sits
 Each is followed by the agent's own words: the last message's
 `Status:` line, else its last paragraph.
 """
@@ -75,6 +77,49 @@ def last_said(path):
             st = re.findall(r"^\W*Status:\**\s*(.+)$", txt, re.M)
             return st[-1] if st else txt.split("\n\n")[-1]
     return ""
+
+
+def ago(t):
+    s = max(0, int(time.time() - t))
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 86400}d"
+
+
+def interrupted(f):
+    """Whether the chat's last message is my interrupt."""
+    try:
+        with open(f, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(f) - 64_000))
+            tail = fh.read().decode(errors="replace").splitlines()
+    except OSError:
+        return False
+    for ln in reversed(tail):
+        if '"type":"user"' in ln or '"type":"assistant"' in ln:
+            return "[Request interrupted by user" in ln
+    return False
+
+
+def no_claude(u):
+    """jrb's wait on a unit no Claude runs in: nothing resumes it."""
+    s = u["session"]
+    ts = sb.transcripts(u["path"])
+    if not ts:
+        return ("jrb", "no Claude ever ran here, nothing will: its work "
+                       "went on elsewhere; start one in its cli or "
+                       "wt cancel")
+    when = ago(os.path.getmtime(ts[-1]))
+    if u["agent"].startswith("saved:"):
+        fix = f"wt ls {s} --revive --agents"
+    elif u["status"] == "dormant":
+        fix = f"wt ls {s} --revive, then cr in its cli"
+    else:
+        fix = "cr in its cli"
+    what = (f"you interrupted it {when} ago" if interrupted(ts[-1])
+            else f"no Claude since {when} ago")
+    return ("jrb", f"{what}, nothing resumes it: {fix}")
 
 
 def side(u):
@@ -250,10 +295,9 @@ def waits(u, offline):
         out.append(("jrb", "its question"))
     if not out:
         out.append(("agent", f"idle {u['idle']}, no wait recorded")
-                   if u["status"] == "idle" else
-                   ("nobody", f"no wait recorded ({u['status']})"))
+                   if u["status"] == "idle" else no_claude(u))
     rank = ["jrb", "CI", "review", "base", "label", "github", "time",
-            "agent", "nobody", "quiet"]
+            "agent", "quiet"]
     out.sort(key=lambda w: rank.index(w[0]) if w[0] in rank else 1)
     if "quiet" in u["why"].split(","):
         out.append(("quiet", "wt quiet holds its tells"))
