@@ -29,7 +29,7 @@ generic rule in dotfiles and drop or neutralise the example (`ABC-123`,
 
 - `.jrb/` in a repo's main checkout (symlinks into the overlay's
   `jrb/<repo>/`, trusted with `dev trust`, which needs a tty: after
-  editing one, append `openssl sha256 <file> >> ~/..dev.digests`):
+  editing one, append `trust-digest <file> >> ~/..dev.digests`):
   `dev`, `wt-prompt`, `wt-hook <event>` via `jrb-hook`. New
   repo-specific behaviour in wt & co = a new event, not an `if` on a
   repo name.

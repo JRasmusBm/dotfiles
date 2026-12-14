@@ -34,7 +34,7 @@ exit 0
 X
 printf '#!/bin/sh\nexit 0\n' > "$FAKE/bin/pool"
 chmod +x "$FAKE/bin"/*
-export PATH="$FAKE/bin:$PATH"
+export PATH="$FAKE/bin:$(dirname "$_dev"):$PATH"
 
 cat > "$DEV_FILE" <<'X'
 #!/bin/sh

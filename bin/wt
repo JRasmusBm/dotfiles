@@ -837,7 +837,7 @@ _wt_open_with_claude() {
   # double quotes, dollar signs or backticks.
   _rp="$(_main_root)/.jrb/wt-prompt"
   if test -n "$_prompt" && test -r "$_rp"; then
-    if $_grep -qxF "$(openssl sha256 "$_rp")" ~/..dev.digests \
+    if $_grep -qxF "$(trust-digest "$_rp")" ~/..dev.digests \
       2>/dev/null; then
       _prompt="$_prompt $(tr '\n' ' ' < "$_rp")"
     else

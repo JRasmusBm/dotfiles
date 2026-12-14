@@ -54,7 +54,7 @@
 
 _state="${LOCAL_CONFIG:-$HOME/.config/jrasmusbm}/jrb-hook.untrusted"
 _trusted() {
-  grep -qxF "$(openssl sha256 "$1")" ~/..dev.digests 2>/dev/null
+  grep -qxF "$(trust-digest "$1")" ~/..dev.digests 2>/dev/null
 }
 _forget() {
   grep -qF "$1	" "$_state" 2>/dev/null || return 0

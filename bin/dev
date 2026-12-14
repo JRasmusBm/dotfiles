@@ -65,7 +65,7 @@ _log_dir() {
 }
 
 _digest() {
-  openssl sha256 "$1"
+  trust-digest "$1"
 }
 
 _is_trusted() {
