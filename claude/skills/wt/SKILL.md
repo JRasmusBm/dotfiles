@@ -32,7 +32,11 @@ filter is a status, repo, session glob or `dim:value` (`board:`,
 `topic:`, `repo:`, `head:`; case and `-`/`_`/space alike; a board by prefix or
 initials: `board:ship`, `board:nf`, or bare: `wls dormant ship`), the
 same for ls, wc and actions: `wt ls dormant board:shipping` lists
-what a wc count holds. Piped (or `--refs`), `wt ls` prints one
+what a wc count holds. Any other `NAME[.field.path]:REGEX` runs
+`wt-dim-NAME` (wt's bin or `~/.private/bin`, never PATH; refs in,
+`ref<TAB>json|string` out) on what the rest kept: `wls task.title:✅
+| wd ship`, `wlc task.status:open`; filter there, not in a wd
+subcommand. A new dim is one such file. Piped (or `--refs`), `wt ls` prints one
 opaque ref per unit (`--view` keeps the grouped view: an agent's
 Bash is a pipe, so pass it); never parse one: `wt ref [--field COL] REF...`
 (or refs on stdin) gives its `--tsv` row or one column. `wd`
