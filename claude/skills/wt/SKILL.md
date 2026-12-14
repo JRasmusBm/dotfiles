@@ -32,7 +32,8 @@ filter is a status, repo, session glob or `dim:value` (`board:`,
 `topic:`, `repo:`, `head:`, `pr:merged|open|closed|none|625`; case and `-`/`_`/space alike; a board by prefix or
 initials: `board:ship`, `board:nf`, or bare: `wls dormant ship`), the
 same for ls, wc and actions: `wt ls dormant board:shipping` lists
-what a wc count holds. Any other `NAME[.field.path]:REGEX` runs
+what a wc count holds. `-FILTER` excludes what it alone picks:
+`wlc prod -stale`, `-dotfiles`, `-t:threads`. Any other `NAME[.field.path]:REGEX` runs
 `wt-dim-NAME` (wt's bin or `~/.private/bin`, never PATH; refs in,
 `ref<TAB>json|string` out) on what the rest kept: `wls task.title:✅
 | wd ship`, `wlc task.status:open`; filter there, not in a wd
