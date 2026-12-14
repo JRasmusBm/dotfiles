@@ -40,6 +40,26 @@ _ensure_order_dir() {
   mkdir -p "$LOCAL_CONFIG/worktrees"
 }
 
+# The board and its side files (.blocked, .waiting, .snoozed,
+# .needsfocus, .heads, .children, .registry) are rewritten by line
+# number or whole: one wt at a time per repo edits them (`wd wt` runs
+# many at once). Nested takes hold it once; no network inside.
+_bl_depth=0
+_board_lock() {
+  if test "$_bl_depth" -eq 0; then
+    _ensure_order_dir
+    _bl_path="$(_order_file).lock"
+    trap 'test "$_bl_depth" -eq 0 || dirlock drop "$_bl_path"' EXIT
+    trap 'exit 130' INT TERM
+    dirlock take "$_bl_path"
+  fi
+  _bl_depth=$((_bl_depth + 1))
+}
+_board_unlock() {
+  _bl_depth=$((_bl_depth - 1))
+  test "$_bl_depth" -gt 0 || dirlock drop "$_bl_path"
+}
+
 # Append-only graveyard of removed worktrees. Never
 # blanked — it's the searchable registry behind
 # `wt resume :`. Rows: slug<TAB>branch<TAB>sha<TAB>date
@@ -77,7 +97,9 @@ _block_drop() {
   _nf_drop "$1"
   _bf="$(_blocked_file)"
   test -f "$_bf" || return 0
+  _board_lock
   awk -F '\t' -v s="$1" '$1 != s' "$_bf" | sponge "$_bf"
+  _board_unlock
 }
 
 # Worktrees parked by `wt fx`: slug<TAB>branch<TAB>what I must do
@@ -90,7 +112,9 @@ _nf_file() {
 _nf_drop() {
   _nf="$(_nf_file)"
   test -f "$_nf" || return 0
+  _board_lock
   awk -F '\t' -v s="$1" '$1 != s' "$_nf" | sponge "$_nf"
+  _board_unlock
 }
 
 # When each snoozed worktree comes back, and to which board section:
@@ -142,13 +166,17 @@ _waiting_file() {
 _w8_drop() {
   _wf="$(_waiting_file)"
   test -f "$_wf" || return 0
+  _board_lock
   awk -F '\t' -v s="$1" '$1 != s' "$_wf" | sponge "$_wf"
+  _board_unlock
 }
 
 _snooze_drop() {
   _sf="$(_snoozed_file)"
   test -f "$_sf" || return 0
+  _board_lock
   awk -F '\t' -v s="$1" '$1 != s' "$_sf" | sponge "$_sf"
+  _board_unlock
 }
 
 # Read a human date ("monday", "tomorrow", "+3 days", "2026-10-19")
@@ -179,13 +207,15 @@ _board_move() {
     echo "wt: ${2:-$1} is a head: stays in # HEAD, not # $_bm_to" >&2
     _bm_to=HEAD
   fi
+  _board_lock
   _bm_ln="$(_board_line "$_bm_of" "$1" "$2")"
   _bm_entry="$1"
   if test -n "$_bm_ln"; then
     _bm_entry="$($_sed -n "${_bm_ln}p" "$_bm_of")"
+    $_sed -i "${_bm_ln}d" "$_bm_of"
   fi
-  _of_drop_line "$_bm_ln" "$_bm_of"
   _of_place_in_section "$_bm_to" "$_bm_entry" "$_bm_of"
+  _board_unlock
   echo "wt: $_bm_entry → # $_bm_to" >&2
   tmux refresh-client -S 2>/dev/null || true
 }
@@ -247,11 +277,22 @@ _unblock_dependents() {
   _ud_name="${3:-$1}"
   _bf="$(_blocked_file)"
   test -f "$_bf" || return 0
-  awk -F '\t' -v b="$1" '$3 == b { print $1 "\t" $2 }' "$_bf" \
+  _board_lock
+  _ud_rows="$(awk -F '\t' -v b="$1" '$3 == b { print $1 "\t" $2 }' \
+    "$_bf")"
+  awk -F '\t' -v b="$1" -v k="${4:-}" '$3 != b && (k == "keep" || $1 != b)' \
+    "$_bf" | sponge "$_bf"
+  printf '%s\n' "$_ud_rows" \
     | while IFS="$(printf '\t')" read -r _ud_slug _ud_branch; do
+      test -n "$_ud_slug" || continue
       echo "wt: $_ud_name $_ud_why, unblocking $_ud_slug" >&2
       _snooze_drop "$_ud_slug"
       _board_move "$_ud_branch" "$_ud_slug" 'IN PROGRESS'
+    done
+  _board_unlock
+  printf '%s\n' "$_ud_rows" \
+    | while IFS="$(printf '\t')" read -r _ud_slug _ud_branch; do
+      test -n "$_ud_slug" || continue
       _linear 'In Progress' "$_ud_branch" || true
       _ud_root="$(_main_root)/.worktrees/$_ud_slug"
       _ud_ping="Unblocked: $_ud_slug ($_ud_name $_ud_why; back in \
@@ -267,8 +308,6 @@ work began, and what is the next step?"
           "$_ud_ping" "$_ud_msg" "$(date +%s)" \
           >> "${LOCAL_CONFIG:?}/wt-unblocked"
     done
-  awk -F '\t' -v b="$1" -v k="${4:-}" '$3 != b && (k == "keep" || $1 != b)' \
-    "$_bf" | sponge "$_bf"
 }
 
 # Why the PR $1 (number, URL or branch) no longer needs waiting on:
@@ -397,10 +436,11 @@ _registry_append() {
   _ra_slug="$1"
   _ra_branch="$2"
   _ra_sha="$3"
-  _ensure_order_dir
+  _board_lock
   printf '%s\t%s\t%s\t%s\t%s\n' \
     "$_ra_slug" "$_ra_branch" "$_ra_sha" \
     "$(date -u +%FT%TZ)" "${4:--}" >> "$(_registry_file)"
+  _board_unlock
 }
 
 # True when a person is looking at the pane wt runs from: outside
@@ -615,18 +655,26 @@ _wt_edit() {
   ${EDITOR:-vim} "$_of"
 }
 
-# Drop a removed/moved entry's row from the board.
-_of_drop_line() {
-  test -n "$1" || return 0
-  $_sed -i "${1}d" "$2"
+# Drop <branch>/<dir>'s row from the board $1.
+_board_drop() {
+  test -f "$1" || return 0
+  _board_lock
+  _bd_ln="$(_board_line "$1" "$2" "$3")"
+  test -z "$_bd_ln" || $_sed -i "${_bd_ln}d" "$1"
+  _board_unlock
 }
 
 # Place an entry inside the named heading's section: reuse
 # the first freed (blank) slot in that section, else insert a
 # new line at the section's end (before the next heading or
 # EOF). Appends the heading at EOF if it doesn't exist yet.
-
 _of_place_in_section() {
+  _board_lock
+  _of_place "$@"
+  _board_unlock
+}
+
+_of_place() {
   _ps_name="$1"
   _ps_entry="$2"
   _ps_of="$3"
@@ -1319,8 +1367,6 @@ _wt_evict() {
   tsp unpin "$(_repo_name):$_slug" 2>/dev/null || true
 
   _of="$(_order_file)"
-  _ln=""
-  test -f "$_of" && _ln="$(_board_line "$_of" "$_branch" "$_wt_name")"
 
   _session="$_session_arg"
   if test -z "$_session" && test -d "$_wt_path"; then
@@ -1330,7 +1376,7 @@ _wt_evict() {
   test "$_session" != "$(tmux-session-name-from-path "$_root")" \
     || _session=''
 
-  _of_drop_line "$_ln" "$_of"
+  _board_drop "$_of" "$_branch" "$_wt_name"
   _unblock_dependents "$_slug"
   _snooze_drop "$_slug"
   _w8_drop "$_slug"
@@ -1396,7 +1442,7 @@ _wt_retire() {
   fi
   _rt_name="$(basename "${_rt_path:-$1}")"
   _of="$(_order_file)"
-  _of_drop_line "$(_board_line "$_of" "$1" "$_rt_name")" "$_of"
+  _board_drop "$_of" "$1" "$_rt_name"
   _unblock_dependents "$_rt_name"
   _snooze_drop "$_rt_name"
   _w8_drop "$_rt_name"
@@ -2137,9 +2183,11 @@ _wt_clean_agents() {
     < "$_tmp.gbr" >/dev/null 2>&1 || true
   if test -s "$_tmp.gone"; then
     _rf="$(_registry_file)"
+    _board_lock
     test -f "$_rf" && awk -F '\t' 'NR == FNR { g[$1]; next }
       !($1 in g)' "$_tmp.gone" "$_rf" > "$_rf.$$" \
       && mv "$_rf.$$" "$_rf"
+    _board_unlock
     echo "pruned $(wc -l < "$_tmp.gone" | tr -d ' ') gone agent" \
       "worktrees" >&2
   fi

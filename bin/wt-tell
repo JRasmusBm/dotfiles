@@ -141,15 +141,9 @@ _settle() {
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$_s"
 }
 # wt-tell-sent is rewritten by --settle and appended to by each tell:
-# one at a time. A lock older than 2 minutes is a dead run's.
-_lock() {
-  until mkdir "$_sent.lock" 2>/dev/null; do
-    test -z "$(find "$_sent.lock" -maxdepth 0 -mmin +2 2>/dev/null)" \
-      || rmdir "$_sent.lock" 2>/dev/null
-    sleep 0.2
-  done
-}
-_unlock() { rmdir "$_sent.lock" 2>/dev/null || true; }
+# one at a time (dirlock).
+_lock() { dirlock take "$_sent.lock"; }
+_unlock() { dirlock drop "$_sent.lock"; }
 if test "${1:-}" = --settle; then
   test -s "$_sent" || exit 0
   _lock

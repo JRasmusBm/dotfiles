@@ -169,6 +169,9 @@ _check "filter: board:none, repo:, head:" \
 _check "filter: topic:, and dims narrow each other" \
   'test "$(_ls topic:ship-it --tsv | cut -f2)" = x-14 \
     && test "$(_ls topic:other board:p0 --tsv | wc -l)" -eq 0'
+_check "filter: a dim prefix spells it (t:, b:)" \
+  'test "$(_ls t:ship-it --tsv | cut -f2)" = x-14 \
+    && test "$(_ls dormant b:ship --tsv | cut -f2)" = x-12'
 _check "filter: wc and actions take the same grammar" \
   '_ls --wc board:shipping --by repo | grep -qx "dormant 1  (r 1)"'
 _check "filter: an unknown dim is refused" \
