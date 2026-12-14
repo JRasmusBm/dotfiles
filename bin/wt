@@ -958,6 +958,9 @@ _wt_typed() {
   fi
 
   _branch="$(_branch_from "$_type" "$_arg")"
+  _root="$(_main_root)"
+  _target="${_root}/.worktrees/$(basename "$_branch")"
+  test -z "${_WT_HERE:-}" || _wt_here_check "$_target"
   prio warn "$_branch" || true
   _head="$(_this_head)"
   # A head's child ships alone off base, so it never starts from
@@ -976,8 +979,9 @@ _wt_typed() {
       | _board_append "$LOCAL_CONFIG/worktrees/$(_repo_name).children"
   fi
   # The chat that made it (<repo>.creators: slug<TAB>sid): wt-tell
-  # tells it while no chat ran in the new worktree (RAS-147).
-  if test -n "${CLAUDE_CODE_SESSION_ID:-}"; then
+  # tells it while no chat ran in the new worktree (RAS-147). A chat
+  # that moves in (--here) is the unit's own, not its creator.
+  if test -n "${CLAUDE_CODE_SESSION_ID:-}" && test -z "${_WT_HERE:-}"; then
     printf '%s\t%s\n' "$(basename "$_branch")" "$CLAUDE_CODE_SESSION_ID" \
       >> "$LOCAL_CONFIG/worktrees/$(_repo_name).creators"
   fi
@@ -1007,9 +1011,45 @@ overview, documents, milestones and issues."
 head-child skill first, its rules are yours."
   fi
 
-  _root="$(_main_root)"
-  _wt_open_with_claude "${_root}/.worktrees/$(basename "$_branch")" \
-    "$_prompt"
+  if test -n "${_WT_HERE:-}"; then
+    _session="$(tmux-session-name-from-path "$_target")"
+    WT_NO_ATTACH=1 _wt_open_with_claude "$_target" "" "$_session"
+    claude-fresh move "$TMUX_PANE" "$_target" "$_session:cli" \
+      "You are now the $(basename "$_branch") unit: this chat moved from \
+the main checkout into its worktree $_target, your cwd now. Carry on \
+from here: the code work happens in this worktree."
+    return 0
+  fi
+  _wt_open_with_claude "$_target" "$_prompt"
+}
+
+# `wt fix|feat <url> --here` (RAS-219): the chat that runs it becomes
+# the new unit's Claude instead of driving it from the main checkout
+# through subagents, which wd reads as a unit with no Claude. Refused
+# outside a Claude chat in tmux, from a unit's own worktree (it is
+# that unit's Claude) and when the target already runs a Claude.
+_wt_here_check() {
+  if test -z "${TMUX_PANE:-}" \
+    || test -z "$(claude-pane of "$TMUX_PANE" 2>/dev/null)"; then
+    echo "wt: --here moves the Claude chat in this tmux pane; none" \
+      "runs here" >&2
+    exit 1
+  fi
+  if test "$(git rev-parse --show-toplevel)" != "$(_main_root)"; then
+    echo "wt: --here moves a main checkout's chat; this one is" \
+      "already its worktree's Claude" >&2
+    exit 1
+  fi
+  _hs="$(tmux-session-name-from-path "$1")"
+  tmux has-session -t "=$_hs" 2>/dev/null || return 0
+  for _hp in $(tmux list-panes -s -t "=$_hs" \
+    -F '#{pane_id}:#{pane_current_command}'); do
+    if claude-pane runs "${_hp%%:*}" "${_hp#*:}"; then
+      echo "wt: $_hs already runs a Claude: tell it instead" \
+        "(wt-tell $_hs <key> <ping> <prompt>)" >&2
+      exit 1
+    fi
+  done
 }
 
 # Create the worktree and put the branch on the board.
@@ -2474,6 +2514,11 @@ case "${1:-}" in
     _wt_no_orphan add "$(echo "${1:-}" | $_grep -Eio '[a-z]+-[0-9]+')"
     _wt_add "$@" ;;
   fix|feat) _t="$1"; shift
+    _WT_HERE=""
+    for _a in "$@"; do
+      shift
+      if test "$_a" = --here; then _WT_HERE=1; else set -- "$@" "$_a"; fi
+    done
     _wt_no_orphan "$_t" "$(echo "${1:-}" \
       | $_grep -Eo 'linear\.app/.*/(issue|project)/')"
     _wt_typed "$_t" "$@" ;;

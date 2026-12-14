@@ -5,6 +5,10 @@
   started this turn, before any edit or subagent. A small ask from
   a screenshot is still new work. The start command itself launches
   that agent on the ticket: who investigates, this session or it?
+  This chat, in a main checkout, already holds the discussion and
+  would build it? Then it moves into the unit and becomes its agent
+  (wt skill): code work never runs from main through subagents,
+  which stay read-only there.
 - Is there a ticket, claimed where teammates see it (the repo's own
   claim step), and one worktree per ticket id?
 - Does it start from the base, or stacked on another PR's branch?
