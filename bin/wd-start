@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+# wd-alias: st
+# wd-help: start each unstarted ticket: its unit, an agent on it
+"""wd start [-n|--dry-run] [--fix] [--repo PATH] [REF...]
+  wls unstarted ras | wd start -n
+  wd start wt1:linear/ras-12-some-title
+
+Each ref an unstarted ticket's (`wt ls unstarted`) becomes a unit, the
+way a Linear ticket starts by hand: `wt feat <its url>` (--fix: `wt
+fix`) from its repo's main checkout, the kickoff prompt sending the
+new agent to the flow skill, WT_NO_ATTACH so it waits its turn in
+run-slot, then the ticket goes to In Progress (`lin state`).
+
+Its repo: --repo PATH; else ~/.private/bin/wt-start-repo URL (never
+$PATH) prints the main checkout; else the one this runs in. A quiet
+repo (`wt quiet`) starts nothing: its line says so.
+Refs from args, else a piped stdin (one per line, its first TAB
+field); none: this help. Each resolves through `wt ref --unstarted`
+(opaque, never parsed); one it can't place, or a unit already started,
+is its stderr line and exit 1, the others still go.
+-n: print what each would run, start nothing.
+"""
+
+import os
+import re
+import stat
+import subprocess
+import sys
+
+SEAM = os.path.join(os.path.expanduser("~"), ".private", "bin",
+                    "wt-start-repo")
+COLS = ["status", "session", "repo", "branch", "agent", "idle", "board",
+        "head", "pr", "why", "path", "age", "hold", "eta", "url"]
+
+
+def say(*a):
+    print("wd start:", *a, file=sys.stderr)
+
+
+def repo_of(url, given):
+    """(main checkout, None) or (None, why)."""
+    if given:
+        return os.path.realpath(given), None
+    if os.access(SEAM, os.X_OK):
+        p = subprocess.run([SEAM, url], capture_output=True, text=True)
+        out = p.stdout.strip()
+        if p.returncode or not os.path.isdir(out):
+            return None, "wt-start-repo: " + (
+                p.stderr.strip().splitlines() or ["no repo"])[-1]
+        return out, None
+    p = subprocess.run(["git", "rev-parse", "--path-format=absolute",
+                        "--git-common-dir"], capture_output=True, text=True)
+    if p.returncode:
+        return None, "no repo: run it in one, or --repo PATH"
+    return os.path.dirname(p.stdout.strip()), None
+
+
+def main(argv):
+    dry, kind, given, refs = False, "feat", None, []
+    while argv:
+        a = argv.pop(0)
+        if a in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        if a in ("-n", "--dry-run"):
+            dry = True
+        elif a == "--fix":
+            kind = "fix"
+        elif a == "--repo" and argv:
+            given = argv.pop(0)
+        elif a.startswith("-"):
+            say(f"no {a} (wd start --help)")
+            return 2
+        else:
+            refs.append(a)
+    m = os.fstat(0).st_mode
+    if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
+        refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
+    if not refs:
+        print(__doc__.strip())
+        return 0
+    p = subprocess.run(["wt", "ref", "--unstarted", "--keyed", *refs],
+                       capture_output=True, text=True)
+    sys.stderr.write(p.stderr)
+    rc = p.returncode and 1
+    for ln in p.stdout.splitlines():
+        r, _, row = ln.partition("\t")
+        u = dict(zip(COLS, row.split("\t")))
+        if u.get("status") != "unstarted":
+            say(f"{r}: already a unit ({u.get('status')} "
+                f"{u.get('session')})")
+            rc = 1
+            continue
+        url = u["url"]
+        tk = re.search(r"/issue/([A-Za-z]+-\d+)", url)
+        tk = tk.group(1).upper() if tk else ""
+        root, why = repo_of(url, given)
+        if not root:
+            say(f"{r}: {why}")
+            rc = 1
+            continue
+        if subprocess.run(["wt-quiet", "ok", root],
+                          capture_output=True).returncode == 1:
+            say(f"{r}: {os.path.basename(root)} is quiet (wt quiet), "
+                "not started")
+            rc = 1
+            continue
+        if dry:
+            print(f"would start {tk}: cd {root} && WT_NO_ATTACH=1 wt "
+                  f"{kind} {url}; lin state 'In Progress' {tk}")
+            continue
+        env = dict(os.environ, WT_NO_ATTACH="1", WT_PROMPT_EXTRA=(
+            "jrb picked this ticket from wls to start now (wd start)."))
+        s = subprocess.run(["wt", kind, url], cwd=root, env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True)
+        if s.returncode:
+            err = (s.stderr or s.stdout).strip().splitlines()
+            say(f"{r}: wt {kind} failed: "
+                + (err[-1] if err else f"exit {s.returncode}"))
+            rc = 1
+            continue
+        if tk and subprocess.run(["lin", "state", "In Progress", tk],
+                                 capture_output=True).returncode:
+            say(f"{r}: started, Linear not moved (lin state)")
+        print(f"started {tk} in {os.path.basename(root)}: "
+              f"{u['session']}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

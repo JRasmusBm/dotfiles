@@ -8,10 +8,12 @@ flag is given; nothing is started at boot (RAS-187).
         filters; they count as a filter for an action
         piped (stdout not a terminal) or --refs: one ref per unit per
         line (Refs below); --view keeps the grouped view in a pipe
-  wt ref [--field COL] [--keyed] [REF...]   each ref's --tsv row (or
-        its COL), refs from args, else stdin, one per line (its first
-        TAB field: `ref<TAB>…` rows pipe in); --keyed: each line
-        starts with its ref and a TAB
+  wt ref [--field COL] [--keyed] [--unstarted] [REF...]   each ref's
+        --tsv row (or its COL), refs from args, else stdin, one per
+        line (its first TAB field: `ref<TAB>…` rows pipe in); --keyed:
+        each line starts with its ref and a TAB. An unstarted ticket's
+        ref is skipped, a stderr line naming `wd start`, unless
+        --unstarted: it has no worktree for a wd subcommand to act on
   wt wc [FILTER...] [--by DIMS] [--tsv] [--offline]   counts only:
         the room line (run-slot's verdict for a new start, as `load`
         prints it), the quiet line, then per status its total, per repo, and
@@ -75,6 +77,15 @@ ticket number):
            branch gone, worktree gone, or untouched 14 days
            (WT_LS_STALE_DAYS); a merged PR under PROD REVIEW, TO
            ANNOUNCE or SHIPPING is not stale
+  unstarted  a Linear ticket not started (Backlog, Todo), mine or in a
+           team of $WT_LS_TEAMS (default RAS), that no unit carries:
+           work to pick (`wd start REF`). Its session is the slug a
+           worktree for it would get, repo `linear`, board its Linear
+           state, age since its last update. Read from the cache
+           $LOCAL_CONFIG/wt-ls.unstarted, never waited on: wt-sync
+           refreshes it every minute (`wt-ls --fetch-unstarted`), a
+           run finding it 5 minutes old refreshes it in the background;
+           actions (--revive, --stall, …) never touch one
 
 FILTER: a status, a repo, a Linear team prefix (`ras`, `exp`: its
 tickets), a session (glob), `all`, or `dim:value`
@@ -118,7 +129,8 @@ last status change (`-`: neither known).
 --tsv: status session repo branch agent idle board head pr why path
 age hold (warm: its close time; idle: its keep reason) eta (a
 SHIPPING or PROD REVIEW row's `live ~21:40, 25m late`, wt-eta; shown
-on its row too), one row per unit, no headings; why has `quiet` for
+on its row too) url (an unstarted ticket's Linear URL, else -), one
+row per unit, no headings; why has `quiet` for
 a quiet one (`wt quiet`: its tells are held). Working/warm/idle come
 from Claude's session files (status, statusUpdatedAt) and run-slot's
 close rule, the signals run-slot uses. PR state: one `gh pr list` per repo, cached in
@@ -127,6 +139,7 @@ refreshed in the background, so gh is never waited on once a repo has
 one; --offline never refreshes.
 """
 
+import calendar
 import fnmatch
 import glob
 import importlib.util
@@ -165,7 +178,10 @@ BOARDS = os.path.join(CFG, "worktrees")
 PRS = os.path.join(CFG, "wt-ls.prs")
 DIMS = ["repo", "board", "topic"]
 STALE_DAYS = float(os.environ.get("WT_LS_STALE_DAYS", "14"))
-ORDER = ["working", "warm", "idle", "shell", "dormant", "stale"]
+ORDER = ["working", "warm", "idle", "shell", "dormant", "stale",
+         "unstarted"]
+UNSTARTED = os.path.join(CFG, "wt-ls.unstarted")
+TEAMS = os.environ.get("WT_LS_TEAMS", "RAS").split()
 # An idle chat's run-slot reason (candidate()), as its short label.
 HOLDS = [("asked me", "asked me"), ("focused", "focused"),
          ("prompt not empty", "typed"), ("background work", "background"),
@@ -356,7 +372,12 @@ def prs(repo, root, offline):
 
 
 def refresh_later(repo, root):
-    lock = os.path.join(PRS, repo + ".lock")
+    later(os.path.join(PRS, repo + ".lock"), "--fetch-prs", repo, root)
+
+
+def later(lock, *args):
+    """Run this script with ARGS in the background, once per 2 minutes
+    (LOCK's age)."""
     try:
         if NOW - os.path.getmtime(lock) < 120:
             return
@@ -365,8 +386,8 @@ def refresh_later(repo, root):
     try:
         open(lock, "w").close()
         subprocess.Popen(
-            [sys.executable, os.path.realpath(__file__), "--fetch-prs",
-             repo, root], stdin=subprocess.DEVNULL,
+            [sys.executable, os.path.realpath(__file__), *args],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True)
     except OSError:
@@ -389,6 +410,84 @@ def fetch_prs(repo, root):
         json.dump(m, fh)
     os.replace(tmp, os.path.join(PRS, repo))
     return m
+
+
+ISSUES = """query($f: IssueFilter, $a: String) {
+  issues(first: 100, after: $a, filter: $f) {
+    nodes { identifier title url updatedAt state { name type }
+            assignee { name isMe } }
+    pageInfo { hasNextPage endCursor } } }"""
+
+
+def fetch_unstarted():
+    """Write the cache of unstarted tickets: Backlog or Todo, mine or in
+    a team of TEAMS. bin/prio's Linear client (its key, its fake)."""
+    gql = module("prio").gql
+    f = {"state": {"type": {"in": ["backlog", "unstarted"]}},
+         "or": [{"assignee": {"isMe": {"eq": True}}},
+                {"team": {"key": {"in": TEAMS}}}]}
+    out, after = [], None
+    for _ in range(10):
+        d = gql(ISSUES, {"f": f, "a": after})["issues"]
+        out += d["nodes"]
+        if not d["pageInfo"]["hasNextPage"]:
+            break
+        after = d["pageInfo"]["endCursor"]
+    tmp = f"{UNSTARTED}.{os.getpid()}.tmp"
+    with open(tmp, "w") as fh:
+        json.dump(out, fh)
+    os.replace(tmp, UNSTARTED)
+
+
+def slug(i):
+    """The worktree slug `wt feat` makes of the ticket's URL: its id,
+    then Linear's title slug, or the title cut like it (whole words,
+    ~45 chars) when the URL has none."""
+    m = re.search(r"/issue/[^/]+/([^/?#]+)", i.get("url") or "")
+    s = m.group(1) if m else re.sub(r"[^a-z0-9]+", "-",
+                                    (i.get("title") or "").lower()).strip("-")
+    if not m and len(s) > 45:
+        s = s[:46].rsplit("-", 1)[0]
+    return i["identifier"].lower() + ("-" + s if s else "")
+
+
+def unstarted(units, offline):
+    """The unstarted tickets no unit carries, as units. Served from
+    the cache, never waited on: one 5 minutes old (or none) is
+    refreshed in the background."""
+    try:
+        with open(UNSTARTED) as fh:
+            issues = json.load(fh)
+        old = NOW - os.path.getmtime(UNSTARTED) >= 300
+    except (OSError, ValueError):
+        issues, old = [], True
+    if old and not offline:
+        later(UNSTARTED + ".lock", "--fetch-unstarted")
+    have = {f"{m.group(1)}-{m.group(2)}".casefold() for u in units.values()
+            for m in [ticket_m(u["branch"], u["session"])] if m}
+    out = []
+    for i in issues:
+        if i["identifier"].casefold() in have:
+            continue
+        a, st = i.get("assignee"), i.get("state") or {}
+        try:
+            t = calendar.timegm(time.strptime(i["updatedAt"][:19],
+                                              "%Y-%m-%dT%H:%M:%S"))
+        except (KeyError, ValueError):
+            t = None
+        out.append({
+            "session": slug(i), "repo": "linear", "root": None,
+            "branch": "-", "path": "-", "agent": "-", "idle": "-",
+            "board": st.get("name") or "-",
+            "rank": 0 if st.get("type") == "unstarted" else 1,
+            "head": "-", "pr": "-", "status": "unstarted", "up": False,
+            "why": [] if a and a.get("isMe") else
+            ["for " + a["name"] if a else "unassigned"],
+            "saved": [], "agents": [], "closed": None, "main": False,
+            "touched": t, "slot": [], "hold": "-", "eta": "-", "moves": None,
+            "url": i.get("url") or "-",
+            "age": ago(t) if t else "-"})
+    return out
 
 
 AGENT = re.compile(r"/\.claude/worktrees/[^/]*$")
@@ -685,6 +784,9 @@ def collect(offline):
             u["status"] = "stale" if stale and not u["main"] else (
                 "shell" if u["up"] else "dormant")
         u["moves"] = moves(u, wake, w8)
+        u["url"] = "-"
+    for u in unstarted(units, offline):
+        units.setdefault(u["session"], u)
     return units
 
 
@@ -805,9 +907,10 @@ def unref(r):
     return None
 
 
-def resolve(refs, offline, field, keyed):
-    """`wt ref [--field COL] [--keyed] [REF...]` (none: stdin, one per
-    line): each ref's --tsv row (or its COL), in the order given."""
+def resolve(refs, offline, field, keyed, todo=False):
+    """`wt ref [--field COL] [--keyed] [--unstarted] [REF...]` (none:
+    stdin, one per line): each ref's --tsv row (or its COL), in the
+    order given; an unstarted ticket's only with todo."""
     if field and field not in COLS:
         print("wt ref: --field takes " + ",".join(COLS), file=sys.stderr)
         return 2
@@ -826,6 +929,11 @@ def resolve(refs, offline, field, keyed):
         if not u or u["repo"] != k[0]:
             print(f"wt ref: {r}: " + ("no such unit" if k else "not a ref"),
                   file=sys.stderr)
+            rc = 1
+            continue
+        if u["status"] == "unstarted" and not todo:
+            print(f"wt ref: {r}: unstarted ticket, no unit yet "
+                  f"(wd start {r})", file=sys.stderr)
             rc = 1
             continue
         print((r + "\t" if keyed else "") + (cell(u, field) if field
@@ -889,7 +997,7 @@ def sort_key(u):
 
 
 COLS = ["status", "session", "repo", "branch", "agent", "idle", "board",
-        "head", "pr", "why", "path", "age", "hold", "eta"]
+        "head", "pr", "why", "path", "age", "hold", "eta", "url"]
 
 
 def cell(u, c):
@@ -1208,6 +1316,9 @@ def main(argv):
     if argv[:1] == ["--fetch-prs"] and len(argv) == 3:
         fetch_prs(*argv[1:])
         return 0
+    if argv == ["--fetch-unstarted"]:
+        fetch_unstarted()
+        return 0
     dims, rest, i = DIMS, [], 0
     while i < len(argv):
         a = argv[i]
@@ -1233,7 +1344,7 @@ def main(argv):
     filters = [a for a in argv if not a.startswith("--")]
     known = {"--wc", "--tsv", "--offline", "--revive", "--agents", "--stop",
              "--kill", "--clean", "--stall", "--force", "--help", "--refs", "--view",
-             "--resolve", "--keyed"}
+             "--resolve", "--keyed", "--unstarted"}
     if flags - known or "--help" in flags or filters[:1] in (["help"],):
         print(__doc__, file=sys.stderr)
         return 0 if flags <= known else 2
@@ -1250,7 +1361,7 @@ def main(argv):
         return 2
     if "--resolve" in flags:
         return resolve(filters, "--offline" in flags, field,
-                       "--keyed" in flags)
+                       "--keyed" in flags, "--unstarted" in flags)
     filters, excl = lf.split(filters)
     filters, ext, bad = expand(filters)
     xs = []
@@ -1279,6 +1390,8 @@ def main(argv):
             sel = [u for u in sel if id(u) not in drop]
     if rc and actions:
         return rc
+    if actions:
+        sel = [u for u in sel if u["status"] != "unstarted"]
     force = "--force" in flags
     if "--revive" in actions:
         return revive(sel, units, "--agents" in flags, force)

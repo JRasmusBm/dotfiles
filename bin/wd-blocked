@@ -329,7 +329,7 @@ def main(argv):
         refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
     default = not refs
     if default:
-        _, out, _ = sb.run(["wt", "ls", "--refs"])
+        _, out, _ = sb.run(["wt", "ls", "--refs", "-unstarted"])
         refs = out.split()
         if not refs:
             print("wd blocked: no units", file=sys.stderr)

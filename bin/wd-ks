@@ -56,7 +56,7 @@ _here="$(test -z "${TMUX_PANE:-}" \
 # Every unit once, keyed by ref. An arg names units only by ref,
 # session or ticket, never a wide `wt ls` filter: `dotfiles` is the
 # root's session, not every unit in the repo (pipe a filter in).
-_all="$(wt ls --refs all | wt ref --keyed)"
+_all="$(wt ls --refs all -unstarted | wt ref --keyed)"
 _rc=0 _kill="" _self="" _ifs="$IFS" IFS="$_nl"
 for _a in $_args; do
   IFS="$_ifs" _dot=""

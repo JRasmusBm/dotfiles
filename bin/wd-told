@@ -214,7 +214,7 @@ def main(argv):
         print(f"wd told: {'wd ' + only if only else 'wd'} told nobody "
               f"in the last {days} days")
         return 0
-    _, out, _ = sb.run(["wt", "ls", "--refs"])
+    _, out, _ = sb.run(["wt", "ls", "--refs", "-unstarted"])
     units, _ = sb.resolve(out.split())
     by_path = {u["path"]: u for _, u in units if u}
     res = sorted((report(p, n, d, by_path) for (p, n), d in paths.items()),

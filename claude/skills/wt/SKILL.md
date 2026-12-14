@@ -29,7 +29,10 @@ itself, so no move takes it out (its children move as usual).
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
 status (working, warm, idle, shell, dormant, stale) with its board
 row, head and PR (warm: idle under run-slot's close age, closes at a
-time; idle: past it, a keep reason holds it, e.g. a w8); `wt wc [filter] [--by repo,board,topic]` only counts
+time; idle: past it, a keep reason holds it, e.g. a w8), then
+unstarted: Linear Backlog/Todo tickets, mine or RAS's, no unit yet
+(repo `linear`, board its state; `wls unstarted | wd start` starts
+them, other wd subcommands skip them); `wt wc [filter] [--by repo,board,topic]` only counts
 them, per status, then per repo, board section and topic. Topics
 are `topic`'s (`topic` lists them; `mv`, `link` to a Linear project,
 label or parent); `wt settopic T` moves the pane's unit, another's
