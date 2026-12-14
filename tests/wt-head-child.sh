@@ -12,7 +12,11 @@ set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
 _bin="${1:-$_root/bin}"
 _t="$(cd "$(mktemp -d /tmp/wthc.XXXX)" && pwd -P)"
-test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
+# wt's zsh session scripts reach the real tmux past the stub: kill that
+# server, through the PATH before the stub, or it holds PTYs.
+_path0="$PATH"
+test -n "${KEEP:-}" || trap 'PATH="$_path0" TMUX_TMPDIR="$_t/tmux" \
+  tmux kill-server 2>/dev/null; rm -rf "$_t"' EXIT
 export LOCAL_CONFIG="$_t/cfg" GIT_CONFIG_GLOBAL=/dev/null \
   GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t \
   GIT_COMMITTER_EMAIL=t@t WT_NO_ATTACH=1 TMUX_TMPDIR="$_t/tmux" \
