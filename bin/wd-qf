@@ -1,0 +1,176 @@
+#!/bin/sh
+# wd-help: a quickfix list of units, like vim's: M-L/M-H next/prev
+#
+# wd qf [-m] [REF... | next | prev | older | newer | N | ls | hist]
+#   wt ls board:nf | wd qf   a new list of these units, at the first
+#   wd qf next, prev         (M-L, M-H) the next or previous unit
+#   wd qf older, newer       (M-K, M-J) the list before or after this
+#                            one (vim's :colder, :cnewer), at its unit
+#   wd qf 3                  the list's third unit (vim's :cc 3)
+#   wd qf ls                 this list, `>` at its unit (no args too)
+#   wd qf hist               the kept lists, `>` at this one
+#
+# Refs from args, else a piped stdin (a line's first TAB field). A new
+# list drops the lists newer than this one, as vim does, and the
+# oldest past the last $WD_QF_KEEP (10). next and prev stop at the
+# ends and step past units gone since. Going to a unit switches the
+# client to its tmux session, or starts it with `wt open` (a
+# worktree's; a down repo root says so). -m: messages go to tmux's
+# status line (the keys). State: one file per list, under $WD_QF_DIR
+# (~/.local/state/wd-qf): its cursor, then its refs.
+
+set -u
+_msg=""
+test "${1:-}" != -m || { _msg=1; shift; }
+case "${1:-}" in
+  -h|--help) sed -n '4,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
+esac
+_d="${WD_QF_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/wd-qf}"
+_keep="${WD_QF_KEEP:-10}"
+mkdir -p "$_d"
+
+_say() {
+  if test -n "$_msg"; then tmux display-message "wd qf: $*"
+  else echo "wd qf: $*" >&2; fi
+}
+_lists() { ls "$_d" | grep -E '^[0-9]+$' | sort -n; }
+_cur() { cat "$_d/current" 2>/dev/null; }
+_at() { sed -n 1p "$_d/$1"; }
+_refs() { sed 1d "$_d/$1"; }
+_set_at() {
+  { echo "$2"; _refs "$1"; } > "$_d/$1.tmp" && mv "$_d/$1.tmp" "$_d/$1"
+}
+_need() {
+  _l="$(_cur)"
+  test -n "$_l" && test -f "$_d/$_l" && return 0
+  _say "no list (wt ls … | wd qf)"
+  exit 1
+}
+
+_go() {  # list idx: 0 there, 1 gone, 2 not reachable
+  _r="$(_refs "$1" | sed -n "$2p")"
+  _row="$(wt ref --keyed "$_r" 2>/dev/null)"
+  test -n "$_row" || return 1
+  _s="$(printf '%s\n' "$_row" | cut -f3)"
+  _p="$(printf '%s\n' "$_row" | cut -f12)"
+  _n="$(_refs "$1" | wc -l | tr -d ' ')"
+  if tmux has-session -t "=$_s" 2>/dev/null; then
+    tmux-attach-to-session "$_s" || return 2
+  else
+    case "$_p" in
+      */.worktrees/*)
+        ( cd "$_p" && wt open "${_p##*/}" ) >/dev/null 2>&1 || {
+          _say "$_s: wt open failed"
+          return 2
+        } ;;
+      *) _say "$_s is down (wt ls $_s --revive)"; return 2 ;;
+    esac
+  fi
+  _set_at "$1" "$2"
+  _say "$2/$_n $_s"
+}
+
+_step() {  # list from by: from, from+by, … past gone units
+  _n="$(_refs "$1" | wc -l | tr -d ' ')"
+  _i="$2"
+  while test "$_i" -ge 1 && test "$_i" -le "$_n"; do
+    _go "$1" "$_i"
+    case $? in
+      0) return 0 ;;
+      2) return 1 ;;
+    esac
+    _i=$((_i + $3))
+  done
+  if test "$3" -gt 0; then _say "no more units ($(_at "$1")/$_n)"
+  else _say "no earlier unit ($(_at "$1")/$_n)"; fi
+  return 1
+}
+
+_ls() {
+  _l="$1"
+  _refs "$_l" | wt ref --keyed 2>/dev/null > "$_d/.rows"
+  echo "list $(_lists | grep -nx "$_l" | cut -d: -f1) of" \
+    "$(_lists | wc -l | tr -d ' ')"
+  _refs "$_l" | awk -F'\t' -v at="$(_at "$_l")" -v rows="$_d/.rows" '
+    BEGIN { while ((getline l < rows) > 0) {
+      split(l, f, "\t"); r[f[1]] = f[2] "\t" f[3] "\t" f[8] } }
+    { m = NR == at ? ">" : " "
+      if ($1 in r) { split(r[$1], f, "\t")
+        printf "%s %2d  %-8s %-44s %s\n", m, NR, f[1],
+          substr(f[2], 1, 44), f[3] }
+      else printf "%s %2d  %-8s %s\n", m, NR, "gone", $1 }'
+}
+
+_hist() {
+  _c="$(_cur)"
+  for _l in $(_lists); do _refs "$_l"; done | sort -u \
+    | wt ref --keyed 2>/dev/null > "$_d/.rows"
+  _i=0
+  for _l in $(_lists); do
+    _i=$((_i + 1))
+    _refs "$_l" | awk -F'\t' -v m="$(test "$_l" = "$_c" && echo '>')" \
+      -v i="$_i" -v rows="$_d/.rows" '
+      BEGIN { while ((getline l < rows) > 0) {
+        split(l, f, "\t"); s[f[1]] = f[3] } }
+      { n++; w = ($1 in s) ? s[$1] : "gone"
+        t = t (t == "" ? "" : ", ") w }
+      END { if (length(t) > 60) t = substr(t, 1, 59) "…"
+        printf "%1s %2d  %2d units  %s\n", m, i, n, t }'
+  done
+}
+
+_new() {  # refs on stdin
+  _c="$(_cur)"
+  test -z "$_c" || for _l in $(_lists); do
+    test "$_l" -le "$_c" || rm -f "$_d/$_l"
+  done
+  _l=$(( $(_lists | tail -1 | grep . || echo 0) + 1 ))
+  { echo 1; cat; } > "$_d/$_l"
+  echo "$_l" > "$_d/current"
+  _lists | awk -v k="$_keep" '{ l[NR] = $0 }
+    END { for (i = 1; i <= NR - k; i++) print l[i] }' \
+    | while read -r _o; do rm -f "$_d/$_o"; done
+  _step "$_l" 1 1
+}
+
+_switch() {  # by: older -1, newer 1
+  _need
+  _o="$(_lists | awk -v c="$(_cur)" -v by="$1" '
+    { l[NR] = $1; if ($1 == c) i = NR }
+    END { if (l[i + by] != "") print l[i + by] }')"
+  if test -z "$_o"; then
+    if test "$1" -lt 0; then _say "at the oldest list"
+    else _say "at the newest list"; fi
+    return 1
+  fi
+  echo "$_o" > "$_d/current"
+  _step "$_o" "$(_at "$_o")" 1
+}
+
+case "${1:-}" in
+  next|n) _need; _step "$_l" $(($(_at "$_l") + 1)) 1 ;;
+  prev|p) _need; _step "$_l" $(($(_at "$_l") - 1)) -1 ;;
+  older) _switch -1 ;;
+  newer) _switch 1 ;;
+  hist) _need; _hist ;;
+  ls) _need; _ls "$_l" ;;
+  "")
+    if test -p /dev/stdin || test -f /dev/stdin; then
+      _in="$(cut -f1 | sed '/^[[:space:]]*$/d')"
+      test -n "$_in" || { _say "nothing piped in"; exit 1; }
+      printf '%s\n' "$_in" | _new
+    else
+      _need; _ls "$_l"
+    fi ;;
+  *)
+    if printf '%s' "$1" | grep -qxE '[0-9]+'; then
+      _need
+      _n="$(_refs "$_l" | wc -l | tr -d ' ')"
+      test "$1" -ge 1 && test "$1" -le "$_n" \
+        || { _say "no unit $1 ($_n in the list)"; exit 1; }
+      _go "$_l" "$1"
+      test $? -ne 1 || { _say "unit $1 is gone"; exit 1; }
+    else
+      printf '%s\n' "$@" | _new
+    fi ;;
+esac
