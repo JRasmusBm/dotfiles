@@ -959,10 +959,9 @@ _wt_open() {
 # origin/<base>. An existing unit joins with `wt parent <head>` in
 # its worktree, or `wt child <child>` in the head's (`off` leaves;
 # each names a worktree as _wt_resolve takes it), refused unless it
-# is off base.
-# `notify` keeps the child's pings out of my inbox and `wt-tell` its
-# tells to the head out of the head's turns, for
-# `head-status` to show the head (RAS-182), stalls included.
+# is off base. A head routes nothing: a child's pings, stalls and
+# tells are mine like any unit's, and code lands its branch on head
+# (head-status autoland).
 _heads_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).heads"
 }
@@ -987,12 +986,12 @@ _wt_head() {
       test ! -f "$_cf" || awk -F '\t' -v s="$_hs" '$2 != s' "$_cf" \
         | sponge "$_cf"
       _board_unlock
-      echo "wt: $_hs is no head; its children ping you again"
+      echo "wt: $_hs is no head; its children are plain units"
       test "$(_board_section "$(git branch --show-current)" "$_hs")" \
         != HEAD \
         || _board_move "$(git branch --show-current)" "$_hs" 'IN PROGRESS' ;;
     "") echo "$_hs" | _board_append "$_hf"
-      echo "wt: $_hs is a head; children started here ping it in head-status"
+      echo "wt: $_hs is a head; its children's branches land on it"
       _board_move "$(git branch --show-current)" "$_hs" HEAD
       _linear 'In Progress' "$(git branch --show-current)" || true ;;
     *) echo "Usage: wt head [off]" >&2; exit 1 ;;
@@ -1043,7 +1042,7 @@ _set_parent() {
   if test -n "$_sp_mb" \
     && ! git -C "$1" merge-base --is-ancestor "$_sp_mb" "$_sp_base"; then
     echo "wt: $_sp_slug holds $_sp_head's own commits; a child is" \
-      "built off base and lands on head with \`head-status land\`:" >&2
+      "built off base and code lands it on head:" >&2
     git -C "$1" log --oneline --no-decorate "$_sp_base..$_sp_mb" \
       | sed 's/^/  /' >&2
     echo "Keep only its own: \`git rebase --onto $_sp_base" \
@@ -1057,8 +1056,8 @@ _set_parent() {
     "") printf '%s\t%s\n' "$_sp_slug" "$_sp_head" \
           | _board_append "$(_children_file)"
         _board_unlock
-        echo "wt: $_sp_slug is $_sp_head's child: its pings and tells" \
-          "go to head-status; it lands with \`head-status land\`" ;;
+        echo "wt: $_sp_slug is $_sp_head's child: code lands its branch" \
+          "on head" ;;
     "$_sp_head") _board_unlock
         echo "wt: $_sp_slug is already $_sp_head's child" ;;
     *) _board_unlock
