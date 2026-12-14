@@ -80,7 +80,9 @@ _w8_open() {
   test -z "$_start" || return 0
   awk -F '\t' -v s="$_slug" -v now="$(date +%FT%H:%M)" '$1 == s {
       d = $3; sub(/T/, " ", d)
-      if ($3 > now)
+      if ($3 == "" && $7 != "")
+        printf " Your wt w8 is still open: waiting on %s.", $7
+      else if ($3 > now)
         printf " Your wt w8 is still open: %s, until %s.", $4, d
       else
         printf " Your wt w8 is overdue (since %s): %s. Check on it now.",

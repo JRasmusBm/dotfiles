@@ -502,6 +502,19 @@ _check "wd start: a started unit's ref is its one line, exit 1" \
     && wd-start -n --repo "$_r" "$(wt-ls --offline --refs x-10)" 2>&1 \
       | grep -q "already a unit"'
 
+# An untrusted repo hook (jrb-hook's state) heads the view.
+mkdir -p "$_t/hr/.jrb"
+printf '#!/bin/sh\n' > "$_t/hr/.jrb/wt-hook"; chmod +x "$_t/hr/.jrb/wt-hook"
+printf '%s\tx\t%s\n' "$_t/hr/.jrb/wt-hook" "$(date +%s)" \
+  > "$LOCAL_CONFIG/jrb-hook.untrusted"
+_check "untrusted hook: wt ls and wc open on a banner" \
+  'wt-ls --offline --view | head -1 | grep -qx "! hr hook untrusted since [0-9:]*: tells and verdicts off (dev trust)" \
+    && wt-ls --offline --view --wc | head -1 | grep -q "^! hr hook"'
+_check "untrusted hook: refs and --tsv stdout stay clean" \
+  '! wt-ls --offline --refs 2>/dev/null | grep -q "^!" \
+    && ! wt-ls --offline --tsv 2>/dev/null | grep -q "^!"'
+rm -f "$LOCAL_CONFIG/jrb-hook.untrusted"
+
 kill $(jobs -p) 2>/dev/null; wait 2>/dev/null
 echo "$_pass passed, $_fail failed"
 test "$_fail" = 0

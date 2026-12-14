@@ -139,5 +139,17 @@ _check "--all keeps the working ones" \
 _check "an unknown ref is its stderr line and exit 1" \
   '! _run nope && grep -q "nope" "$_t/err"'
 
+# An untrusted repo hook (jrb-hook's state) heads the view.
+mkdir -p "$_t/hr/.jrb"
+printf '#!/bin/sh\n' > "$_t/hr/.jrb/wt-hook"; chmod +x "$_t/hr/.jrb/wt-hook"
+printf '%s\tx\t%s\n' "$_t/hr/.jrb/wt-hook" "$(date +%s)" \
+  > "$LOCAL_CONFIG/jrb-hook.untrusted"
+_check "untrusted hook: a top banner" \
+  '_run --offline ref-1 | head -1 | grep -qx "! hr hook untrusted since [0-9:]*: tells and verdicts off (dev trust)"'
+_check "untrusted hook: --tsv has it on stderr only" \
+  '! _run --tsv --offline ref-1 | grep -q "^!" && grep -q "^! hr hook" "$_t/err"'
+rm -f "$LOCAL_CONFIG/jrb-hook.untrusted"
+_check "trusted: no banner" '! _run --offline ref-1 | grep -q "^!"'
+
 echo "$_pass passed, $_fail failed"
 test "$_fail" -eq 0

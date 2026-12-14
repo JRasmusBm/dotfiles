@@ -1312,6 +1312,20 @@ def clean(sel):
     return rc
 
 
+def banner(tsv):
+    """A repo hook that is off (jrb-hook untrusted) heads the view, so
+    it never looks normal without its data: stderr under --tsv."""
+    try:
+        out = subprocess.run([os.path.join(BIN, "jrb-hook"), "untrusted"],
+                             capture_output=True, text=True,
+                             timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if out.strip():
+        print(out.rstrip() + ("" if tsv else "\n"),
+              file=sys.stderr if tsv else sys.stdout)
+
+
 def main(argv):
     if argv[:1] == ["--fetch-prs"] and len(argv) == 3:
         fetch_prs(*argv[1:])
@@ -1408,6 +1422,7 @@ def main(argv):
         for u in sel:
             print(ref(u))
         return rc
+    banner("--tsv" in flags)
     if "--wc" in flags:
         counts(sel, "--tsv" in flags, dims)
         return rc

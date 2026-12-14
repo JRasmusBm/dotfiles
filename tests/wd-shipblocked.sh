@@ -177,5 +177,17 @@ _human 3 '/shipp' >> "$(ls "$CLAUDE_CONFIG_DIR"/projects/*x-2/s.jsonl)"
 _check "a word appended since the last run counts" \
   'test "$(_tsv 2 2,4)" = "jrb	\"/shipp\" in this chat"'
 
+# An untrusted repo hook (jrb-hook's state) heads the view.
+mkdir -p "$_t/hr/.jrb"
+printf '#!/bin/sh\n' > "$_t/hr/.jrb/wt-hook"; chmod +x "$_t/hr/.jrb/wt-hook"
+printf '%s\tx\t%s\n' "$_t/hr/.jrb/wt-hook" "$(date +%s)" \
+  > "$LOCAL_CONFIG/jrb-hook.untrusted"
+_check "untrusted hook: a top banner" \
+  '_run --offline ref-5 | head -1 | grep -qx "! hr hook untrusted since [0-9:]*: tells and verdicts off (dev trust)"'
+_check "untrusted hook: --tsv has it on stderr only" \
+  '! _run --tsv --offline ref-5 | grep -q "^!" && grep -q "^! hr hook" "$_t/err"'
+rm -f "$LOCAL_CONFIG/jrb-hook.untrusted"
+_check "trusted: no banner" '! _run --offline ref-5 | grep -q "^!"'
+
 echo "$_pass passed, $_fail failed"
 test "$_fail" -eq 0

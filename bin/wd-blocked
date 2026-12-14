@@ -323,6 +323,7 @@ def main(argv):
         fetch(*argv[1:3])
         return 0
     tsv, offline = "--tsv" in argv, "--offline" in argv
+    sb.banner(tsv)
     refs = [a for a in argv if not a.startswith("--")]
     m = os.fstat(0).st_mode
     if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):

@@ -174,6 +174,17 @@ check "the prompt names the open w8" \
 check "and how to end it" 'grep -q "run wt w8 done" "$FAKE/msg"'
 rm -f "$LOCAL_CONFIG/worktrees/repo.waiting"
 
+echo "== 6b. an --on merge w8 rides along as its event, not overdue"
+fresh; status busy
+printf 'w\tb/w\t\t#9 merged\t100\t/r\tmerge:#9\n' \
+  > "$LOCAL_CONFIG/worktrees/repo.waiting"
+tell k6b
+check "the prompt says waiting on the event" \
+  'grep -q "^$_sid|hello k6b Your wt w8 is still open: waiting on merge:#9\." "$FAKE/msg"'
+check "not overdue" '! grep -q "overdue" "$FAKE/msg"'
+check "no '#9 merged'" '! grep -q "#9 merged" "$FAKE/msg"'
+rm -f "$LOCAL_CONFIG/worktrees/repo.waiting"
+
 # RAS-100: a pending tell (run-slot pump) to a chat by sid that runs
 # nowhere. Its checkout gone, it pings once and settles; there, it is
 # revived and stays pending.
