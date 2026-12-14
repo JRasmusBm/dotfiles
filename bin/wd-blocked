@@ -2,8 +2,11 @@
 # wd-alias: bl
 # wd-help: what each unit is blocked on or waiting for, and on whom
 """wd blocked (bl) — for each unit: what it waits for, and on whom.
-Deterministic: the board's files, git, the agent's last message and
-one GitHub query per open PR; no LLM.
+Deterministic, no LLM, and fast (no git, no network): the board's
+files, the agent's last message, and a cache of my open PRs' state
+($LOCAL_CONFIG/wd-blocked.prs/<repo>, one GitHub query per repo),
+refreshed in the background once over 5 minutes old; a repo with
+no cache yet says so and fills it for the next run.
 
   wd blocked [REF...] [--tsv] [--offline] [--all]
   wt ls board:nf | wd bl
@@ -13,33 +16,34 @@ not working (--all: those too). Refs are opaque: each resolves
 through `wt ref`; one it can't place is its stderr line and exit 1,
 the others still print. One block per unit, under 80 columns, its
 waits most-actionable first: `<on>: <what>`. --tsv: ref, then each
-wait as `on: what`, TAB-separated. --offline: no GitHub.
+wait as `on: what`, TAB-separated. --offline: no refresh.
 
 On whom (or what):
   jrb       `wt fx` (NEEDS FOCUS), OWNER REVIEW (the ship word), TO
             ANNOUNCE (the send), or the agent's last message asks
             him something
-  <unit>    `wt rb` on a unit, ticket or PR; its own status follows
+  <unit>    `wt rb` on a unit, ticket or PR; its section and PR
+            follow
   CI        red (the jobs) or pending, on the open PR
   review    review required, changes requested, unresolved threads
   base      conflicts or behind base
   time      `wt w8` (what, till when), `wt sz` (till when)
-  agent     working, or idle: nothing recorded, or work left
-            (uncommitted, unpushed)
+  agent     working, or idle with nothing recorded
   nobody    no agent running and nothing above: it sits
 Each is followed by the agent's own words: the last message's
 `Status:` line, else its last paragraph.
 """
 
-import glob
 import importlib.machinery
 import importlib.util
 import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import textwrap
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 _here = os.path.dirname(os.path.realpath(__file__))
@@ -99,17 +103,114 @@ def side(u):
 
 
 def unit_state(u, on):
-    """`, it is <status> · <board> · <pr>` when ON is a sibling unit."""
+    """` (it: <section> · <pr>)` when ON is a sibling worktree: its
+    branch from git's HEAD file, its section from the board."""
     p = sb.sibling(u, on)
-    if not p or not os.path.isdir(p):
+    try:
+        with open(os.path.join(sb.root_of(u), ".git", "worktrees",
+                               os.path.basename(p or ""), "HEAD")) as f:
+            br = f.read().strip().replace("ref: refs/heads/", "", 1)
+    except (OSError, TypeError):
         return ""
-    rc, out, _ = sb.run(["wt", "ref", p])
-    if rc or not out.strip():
-        return ""
-    o = dict(zip(sb.COLS, out.splitlines()[0].split("\t")))
-    bits = [x for x in (o.get("status"), o.get("board"),
-                        o.get("pr", "").replace(":", " ")) if x and x != "-"]
+    sec, bits = None, []
+    for ln in open_lines(os.path.join(sb.BOARDS, u["repo"])):
+        if ln.startswith("# "):
+            sec = ln[2:]
+        elif ln == br and sec:
+            bits.append(sec)
+            break
+    pr = read_json(os.path.join(CFG_PRS, u["repo"])).get(br)
+    if pr:
+        bits.append(f"#{pr[0]} {pr[1].lower()}")
     return " (it: " + " · ".join(bits) + ")" if bits else ""
+
+
+def open_lines(f):
+    try:
+        with open(f) as fh:
+            return fh.read().splitlines()
+    except OSError:
+        return []
+
+
+def read_json(f):
+    try:
+        with open(f) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+CFG_PRS = os.path.join(sb.CFG, "wt-ls.prs")
+CACHE = os.path.join(sb.CFG, "wd-blocked.prs")
+SEARCH = """query($q:String!){viewer{login}search(query:$q,type:ISSUE,
+first:100){nodes{... on PullRequest{number isDraft mergeable
+mergeStateStatus reviewDecision labels(first:20){nodes{name}}
+latestReviews(first:20){nodes{state submittedAt author{login}}}
+reviewThreads(first:100){nodes{isResolved}}
+commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){
+nodes{__typename ... on CheckRun{name conclusion status}
+... on StatusContext{context state}}}}}}}}}}}"""
+
+
+def fetch(repo, root):
+    """Every open PR of mine in ROOT's GitHub repo -> its state."""
+    _, nwo, _ = sb.run(["gh", "repo", "view", "--json", "nameWithOwner",
+                        "-q", ".nameWithOwner"], cwd=root)
+    for _ in range(2):  # a big answer sometimes comes back cut short
+        _, out, _ = sb.run(["gh", "api", "graphql", "-f",
+                            f"q=repo:{nwo.strip()} is:pr is:open "
+                            "author:@me", "-f", f"query={SEARCH}"],
+                           cwd=root, timeout=120)
+        try:
+            d = json.loads(out)["data"]
+            break
+        except (ValueError, KeyError, TypeError):
+            d = None
+    if not d:
+        return
+    me = d["viewer"]["login"]
+    m = {str(p["number"]): sb.pr_state(p, me)
+         for p in d["search"]["nodes"] if p}
+    os.makedirs(CACHE, exist_ok=True)
+    tmp = os.path.join(CACHE, f"{repo}.{os.getpid()}.tmp")
+    with open(tmp, "w") as fh:
+        json.dump(m, fh)
+    os.replace(tmp, os.path.join(CACHE, repo))
+
+
+def refresh_later(repo, root):
+    """A background fetch, unless one started in the last 2 minutes."""
+    lock = os.path.join(CACHE, repo + ".lock")
+    try:
+        if time.time() - os.path.getmtime(lock) < 120:
+            return
+    except OSError:
+        pass
+    os.makedirs(CACHE, exist_ok=True)
+    open(lock, "w").close()
+    subprocess.Popen([sys.executable, os.path.realpath(__file__),
+                      "--fetch", repo, root], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def github(u, offline):
+    """The open PR's cached state; {"missing": 1} when the repo has no
+    cache yet, {} when there's nothing to say."""
+    m = re.match(r"#(\d+):open", u["pr"])
+    if not m:
+        return {}
+    f = os.path.join(CACHE, u["repo"])
+    try:
+        age = time.time() - os.path.getmtime(f)
+    except OSError:
+        age = None
+    if not offline and (age is None or age >= 300):
+        refresh_later(u["repo"], sb.root_of(u))
+    if age is None:
+        return {"missing": 1}
+    return read_json(f).get(m.group(1), {})
 
 
 SECTION = {
@@ -123,9 +224,9 @@ def waits(u, offline):
     out = side(u)
     if u["board"] in SECTION and not any(o == "jrb" for o, _ in out):
         out.append(SECTION[u["board"]])
-    gh = sb.github(u, offline)
-    if gh.get("error"):
-        out.append(("github", "PR state unknown (gh failed)"))
+    gh = github(u, offline)
+    if gh.get("missing"):
+        out.append(("github", "PR state not cached yet: fetching, rerun"))
     elif gh:
         if gh["red"]:
             out.append(("CI", "red: " + ", ".join(gh["red"])))
@@ -147,12 +248,6 @@ def waits(u, offline):
         out.append(("agent", "working"))
     elif said.rstrip().endswith("?") and not any(o == "jrb" for o, _ in out):
         out.append(("jrb", "its question"))
-    if u["status"] != "working":
-        loc = sb.local(u)
-        if loc and u["status"] == "idle":
-            out.append(("agent", "idle " + u["idle"] + ", " + ", ".join(loc)))
-        elif loc:
-            out.append(("nobody", ", ".join(loc) + f" ({u['status']})"))
     if not out:
         out.append(("agent", f"idle {u['idle']}, no wait recorded")
                    if u["status"] == "idle" else
@@ -182,6 +277,9 @@ def block(u, ws, said):
 def main(argv):
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__.strip())
+        return 0
+    if argv[:1] == ["--fetch"]:
+        fetch(*argv[1:3])
         return 0
     tsv, offline = "--tsv" in argv, "--offline" in argv
     refs = [a for a in argv if not a.startswith("--")]

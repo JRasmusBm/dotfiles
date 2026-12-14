@@ -63,6 +63,7 @@ _unit 5 idle 'IN PROGRESS' - -
 _unit 6 dormant 'IN PROGRESS' - -
 
 _w="$LOCAL_CONFIG/worktrees/r"
+mkdir -p "$LOCAL_CONFIG/wt-ls.prs"
 printf 'x-1\tfix/x-1\trun the setup by hand\n' > "$_w.needsfocus"
 printf 'x-2\tfix/x-2\tx-3\n' > "$_w.blocked"
 printf 'x-6\tfix/x-6\t2026-12-20T10:00\tdeploy lands\t0\t%s\t\n' "$_r" \
@@ -76,16 +77,14 @@ _said() {  # slug text: that worktree's last assistant message
 }
 _said 2 'Done here.\n\nStatus: waits on x-3 merging.'
 _said 5 'Built it.\n\nShould I open the PR?'
-echo dirt > "$_r/.worktrees/x-5/new"
-cat > "$FAKE/pr.json" <<'X'
-{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{
-"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE",
-"mergeStateStatus":"BEHIND","reviewDecision":"REVIEW_REQUIRED",
-"labels":{"nodes":[]},"latestReviews":{"nodes":[]},
-"reviewThreads":{"nodes":[]},
-"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE",
-"contexts":{"nodes":[{"__typename":"CheckRun","name":"lint",
-"conclusion":"FAILURE","status":"COMPLETED"}]}}}}]}}}}}
+printf '# IN PROGRESS\nfix/x-3\n' > "$_w"
+printf '{"fix/x-3": [13, "OPEN"]}' > "$LOCAL_CONFIG/wt-ls.prs/r"
+_c="$LOCAL_CONFIG/wd-blocked.prs"
+mkdir -p "$_c"
+cat > "$_c/r" <<'X'
+{"14":{"draft":false,"mergeable":"MERGEABLE","merge":"BEHIND",
+"decision":"REVIEW_REQUIRED","labels":[],"threads":0,"red":["lint"],
+"pending":0,"checks":1,"reviews":[]}}
 X
 
 _run() { "$_root/bin/wd" blocked "$@" 2> "$_t/err" < /dev/null; }
@@ -96,14 +95,23 @@ _check "wt fx waits on jrb, with what" \
 _check "NEEDS FOCUS without a note still waits on jrb, once" \
   'test "$(_tsv 1 | grep -o "jrb:" | wc -l)" -eq 1'
 _check "wt rb waits on the unit, with its state" \
-  '_tsv 2 | grep -qF "x-3: wt rb (it: working · IN PROGRESS)"'
+  '_tsv 2 | grep -qF "x-3: wt rb (it: IN PROGRESS · #13 open)"'
 _check "quiet is listed last" '_tsv 2 | grep -q "quiet: [^	]*$"'
 _check "the agent's Status: line is its words" \
   '_run ref-2 | grep -qF "said: waits on x-3 merging."'
 _check "OWNER REVIEW waits on jrb first, then the PR's state" \
   'test "$(_tsv 4 | cut -f2-)" = "jrb: the ship word (OWNER REVIEW)	CI: red: lint	review: review required	base: behind"'
-_check "a question in its last message waits on jrb; dirt on the agent" \
-  'test "$(_tsv 5 | cut -f2-)" = "jrb: its question	agent: idle 5m, uncommitted changes"'
+_check "a question in its last message waits on jrb" \
+  'test "$(_tsv 5 | cut -f2-)" = "jrb: its question"'
+_check "a fresh cache is read, not refreshed" \
+  '_tsv 4 >/dev/null && ! test -e "$_c/r.lock"'
+touch -t 202001010000 "$_c/r"
+_check "a stale one is still served, refreshed in the background" \
+  '_tsv 4 | grep -qF "CI: red: lint" && test -e "$_c/r.lock"'
+mv "$_c/r" "$_c/r.bak"; rm -f "$_c/r.lock"
+_check "no cache yet: says so instead of waiting" \
+  '_tsv 4 | grep -qF "github: PR state not cached yet"'
+mv "$_c/r.bak" "$_c/r"
 _check "wt w8 waits on time" \
   '_tsv 6 | grep -qF "time: w8: deploy lands, till 2026-12-20 10:00"'
 _check "no args: every unit but the working ones" \

@@ -357,7 +357,11 @@ def github(u, offline):
         p = d["repository"]["pullRequest"]
     except (ValueError, KeyError, TypeError):
         return {"error": True}
-    me = d["viewer"]["login"]
+    return pr_state(p, d["viewer"]["login"])
+
+
+def pr_state(p, me):
+    """A PullRequest node (QUERY's fields) as blockers() reads it."""
     roll = (((p["commits"]["nodes"] or [{}])[0].get("commit") or {})
             .get("statusCheckRollup") or {})
     ctx = (roll.get("contexts") or {}).get("nodes") or []
