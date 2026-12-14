@@ -180,7 +180,7 @@ tmux send-keys -t "$_mp" busy Enter
 sleep 0.5
 _out="$(claude-fresh move "$_mp" "$_w" small:cli "you are now small")"
 check "move returns at once" \
-  'case "$_out" in "moving mover-sid to small:cli"*) true ;; *) false ;; esac'
+  'case "$_out" in "moving mover-sid to =small:cli"*) true ;; *) false ;; esac'
 sleep 1
 check "nothing moves while its turn runs" \
   '! grep -q /exit "$GOT" && test ! -s "$_t/resumed"'
@@ -204,6 +204,29 @@ check "the unit's pane waits its run-slot turn, then resumes the chat" \
 printf '{"type":"user","cwd":"%s"}\n' "$_w" >> "$_wp/mover-sid.jsonl"
 check "once it ran there, claude-pane cwd says the unit" \
   'test "$(claude-pane cwd mover-sid)" = "$_w"'
+
+check "a bash cd elsewhere later does not change it" \
+  'printf "{\"type\":\"user\",\"cwd\":\"%s/sub\"}\n" "$_w" \
+     >> "$_wp/mover-sid.jsonl" && test "$(claude-pane cwd mover-sid)" = "$_w"'
+
+echo "== move pings when it can't"
+printf '#!/bin/sh\necho "notify $*" >> "%s"\n' "$_t/pinged" > "$_t/fake/notify"
+chmod +x "$_t/fake/notify"
+chat stuck-sid "$_main" 1000
+tmux new-session -d -s m2 -x 120 -y 30 -c "$_main" "PATH='$PATH' \
+  GOT='$GOT' CLAUDE_CONFIG_DIR='$CLAUDE_CONFIG_DIR' \
+  claude '$_t/fake/claude.sh' stuck-sid; exec /bin/sh"
+_mp2="$(tmux display-message -p -t m2 '#{pane_id}')"
+tmux new-window -d -t small: -n vim "exec sleep 600"
+sleep 1
+claude-fresh move "$_mp2" "$_w" small:vim x >/dev/null
+_i=0
+while test "$_i" -lt 50 && test ! -s "$_t/pinged"; do
+  sleep 0.2; _i=$((_i + 1))
+done
+check "a unit pane that is no shell: it pings, the chat stays" \
+  'grep -q "notify small chat stuck-sid did not move" "$_t/pinged" \
+     && test "$(claude-pane of "$_mp2")" = stuck-sid'
 
 echo "== move refuses a pane with no chat"
 check "move fails at once on a shell pane" \

@@ -292,17 +292,34 @@ def shell(pane):
               '#{pane_current_command}') in ('zsh', 'bash', 'sh', 'fish')
 
 
+def busy(sid):
+    """Claude marks a session busy while its turn runs; its prompt box
+    shows empty then too."""
+    for f in glob.glob(os.path.join(CLAUDE, 'sessions', '*.json')):
+        try:
+            with open(f) as fh:
+                s = json.JSONDecoder().raw_decode(fh.read().lstrip())[0]
+        except (OSError, ValueError):
+            continue
+        if s.get('sessionId') == sid:
+            return s.get('status') == 'busy'
+    return False
+
+
 def move(pane, d, target, msg):
     sid = sid_of(pane)
     if not sid:
         sys.exit(f'claude-fresh move: no Claude chat in {pane}')
+    # `=`: an exact session, never one whose name extends it.
+    session = target.split(':')[0]
+    target = '=' + target
+    path = save(f'move-{sid}', msg)
     if os.fork():
         print(f'moving {sid} to {target} after this turn')
         return 0
     os.setsid()
     if os.fork():
         os._exit(0)
-    os.makedirs(BRIEFS, exist_ok=True)
     log = open(os.path.join(BRIEFS, 'move.log'), 'a')
     os.dup2(log.fileno(), 1)
     os.dup2(log.fileno(), 2)
@@ -311,28 +328,38 @@ def move(pane, d, target, msg):
     def say(what):
         print(f'{time.strftime("%F %T")} {pane} {sid}: {what}', flush=True)
 
+    def fail(what):
+        # A unit left with no Claude, or a chat out of view: ping.
+        say(what)
+        env = dict(os.environ, NOTIFY_NO_HEAD='1', NOTIFY_CLASS='fail',
+                   NOTIFY_REF=f'move:{sid}')
+        subprocess.run(['notify', session, f'chat {sid} did not move to '
+                        f'{session}: {what} (claude-fresh move)'],
+                       env=env, capture_output=True)
+        os._exit(1)
+
     # Its turn ends with this command's reply: give it up to an hour.
-    if not wait(lambda: idle(pane), 3600):
-        say('never idle, left alone')
-        os._exit(1)
+    if not wait(lambda: idle(pane) and not busy(sid), 3600):
+        fail(f'never idle, left in {pane}')
     if sid_of(pane) != sid:
-        say('another chat runs there now, left alone')
-        os._exit(1)
+        fail(f'another chat runs in {pane} now, left alone')
     if not shell(target):
-        say(f'{target} runs something, not a shell: left alone')
-        os._exit(1)
+        fail(f'{target} is not a shell, chat left in {pane}')
     # One chat, one process: resuming before it exits would have two
     # append to the same transcript.
     keys(pane, '/exit')
     if not wait(lambda: sid_of(pane) == '', 60):
-        say('never exited, left alone')
-        os._exit(1)
-    relocate(sid, d)
-    session = target.split(':')[0]
-    q = shlex.quote(msg)
-    sh('tmux', 'send-keys', '-t', target,
-       f'run-slot wait start new:{session} && claude --resume {sid} {q}'
-       f' || claude-pane failed --resume {sid}', 'Enter')
+        fail(f'never exited {pane}')
+    try:
+        relocate(sid, d)
+    except OSError as e:
+        say(f'transcript not moved: {e}')
+    # From a file, as wt does: a long line typed into a shell can be cut.
+    if sh('tmux', 'send-keys', '-t', target,
+          f'run-slot wait start new:{session} && claude --resume {sid}'
+          f' "$(cat {shlex.quote(path)})" || claude-pane failed --resume'
+          f' {sid}', 'Enter') is None:
+        fail(f'could not type into {target}: claude --resume {sid} there')
     for c in (sh('tmux', 'list-clients', '-F',
                  '#{client_name}\t#{pane_id}') or '').splitlines():
         name, _, at = c.partition('\t')

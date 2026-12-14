@@ -27,8 +27,9 @@
 # Live: ${CLAUDE_CONFIG_DIR:-~/.claude}/sessions/<pid>.json (sessionId,
 # cwd, tmux "sess:@win.%pane") of a running pid whose ancestry holds
 # that pane's shell (pane ids restart with the tmux server).
-# Gone: the cwd comes from its transcript's last row that has one: a
-# chat moved into a worktree (wt fix|feat --here) runs there now.
+# Gone: the cwd comes from its transcript's rows: the one its project
+# folder is named for (a chat moved into a worktree, wt fix|feat
+# --here, runs there now), else the first.
 
 _cd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
@@ -65,8 +66,15 @@ _cwd() {
   _t="$(find "$_cd/projects" -mindepth 2 -maxdepth 2 \
     -name "$1.jsonl" 2>/dev/null | head -1)"
   test -n "$_t" || return 1
-  grep -F '"cwd":"' "$_t" | tail -1 | jq -r '.cwd // empty' \
-    2>/dev/null | grep .
+  # The cwd its folder is named for: a moved chat's first rows still
+  # name the old checkout, and Bash `cd`s fill the rest with subdirs.
+  _slug="$(basename "$(dirname "$_t")")"
+  grep -F '"cwd":"' "$_t" | jq -r '.cwd // empty' 2>/dev/null \
+    | awk -v s="$_slug" '
+      !n++ { f = $0 }
+      { c = $0; gsub(/[^A-Za-z0-9]/, "-", c) }
+      c == s { print; m = 1; exit }
+      END { if (!m && f != "") print f }' | grep .
 }
 
 _of() {
