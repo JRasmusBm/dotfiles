@@ -101,6 +101,19 @@ wd qf -m u:root
 _check "a repo root that is down: says so, no wt open" \
   'test "$(cat "$LOG")" = "msg wd qf: root is down (wt ls root --revive)"'
 
+printf 'b\n' > "$FAKE/up"
+wd qf u:b u:root u:c 2>/dev/null
+wd qf next 2>/dev/null
+: > "$LOG"
+wd qf next 2>/dev/null
+_check "a down unit: the next key moves past it" \
+  'test "$(_last)" = "open c $_r/.worktrees/c"'
+_check "a number with a leading zero: refused" '! wd qf 02 2>/dev/null'
+_check "a down unit by number: exit 1" '! wd qf 2 2>/dev/null'
+_n="$(wd qf hist | wc -l)"
+_check "refs no unit matches: no list" \
+  '! wd qf u:nope 2>/dev/null && test "$(wd qf hist | wc -l)" = "$_n"'
+
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do wd qf u:b 2>/dev/null; done
 _check "only the last 10 lists are kept" \
   'test "$(wd qf hist | wc -l | tr -d " ")" = 10'
