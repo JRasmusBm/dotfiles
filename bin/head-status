@@ -105,7 +105,9 @@ base when none of its changed lines differ between base and head,
 which squash merges don't defeat), each child's newest session
 JSONL under ~/.claude/projects (last event,
 mid-turn, last `Status:` line), its .jrb/doc.md header, and one gh
-GraphQL call for all my PRs since the head began. A child leaves the
+GraphQL call for all my PRs since the head began (outside `sync`,
+sync's answer while under PRS_AGE old). Head and base tips unmoved,
+the in-base verdicts come from .state-<head>.json. A child leaves the
 overview only on `wt done`/`wt cancel` (registry Done/Canceled).
 
 `sync` writes `head-status --full all` of each head listed in
@@ -150,6 +152,7 @@ from datetime import datetime, timedelta
 CONF = os.environ.get('LOCAL_CONFIG') or os.path.expanduser(
     '~/.config/jrasmusbm')
 NOW = time.time()
+PRS_AGE = 180  # seconds a sync's PR list stands in for gh
 M, H, D = 60, 3600, 86400
 # Signal -> (limit, why, next move). Tune here.
 STALLS = {
@@ -307,6 +310,25 @@ def patches(hpath, shas):
 
 
 def git_state(hpath, base, repo, head):
+    """compute_git_state's answer, kept in .state-<head>.json for the
+    head and base tips it was for: it depends on nothing else, and
+    computing it (a diff, a merge-tree per in-base commit) is most of
+    an overview's time."""
+    key = sh('git', '-C', hpath, 'rev-parse', 'HEAD', base).split()
+    fn = cache_path(repo, f'.state-{head}.json')
+    try:
+        kept = json.load(open(fn))
+        if kept['key'] == key:
+            return kept['commits']
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    commits = compute_git_state(hpath, base, repo, head)
+    if len(key) == 2:
+        write(fn, json.dumps({'key': key, 'commits': commits}))
+    return commits
+
+
+def compute_git_state(hpath, base, repo, head):
     """Head commits (oldest first) and which of them are in base. Each line
     head adds over base goes to the newest head commit that added it; a
     commit is in base when under SAME of its lines are left (review
@@ -407,7 +429,9 @@ def prs(root, since):
     <since>: one GraphQL request, its searches split by date to stay
     under 100. A closed PR doesn't change, so they are kept in
     .prs.json next to the M-w caches, and only those closed since the
-    last run (a day's margin) are asked for again."""
+    last run (a day's margin) are asked for again. Open ones are kept
+    too: outside `sync`, a .prs.json under PRS_AGE old (sync refreshes
+    it every minute) answers without asking gh (~2s)."""
     repo = gh_repo(root)
     if not repo:
         return []
@@ -418,6 +442,9 @@ def prs(root, since):
         kept = {}
     if kept.get('repo') != repo or kept.get('from', NOW) > since:
         kept = {'repo': repo, 'from': since, 'upto': since + D, 'prs': {}}
+    if 'open' in kept and NOW - kept['upto'] < PRS_AGE \
+            and not os.environ.get('HEAD_STATUS_SYNC'):
+        return kept['open'] + list(kept['prs'].values())
     base = f'is:pr author:@me repo:{repo}'
     f = ('number headRefName title state isDraft mergedAt updatedAt')
     ci = (' commits(last:1){nodes{commit{statusCheckRollup{contexts'
@@ -455,7 +482,7 @@ def prs(root, since):
                 res.append(p)
             else:
                 kept['prs'][str(p['number'])] = p
-    kept['upto'] = NOW
+    kept['upto'], kept['open'] = NOW, res
     os.makedirs(os.path.dirname(fn), exist_ok=True)
     with open(f'{fn}.{os.getpid()}', 'w') as fh:
         json.dump(kept, fh)
