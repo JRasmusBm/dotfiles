@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Where every child of a head branch stands, derived, in one call.
+"""What is on a head branch and what isn't, per child, in one call.
+Read only, bar sync: head is a destination Rasmus tests on, nothing
+routes through it. Children are units like any other (their pings,
+asks and stalls are his inbox's, on their own rows); code alone moves
+head.
 
   head-status                    grouped overview of this head (run in
                                  the head's worktree or a child's; `.`
@@ -7,13 +11,38 @@
   head-status <sel>[,<sel>...]   a card per matching child, batched
   head-status --full <sel>...    the overview, then those cards
   head-status --refs [<sel>...]  the matching children (default all)
-                                 as `wt ls` refs, one per line, for
-                                 wd: `heads stalled --refs | wd sel`
+                                 as `wt ls` refs, one per line, for wd
                                  (a child with no unit: stderr)
-  head-status sync               write `--full all` of every head to
-                                 its M-w cache, then restack each head
-                                 (launchd com.jrasmusbm.head-status-
-                                 sync, every minute)
+  head-status sync               per head: write `--full all` to its
+                                 M-w cache, run the children hook,
+                                 autoland, restack (launchd
+                                 com.jrasmusbm.head-status-sync, every
+                                 minute)
+  head-status autoland           land every live child whose branch
+                                 moved since its last landing: its
+                                 commits base..tip (no merges) replace
+                                 head's commits naming its ticket (the
+                                 head copy of a commit naming no ticket,
+                                 or another, gets ` (<TICKET>)`
+                                 appended), replayed in memory with
+                                 rerere after the rest of head, all
+                                 children in one move of head. Skipped
+                                 while head is mid-change (uncommitted
+                                 changes, a git operation) or a child
+                                 is mid-rebase. Same patches as head
+                                 has: only recorded. A conflict leaves
+                                 that child out and, once per child
+                                 tip, pings Rasmus on the child's row
+                                 (notify, class fail) and tells the
+                                 child's agent to resolve it on its
+                                 branch with rerere; it retries every
+                                 minute. A child whose slug names no
+                                 ticket can't land: one ping. State:
+                                 .landed-<head>.json (child -> its
+                                 tip landed, or the conflict). Its
+                                 first run on a head with commits of
+                                 its own records each child's tip as
+                                 landed and moves nothing.
   head-status restack            when head has in-base commits,
                                  orphans, hook fixes or an owed push:
                                  drop the in-base commits and the
@@ -24,100 +53,58 @@
                                  in memory onto base, or onto the
                                  merge-base when only orphans go, a
                                  pre-push hook's fix commit folded
-                                 into the commit before it (it counts
-                                 as that one, never an orphan)
-                                 (merge-tree; a conflict retried in a
-                                 scratch worktree with rerere, which
-                                 applies a resolution recorded
-                                 there); if it applies cleanly
-                                 and nobody is mid-change on head (no
-                                 uncommitted changes or git operation;
-                                 a busy head session never idles, so
-                                 as head-land it doesn't wait on
-                                 that), move head
-                                 (compare-and-swap), reset its
-                                 worktree, push with lease if it has
-                                 an upstream (a pre-push hook that
-                                 commits a fix and stops the push
+                                 into the commit before it (merge-tree;
+                                 a conflict retried in a scratch
+                                 worktree with rerere); if it applies
+                                 cleanly and nobody is mid-change on
+                                 head, move head (compare-and-swap),
+                                 reset its worktree, push with lease if
+                                 it has an upstream (a pre-push hook
+                                 that commits a fix and stops the push
                                  gets one more, the fix folded into
-                                 head's tip; a failed push is
-                                 retried every minute, NOT PUSHED
-                                 until it goes through), and `dev
-                                 restart` its running stack. Dropped
-                                 orphans stay reachable, undoable:
-                                 refs/restack/<head>/before (the old
-                                 tip) and refs/restack/<head>/<sha>
-                                 each, logged as `head-status restack
-                                 <head>: dropped <shas> (refs/restack/
-                                 <head>/)`. A conflict leaves head
-                                 alone and tells, once, the live child
-                                 whose ticket the commit names to
-                                 rebase its branch onto base with
-                                 rerere on and resolve it: the next
-                                 minute's restack replays that
-                                 resolution; a failed tell retries
-                                 next minute. IN BASE, STILL ON HEAD
-                                 says which it waits on.
-  head-status land <sha>         run in a child: land <sha>, prepared
-                                 on a branch off head's tip, onto
-                                 head. Refuses a commit whose subject
-                                 names no ticket, or a ticket no live
-                                 child owns (the restack would drop
-                                 it). Fast-forward, else replay its
-                                 commits onto head's current tip in
-                                 memory, then move head as restack
-                                 does. Queued: one per-head lock,
-                                 shared with restack, waited for up to
-                                 HEAD_LAND_WAIT (600) seconds. Refuses
-                                 a head worktree with uncommitted
-                                 changes or a git operation. Exits 1
-                                 on a conflict, naming head's tip and
-                                 the files to re-pick onto; a child's
-                                 second bounce in a row names the head
-                                 tickets it overlaps (HOTSPOT).
+                                 head's tip; a failed push is retried
+                                 every minute, NOT PUSHED until it goes
+                                 through), and `dev restart` its
+                                 running stack. Dropped orphans stay
+                                 reachable under refs/restack/<head>/
+                                 (`before`, the old tip, and each sha),
+                                 logged. A conflict leaves head alone
+                                 and, as autoland's, pings on the
+                                 owning child's row and tells its
+                                 agent; the next minute's restack
+                                 replays its rerere resolution.
 
 Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
                    that number (two match: error naming both)
-  stalled (any group), on-me, or a board section as `wt` names it:
-  in-progress (ip), owner-review (rd), shipping, prod-review (rp),
-  to-announce (ra), blocked (rb), snoozed (sz), paused     a group
+  on-head, not-on-head   children whose branch is, or isn't, landed
+  on-me, or a board section as `wt` names it: in-progress (ip),
+  owner-review (rd), shipping, prod-review (rp), to-announce (ra),
+  blocked (rb), snoozed (sz), paused     a group
   all              every live child, in overview order
   @area            children with a head commit scoped `type(area):`
   touches:<file>   children with a head commit touching a path that
                    contains <file>
 
-Overview groups, in order: WAITING ON YOU (asks, a child's ping,
-and OWNER REVIEW, the ship word's wait), then the board sections
-SHIPPING (with its date when snoozed to ship then), IN PROGRESS,
-PROD REVIEW, TO ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then IN BASE,
-STILL ON HEAD (commits base has, with the code restack's state: on a
-conflict, the child it told); HOOK FIXES ON HEAD, pre-push hook
-commits the restack folds; NOT PUSHED while origin's head is behind
-head's tip, with why the last push failed; HOTSPOT per child that
-bounced twice landing; REPORTS, children's tells to head not yet
-shown. Orphans get no line: the restack drops them. A child stays
-listed until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
-time in state, `[stalled: why]` past a stall limit (stalled rows lead
-their group; the `stalled` selector picks them), what it does.
+Overview: a header counting children on head and not, then groups in
+order: WAITING ON YOU (OWNER REVIEW, NEEDS FOCUS), then the board
+sections SHIPPING, IN PROGRESS (STALLED too), PROD REVIEW, TO
+ANNOUNCE, BLOCKED, SNOOZED, PAUSED; NOT ON HEAD, each child autoland
+couldn't land and why; then IN BASE, STILL ON HEAD (commits base has,
+with the restack's state); HOOK FIXES ON HEAD; NOT PUSHED while
+origin's head is behind head's tip. One line per child: ticket, PR,
+state (PR and CI, on head or not), time since it moved, what it
+does. A child stays listed until `wt done`/`wt cancel`.
 
 Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.children (child
 <TAB>head), the board <repo> and its .waiting/.snoozed/.blocked/
-.needsfocus/.registry files (wt), <repo>.pings (a child's pings,
-which notify writes instead of telling the head: each shows, newest
-in its row, until the child's session has a later prompt, tell or
-tool result; and its reports, the tells wt-tell keeps from its head:
-the newest on its card, unread ones under REPORTS until an overview
-outside `sync` shows them, one naming him in WAITING ON YOU), git
-(head commits by subject ticket; a commit is in
-base when none of its changed lines differ between base and head,
-which squash merges don't defeat), each child's newest session
-JSONL under ~/.claude/projects (last event,
-mid-turn, last `Status:` line), its .jrb/doc.md header, and one gh
-GraphQL call for all my PRs since the head began (outside `sync`,
-sync's answer while under PRS_AGE old). Head and base tips unmoved,
-the in-base verdicts come from .state-<head>.json. A child leaves the
-overview only on `wt done`/`wt cancel` (registry Done/Canceled).
+.needsfocus/.registry files (wt), git (head commits by subject
+ticket; a commit is in base when none of its changed lines differ
+between base and head, which squash merges don't defeat), each
+child's .jrb/doc.md header, and one gh GraphQL call for all my PRs
+since the head began (outside `sync`, sync's answer while under
+PRS_AGE old). Head and base tips unmoved, the in-base verdicts come
+from .state-<head>.json.
 
 `sync` writes `head-status --full all` of each head listed in
 <repo>.heads, for each repo in $WT_SYNC_REPOS (default: ~/.config/
@@ -129,18 +116,15 @@ sync then runs the repo's `jrb-hook <root> children <head>`, so the
 repo can mirror each child where it tracks work. Its stdin has one
 line per child with a worktree, `<ticket> TAB <workstream> TAB
 <worktree> TAB <title> TAB <state> TAB <held>`: the workstream id its doc
-header's `Workstream:` line names (`-`: none), so the repo can give
-each child a task there and write a move back into the header; the
-state is its group as a selector names it (waiting-on-you,
-shipping, in-progress, prod-review, to-announce, blocked, snoozed,
-paused), not-started for one in progress with no commit, PR or doc;
-held, what a `wt rb` child is blocked on (its .blocked worktree, PR
-or ticket; `-`: none); then one line per child `wt done`/`wt cancel`
-closed, `<ticket> TAB - TAB <worktree> TAB - TAB done|canceled TAB
--`. The hook's output and errors go to sync's stderr (the launchd
-job's log), each line `head-status children <head>: ...`.
-
-Stall limits: STALLS below (weekday time, as wt-cold counts it).
+header's `Workstream:` line names (`-`: none); the state is its group
+as a selector names it (waiting-on-you, shipping, in-progress,
+prod-review, to-announce, blocked, snoozed, paused), not-started for
+one in progress with no commit, PR or doc; held, what a `wt rb` child
+is blocked on (its .blocked worktree, PR or ticket; `-`: none); then
+one line per child `wt done`/`wt cancel` closed, `<ticket> TAB - TAB
+<worktree> TAB - TAB done|canceled TAB -`. The hook's output and
+errors go to sync's stderr (the launchd job's log), each line
+`head-status children <head>: ...`.
 """
 
 import concurrent.futures as cf
@@ -163,18 +147,7 @@ CONF = os.environ.get('LOCAL_CONFIG') or os.path.expanduser(
 NOW = time.time()
 PRS_AGE = 180  # seconds a sync's PR list stands in for gh
 M, H, D = 60, 3600, 86400
-# Signal -> (limit, why, next move). Tune here.
-STALLS = {
-    'hung': (30 * M, 'mid-turn, no events', 'look at its pane'),
-    'forgotten': (H, 'turn ended, no w8, not done', 'rebrief'),
-    'wait': (0, 'w8 past its deadline', 'tell it to check now'),
-    'ship': (H, 'shipping, no new step', 'check the ship queue'),
-    'merged': (H, 'merged, no check', '`wt rp` or `wt ra` in it'),
-    'stale': (D, 'unmoved', 'rebrief or park it'),
-    'ask': (D, 'ask unanswered', 'answer it'),
-}
 SAME = 0.4
-RESTING = {'SNOOZED', 'BLOCKED', 'PAUSED'}
 TICKET = re.compile(r'\b[A-Z][A-Z0-9]*-[0-9]+\b')
 SCOPE = re.compile(r'^(?:\[[^\]]*\]\s*)?[a-z]+\(([^)]+)\)')
 # A pre-push hook's fix commit (`style: prettier (pre-push)`): part of
@@ -189,8 +162,6 @@ SEL_GROUPS.update({'on-me': 'WAITING ON YOU', 'ip': 'IN PROGRESS',
                    'rd': 'WAITING ON YOU', 'rp': 'PROD REVIEW',
                    'ra': 'TO ANNOUNCE', 'rb': 'BLOCKED', 'sz': 'SNOOZED'})
 FOLDS = {'IN PROGRESS', 'BLOCKED', 'SNOOZED'}
-ASK_TO_ME = re.compile(r'\b(jrb|rasmus|ship word|your word|your call|'
-                       r'your ok|waits? (on|for) you)\b', re.I)
 
 
 def sh(*cmd, cwd=None, stdin=None, env=None):
@@ -569,80 +540,6 @@ def pr_by_ticket(allprs, slugs):
     return {t: p for t, (_, p) in best.items()}
 
 
-# --- the child's agent ------------------------------------------------
-
-def agent(path):
-    """Last event time, last user event (a prompt, a tell, a tool
-    result), mid-turn, and its last status line."""
-    d = os.path.join(os.path.expanduser('~/.claude/projects'),
-                     re.sub(r'[/.]', '-', path))
-    try:
-        fs = [os.path.join(d, e) for e in os.listdir(d)
-              if e.endswith('.jsonl')]
-    except OSError:
-        return None
-    if not fs:
-        return None
-    fn = max(fs, key=os.path.getmtime)
-    try:
-        with open(fn, 'rb') as fh:
-            off = max(0, os.path.getsize(fn) - 400000)
-            fh.seek(off)
-            raw = fh.read().decode('utf-8', 'replace').splitlines()[
-                1 if off else 0:]
-    except OSError:
-        return None
-    last, user, mid, texts = 0, 0, False, []
-    for ln in raw:
-        try:
-            e = json.loads(ln)
-        except ValueError:
-            continue
-        ts = iso_ts(e.get('timestamp') or '')
-        if ts:
-            last = max(last, ts)
-        typ, msg = e.get('type'), e.get('message') or {}
-        if typ == 'system' and e.get('subtype') in ('turn_duration',
-                                                    'stop_hook_summary'):
-            mid = False
-        elif typ == 'user' and not e.get('isMeta'):
-            user = max(user, ts or 0)
-            c = msg.get('content')
-            if isinstance(c, str) and c.startswith('[Request interrupted'):
-                mid = False
-            else:
-                mid = True
-                if isinstance(c, str):
-                    texts = []
-        elif typ == 'assistant':
-            for x in msg.get('content') or []:
-                if isinstance(x, dict) and x.get('type') == 'text':
-                    texts.append(x['text'])
-            if msg.get('stop_reason') == 'end_turn':
-                mid = False
-    status = ''
-    for t in reversed(texts):
-        for ln in reversed(t.splitlines()):
-            s = ln.strip().strip('*_` ')
-            if s.lower().startswith('status:'):
-                status = s
-                break
-        if status:
-            break
-    if not status:
-        for t in reversed(texts):
-            ls = [x.strip() for x in t.splitlines() if x.strip()]
-            if ls:
-                status = ls[-1]
-                break
-    ask = next((ln.strip().strip('*_` ') for t in reversed(texts[-2:])
-                for ln in reversed(t.splitlines())
-                if ln.strip().strip('*_` ').endswith('?')
-                and not ln.strip().startswith('>')), '')
-    return {'last': last or os.path.getmtime(fn), 'user': user, 'mid': mid,
-            'status': status, 'ask': ask}
-
-
 def doc_header(path):
     """(the child doc's head: title plus What/Try/Open, else its Now;
     the workstream id its `Workstream:` line names, else '')."""
@@ -690,78 +587,41 @@ def side(repo, name, col=0):
         CONF, 'worktrees', f'{repo}.{name}')) if len(r) > col}
 
 
-# --- judging ----------------------------------------------------------
-
 def judge(ch):
-    """(group, state, seconds in it, stall key, stall why) for one live
-    child. A stall annotates the child's row; it is no group."""
-    sec, pr, ag, w8 = ch['section'], ch['pr'], ch['agent'], ch['w8']
+    """(group, state, seconds since it moved) for one live child, from
+    its board row, PR and landing."""
+    sec, pr, w8 = ch['section'], ch['pr'], ch['w8']
     prs = f'#{pr["number"]}' if pr else ''
     st = pr['state'] if pr else None
     merged = iso_ts(pr.get('mergedAt') or '') if pr else None
     ci = ci_state(pr) if st == 'OPEN' else ''
-    idle = wk(ag['last']) if ag else None
-    moved = max([x for x in (ag and ag['last'], ch['last_commit'],
+    moved = max([x for x in (ch['last_commit'],
                              iso_ts((pr or {}).get('updatedAt') or ''))
                  if x] or [0])
-    flag = []
+    el = wk(moved) if moved else None
+    off = f', not on head: {ch["landed"]["why"]}' \
+        if ch['landed'].get('why') else ''
 
-    def stall(key, since, why=None):
-        el = wk(since) if since else None
-        if not flag and since and el >= STALLS[key][0]:
-            flag.append((key, f'{why or STALLS[key][1]} {ago(el)}'))
+    def out(group, state, t=el):
+        return group, ' '.join(f'{state}{off}'.split()), t
 
-    def out(group, state, el):
-        k, why = flag[0] if flag else (None, None)
-        return group, state.replace('  ', ' ').strip(), el, k, why
-
-    relay = ' '.join(x for x in (w8 and w8[3], ch['rest']) if x)
-    new = ch['new']
-    told = bool(new and ASK_TO_ME.search(f'{new[4]} {new[5]}'))
-    on_me = bool(ASK_TO_ME.search(relay)) or told or \
-        ch['rest'] == f'blocked on {ch["head"]}' or bool(ch['pings'])
-    if sec in RESTING and not on_me:
-        return out(sec, ch['rest'] or sec.lower(), idle)
-    if w8:
-        dl = datetime.strptime(w8[2], '%Y-%m-%dT%H:%M').timestamp() \
-            if re.match(r'\d{4}-\d\d-\d\dT\d\d:\d\d$', w8[2]) else None
-        if dl and dl <= NOW:
-            stall('wait', dl, 'w8 overdue')
-    if ag and ag['mid']:
-        stall('hung', ag['last'])
+    if sec in ('SNOOZED', 'BLOCKED', 'PAUSED'):
+        return out(sec, ch['rest'] or sec.lower())
     if sec in ('TO ANNOUNCE', 'PROD REVIEW'):
-        return out(sec, f'{prs} live', wk(merged) if merged else idle)
+        return out(sec, f'{prs} live', wk(merged) if merged else el)
     if st == 'MERGED':
-        stall('merged', merged)
         return out('SHIPPING', f'{prs} merged, deploying', wk(merged))
     if sec == 'SHIPPING' and ch['rest'].startswith('snoozed to '):
-        return out('SHIPPING', f'{prs} ships {ch["rest"][11:]}', idle)
+        return out('SHIPPING', f'{prs} ships {ch["rest"][11:]}')
     if sec == 'SHIPPING':
-        stall('ship', moved)
-        return out('SHIPPING', f'{prs} shipping {ci}', idle)
-    if w8 and not on_me:
-        return out('IN PROGRESS', f'w8: {w8[3]}', idle)
-    if ag and ag['mid'] and not ch['pings'] and not told:
-        return out('IN PROGRESS', f'{prs} {ci} working', idle)
-    text = ' '.join(x for x in (relay, ch['nf'], ag and ag['status'],
-                                ag and ag['ask']) if x)
-    asks = on_me or ch['nf'] or (ag and (ag['ask'] or ASK_TO_ME.search(text)))
-    ready = st == 'OPEN' and ci == 'green' and (
-        sec == 'OWNER REVIEW' or re.search(r'ship|ready', text, re.I))
-    if ready or asks or sec in ('NEEDS FOCUS', 'OWNER REVIEW'):
-        stall('ask', ag['last'] if ag else moved)
-        word = ready or sec == 'OWNER REVIEW' and not asks
-        say = f'{prs} {ci} ' + ('ship word?' if word else 'ask')
-        if ch['pings']:
-            say = f'{prs} {ci} ping {ch["pings"][-1][3]}: ' \
-                f'{ch["pings"][-1][5]}'
-        elif told:
-            say = f'{prs} {ci} report: {new[5]}'
-        return out('WAITING ON YOU', say, idle)
-    if ag:
-        stall('forgotten', ag['last'])
-    stall('stale', moved)
-    return out('IN PROGRESS', f'{prs} {ci}'.strip() or 'no PR', idle)
+        return out('SHIPPING', f'{prs} shipping {ci}')
+    if sec == 'OWNER REVIEW':
+        return out('WAITING ON YOU', f'{prs} {ci} ship word?')
+    if sec == 'NEEDS FOCUS':
+        return out('WAITING ON YOU', f'{prs} {ci} needs focus: {ch["nf"]}')
+    if w8:
+        return out('IN PROGRESS', f'w8: {w8[3]}')
+    return out('IN PROGRESS', f'{prs} {ci}'.strip() or 'no PR')
 
 
 def phase(ch):
@@ -861,10 +721,7 @@ def collect():
         reg = side(repo, 'registry')
         w8s, nfs = side(repo, 'waiting'), side(repo, 'needsfocus')
         snz, blk = side(repo, 'snoozed'), side(repo, 'blocked')
-        pings = [r for r in tsv(os.path.join(CONF, 'worktrees',
-                                             repo + '.pings'))
-                 if len(r) > 5 and r[1] == head and r[2].isdigit()]
-        rseen = int(read(cache_path(repo, f'.reports-{head}')) or 0)
+        landed = landings(repo, head)
         commits = gfut.result()
         allprs = pfut.result()
         bytk = name_tickets(commits, allprs)
@@ -886,33 +743,20 @@ def collect():
                       'held': held,
                       'nf': nfs[slug][2] if slug in nfs else '',
                       'head': head,
-                      'pings': sorted((r for r in pings if r[0] == slug
-                                       and r[3] != 'report'),
-                                      key=lambda r: int(r[2])),
-                      'report': max((r for r in pings if r[0] == slug
-                                     and r[3] == 'report'),
-                                    key=lambda r: int(r[2]), default=None),
+                      'landed': on_head(path, landed.get(slug)),
                       'commits': cs,
                       'last_commit': max((c['at'] for c in cs),
                                          default=0),
                       'subj': cs[-1]['subj'] if cs else ''}
-        afut = {t: ex.submit(agent, c['path']) for t, c in chs.items()
-                if c['disk']}
         hfut = {t: ex.submit(doc_header, c['path']) for t, c in chs.items()
                 if c['disk']}
         for t, c in chs.items():
-            c['agent'] = afut[t].result() if t in afut else None
             c['header'], c['workstream'] = hfut[t].result() \
                 if t in hfut else ([], '')
-            seen = c['agent']['user'] if c['agent'] else 0
-            c['pings'] = [r for r in c['pings'] if int(r[2]) > seen]
-            r = c['report']
-            c['new'] = r if r and int(r[2]) > rseen else None
     bypr = pr_by_ticket(allprs, {c['slug'] for c in chs.values()})
     for t, c in chs.items():
         c['pr'] = bypr.get(t)
-        c['group'], c['state'], c['for'], c['stall'], c['why'] = \
-            judge(c)
+        c['group'], c['state'], c['for'] = judge(c)
     return {'repo': repo, 'head': head, 'base': base, 'commits': commits,
             'chs': chs,
             'ended': {t: (os.path.join(root, '.worktrees', s), how)
@@ -924,9 +768,6 @@ def collect():
             'unpushed': owed_push(hpath, sh(
                 'git', '-C', hpath, 'branch', '--show-current').strip()),
             'pushmark': read(cache_path(repo, f'.push-{head}')),
-            'hotspots': {t: b for t, b in json.loads(read(cache_path(
-                repo, f'.bounces-{head}')) or '{}').items()
-                if b.get('n', 0) >= 2},
             'tickets': len([t for t in bytk if t])}
 
 
@@ -944,9 +785,8 @@ def cut(s, n=None):
 def row(c):
     pr = f'#{c["pr"]["number"]}' if c['pr'] else '-'
     state = re.sub(r'^#\d+\s*', '', c['state'])
-    why = f'  [stalled: {c["why"]}]' if c['stall'] else ''
     return cut(f' {c["ticket"]:<9} {pr:<6} {ago(c["for"]):>4}  {state}'
-               f'{why}  · {defang(what_of(c), c["ticket"])}')
+               f'  · {defang(what_of(c), c["ticket"])}')
 
 
 def layout(st):
@@ -954,9 +794,9 @@ def layout(st):
     out = []
     for g in GROUPS:
         rows = sorted((c for c in st['chs'].values() if c['group'] == g),
-                      key=lambda c: (not c['stall'], -(c['for'] or 0)))
+                      key=lambda c: -(c['for'] or 0))
         parked = {}
-        for c in [c for c in rows if g in FOLDS and not c['stall']
+        for c in [c for c in rows if g in FOLDS
                   and PARKED.match(c['state'])]:
             parked.setdefault(PARKED.match(c['state']).group(1),
                               []).append(c['ticket'])
@@ -982,8 +822,10 @@ def defang(text, own=None):
 
 def overview(st):
     chs = st['chs']
+    on = sum(bool(c['landed'].get('on')) for c in chs.values())
     print(f'{st["head"]}: {len(st["commits"])} commits on {st["base"]}, '
-          f'{st["tickets"]} tickets, {len(chs)} live children')
+          f'{st["tickets"]} tickets, {len(chs)} live children, {on} on '
+          f'head, {len(chs) - on} not')
     for g, rows, parked in layout(st):
         if not rows and not parked:
             continue
@@ -994,6 +836,12 @@ def overview(st):
             print(textwrap.fill(' '.join(ts), WIDTH,
                                 initial_indent=f' {k} ({len(ts)}): ',
                                 subsequent_indent='   '))
+    off = sorted((c for c in chs.values() if c['landed'].get('why')),
+                 key=lambda c: c['ticket'])
+    if off:
+        print('NOT ON HEAD')
+        for c in off:
+            print(cut(f' {c["ticket"]:<9} {c["landed"]["why"]}'))
     mark = st['mark'].split(' ', 2)
     if st['inbase']:
         why = mark[2] if mark[0] == 'conflict' and mark[1] == st['tip'] \
@@ -1011,44 +859,23 @@ def overview(st):
             else 'pushes within a minute'
         print(cut(f'NOT PUSHED: head {st["unpushed"][:11]} ahead of '
                   f'origin, {why}'))
-    for t, b in sorted(st['hotspots'].items()):
-        print(cut(f'HOTSPOT {t}: bounced {b["n"]}× landing, overlaps '
-                  f'{", ".join(b.get("overlaps") or []) or "no ticket"}: '
-                  'can\'t ship alone?'))
-    new = sorted((c for c in chs.values() if c['new']),
-                 key=lambda c: int(c['new'][2]))
-    if new:
-        print('REPORTS (children\'s tells to head, unread)')
-        for c in new:
-            r = c['new']
-            print(cut(f' {c["ticket"]:<9} {ago(NOW - int(r[2])):>4}  '
-                      f'{r[4]}: {r[5]}'))
-        if not os.environ.get('HEAD_STATUS_SYNC'):
-            write(cache_path(st['repo'], f'.reports-{st["head"]}'),
-                  str(int(NOW)))
 
 
 def card(st, c):
     with contextlib.redirect_stdout(io.StringIO()) as buf:
         card_body(st, c)
-    nxt = f', stalled: {c["why"]} → {STALLS[c["stall"]][2]}' \
-        if c['stall'] else ''
     print(f'## {c["ticket"]} {c["group"]}: {c["state"]} '
-          f'{ago(c["for"])}{nxt}  {c["slug"]}')
+          f'{ago(c["for"])}  {c["slug"]}')
     sys.stdout.write(defang(buf.getvalue(), c['ticket']))
 
 
 def card_body(st, c):
-    ag = c['agent']
     for ln in c['header'] or [what_of(c)]:
         print(f'  {cut(ln, 200)}')
-    if ag:
-        print(f'  agent: {"mid-turn" if ag["mid"] else "turn ended"}, '
-              f'last event {ago(NOW - ag["last"])} ago')
-        if ag['status']:
-            print(f'    {cut(ag["status"], 200)}')
-    elif not c['disk']:
-        print('  agent: no worktree on disk')
+    if not c['disk']:
+        print('  no worktree on disk')
+    ld = c['landed']
+    print(f'  head: {"landed " + ld["tip"][:11] if ld.get("on") else "not on head: " + (ld.get("why") or "not landed yet")}')
     pr = c['pr']
     if pr:
         print(f'  PR #{pr["number"]} {pr["state"].lower()}'
@@ -1056,20 +883,12 @@ def card_body(st, c):
               f'{", " + ci_state(pr) if pr["state"] == "OPEN" else ""}'
               f'{", merged " + pr["mergedAt"][:16] if pr["mergedAt"] else ""}'
               f': {pr["title"]}')
-    for r in c['pings'] + [c['report']] * bool(c['report']):
-        print(f'  {"ping " * (r[3] != "report")}{r[3]} '
-              f'{ago(NOW - int(r[2]))} ago: {cut(r[4] + ": " + r[5], 200)}')
     board_bits = [x for x in (c['section'] and f'board {c["section"]}',
                               c['w8'] and f'w8 until {c["w8"][2]}: '
                               f'{c["w8"][3]}', c['rest'],
                               c['nf'] and f'needs focus: {c["nf"]}') if x]
     if board_bits:
         print('  ' + ' · '.join(board_bits))
-    hot = st['hotspots'].get(c['ticket'])
-    if hot:
-        print(f'  hotspot: bounced {hot["n"]}× landing, overlaps '
-              f'{", ".join(hot.get("overlaps") or []) or "no ticket"}: '
-              "can't ship alone?")
     cs = c['commits']
     if cs:
         out = [x for x in cs if not x['inbase']]
@@ -1110,8 +929,9 @@ def select(st, sels):
     for s in [x.strip() for a in sels for x in a.split(',') if x.strip()]:
         if s.lower() == 'all':
             add(order(st))
-        elif s.lower() == 'stalled':
-            add(t for t, c in chs.items() if c['stall'])
+        elif s.lower() in ('on-head', 'not-on-head'):
+            add(t for t in order(st) if bool(chs[t]['landed'].get('on'))
+                == (s.lower() == 'on-head'))
         elif s.lower() in SEL_GROUPS:
             add(t for t, c in chs.items()
                 if c['group'] == SEL_GROUPS[s.lower()])
@@ -1204,19 +1024,18 @@ def sync_one(root, slug):
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status children: {slug}: hook failed',
               file=sys.stderr)
-    # Restack decides itself: orphans have no overview line.
-    p = subprocess.run([sys.executable, os.path.abspath(__file__),
-                        'restack'],
-                       cwd=os.path.join(root, '.worktrees', slug),
-                       capture_output=True, text=True)
-    if p.returncode:
-        print(f'head-status restack: {slug}: {p.stderr.strip()}',
-              file=sys.stderr)
-    elif p.stderr.strip():
-        print(p.stderr.strip(), file=sys.stderr)
+    for step in ('autoland', 'restack'):
+        p = subprocess.run([sys.executable, os.path.abspath(__file__),
+                            step],
+                           cwd=os.path.join(root, '.worktrees', slug),
+                           capture_output=True, text=True)
+        if p.returncode:
+            print(f'head-status {step}: {slug}: {p.stderr.strip()}',
+                  file=sys.stderr)
+        elif p.stderr.strip():
+            print(p.stderr.strip(), file=sys.stderr)
 
 
-LAND_WAIT = int(os.environ.get('HEAD_LAND_WAIT', 600))
 BUSY = ('rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'MERGE_HEAD',
         'REVERT_HEAD')
 
@@ -1227,7 +1046,9 @@ def replay(hpath, onto, commits, rerere=False):
     With rerere, a conflict gets a second try where rerere's recorded
     resolutions apply (rerere_tree). A commit left empty is dropped,
     as a rebase does; one already on tip is kept as is; a pre-push
-    hook's fix (HOOK_FIX) is folded into the commit before it."""
+    hook's fix (HOOK_FIX) is folded into the commit before it. A commit
+    with c['as'] (a ticket) whose subject names no ticket or another
+    gets ` (<as>)` appended to its subject."""
     meta = {}
     raw = sh('git', '-C', hpath, 'log', '--no-walk=unsorted', '--date=raw',
              '--format=%H%x00%P%x00%an%x00%ae%x00%ad%x00%B%x01',
@@ -1236,9 +1057,17 @@ def replay(hpath, onto, commits, rerere=False):
         f = rec.lstrip('\n').split('\x00', 5)
         if len(f) == 6:
             meta[f[0]] = f[1:]
+    for c in commits:
+        m = meta[c['sha']]
+        subj, nl, body = m[4].partition('\n')
+        if c.get('as') and ticket_of(subj) != c['as'] \
+                and not HOOK_FIX.search(subj):
+            m[4] = f'{subj} ({c["as"]}){nl}{body}'
+            c['tagged'] = True
     tip = onto
     for c in commits:
-        if meta[c['sha']][0] == tip and not HOOK_FIX.search(c['subj']):
+        if meta[c['sha']][0] == tip and not HOOK_FIX.search(c['subj']) \
+                and not c.get('tagged'):
             tip = c['sha']
             continue
         p = subprocess.run(['git', '-C', hpath, 'merge-tree', '--write-tree',
@@ -1256,7 +1085,7 @@ def replay(hpath, onto, commits, rerere=False):
         if tip != onto and HOOK_FIX.search(c['subj']):
             tip = fold(hpath, tip, tree)
             continue
-        _, name, email, date, msg = meta[c['sha']]
+        _, name, email, date, msg = meta[c['sha']][:5]
         tip = sh('git', '-C', hpath, 'commit-tree', tree, '-p', tip,
                  stdin=msg, env=dict(os.environ, GIT_AUTHOR_NAME=name,
                                      GIT_AUTHOR_EMAIL=email,
@@ -1309,42 +1138,190 @@ def rerere_tree(hpath, tip, c):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def tell_owner(root, repo, kids, head, base, bad):
-    """Tell the live child whose ticket bad names to resolve its
-    conflict with base in its own branch, recorded by rerere: its
-    slug, or None (no live child, or the tell failed)."""
+def flag_child(root, slug, key, what, tell):
+    """A landing or restack that a child's commit stops: a fail ping
+    on the child's row in Rasmus's inbox, and a tell to its agent,
+    which owns the fix."""
+    path = os.path.join(root, '.worktrees', slug)
+    env = dict(os.environ, NOTIFY_CLASS='fail', NOTIFY_CTX=slug,
+               NOTIFY_REF=key)
+    env.pop('TMUX_PANE', None)
+    for cmd in (['notify', slug, what], ['wt-tell', path, key, what, tell]):
+        try:
+            subprocess.run(cmd, cwd=path, env=env, capture_output=True,
+                           timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def resolve_msg(head, base, bad, why):
+    return (f'{why}: your commit {bad["short"]} "{bad["subj"]}" conflicts '
+            f'on head {head} ({" ".join(bad.get("files") or [])}). Code '
+            'lands your branch on head every minute; head has no agent, '
+            'nothing to tell it. Resolve it on your own branch: `git fetch '
+            f'&& git -c rerere.enabled=true rebase {base}`, and where it '
+            f'does not conflict there, in a scratch detached worktree off '
+            f'head\'s tip: `git -c rerere.enabled=true cherry-pick '
+            f'{bad["sha"][:11]}`, resolve, `git -c rerere.enabled=true '
+            'commit`, drop the worktree. rerere records the resolution and '
+            'the next minute replays head with it. One that never '
+            'reproduces is a head-status bug: put it on your doc\'s '
+            '`Open:` line.')
+
+
+def owner(root, repo, kids, bad):
+    """The live child whose ticket bad names, or None."""
     reg = side(repo, 'registry')
-    slug = next((s for s in kids if bad['ticket']
+    return next((s for s in kids if bad['ticket']
                  and ticket_of(s) == bad['ticket']
                  and (reg.get(s, [''] * 5) + [''] * 5)[4]
                  not in ('Done', 'Canceled')
                  and os.path.isdir(os.path.join(root, '.worktrees', s))),
                 None)
-    if not slug:
-        return None
-    files = ' '.join(bad.get('files') or [])
-    msg = (f'head-status restack: your commit {bad["short"]} '
-           f'"{bad["subj"]}" on head {head} conflicts with {base} '
-           f'({files}). It is yours to resolve, on your own branch: don\'t '
-           'report it to head or wt-tell it, and don\'t touch head; the '
-           'restack retries every minute by itself. `git fetch && git -c '
-           f'rerere.enabled=true rebase {base}`, resolve, test, `git '
-           'rebase --continue`: rerere records the resolution and the '
-           'next restack replays head with it, nothing else to do. If '
-           'your rebase does not hit that conflict, record it in a scratch '
-           f'detached worktree off {base}: `git -c rerere.enabled=true '
-           f'cherry-pick {bad["sha"][:11]}`, resolve, `git -c '
-           'rerere.enabled=true commit`, then drop the worktree. If that '
-           'cherry-pick applies cleanly too (the conflict is wrong), it '
-           'is a head-status bug for Rasmus: put it on your doc\'s `Open:` '
-           f'line (`Open: restack conflict {bad["short"]} does not '
-           'reproduce: <what you ran>`) and end with `Status: … · … · '
-           'jrb`, not a tell to head.')
-    p = subprocess.run(['wt-tell', os.path.join(root, '.worktrees', slug),
-                        f'restack:{head}:{bad["sha"][:11]}',
-                        f'restack conflict {bad["short"]}', msg],
-                       capture_output=True, text=True)
-    return slug if not p.returncode else None
+
+
+def landings(repo, head):
+    try:
+        return json.loads(read(cache_path(repo, f'.landed-{head}.json'))
+                          or '{}')
+    except ValueError:
+        return {}
+
+
+def child_tip(path):
+    """The child's branch tip, '' when path is no worktree of its own."""
+    if not os.path.isdir(path) or os.path.realpath(sh(
+            'git', '-C', path, 'rev-parse', '--show-toplevel').strip()) \
+            != os.path.realpath(path):
+        return ''
+    return sh('git', '-C', path, 'rev-parse', '-q', '--verify',
+              'HEAD').strip()
+
+
+def on_head(path, rec):
+    """{'on': its branch tip is landed, 'tip', 'why': what keeps it
+    off head}."""
+    rec = rec or {}
+    cur = child_tip(path)
+    if cur and rec.get('tip') == cur:
+        return {'on': True, 'tip': cur}
+    return {'on': False, 'why': rec.get('why') if rec.get('bad') == cur
+            else ''}
+
+
+def git_op(path):
+    gd = sh('git', '-C', path, 'rev-parse', '--absolute-git-dir').strip()
+    return bool(gd) and any(os.path.exists(os.path.join(gd, b))
+                            for b in BUSY)
+
+
+def log_of(hpath, rng):
+    cs = []
+    for ln in sh('git', '-C', hpath, 'log', '--reverse', '--no-merges',
+                 '--format=%H\x1f%s', rng).splitlines():
+        sha, subj = ln.split('\x1f', 1)
+        cs.append({'sha': sha, 'short': sha[:11], 'subj': subj,
+                   'ticket': ticket_of(subj)})
+    fold_tickets(cs)
+    return cs
+
+
+def pids(hpath, cs):
+    if not cs:
+        return []
+    out = sh('git', '-C', hpath, 'show', '--no-color', '--format=%H',
+             *[c['sha'] for c in cs])
+    return sorted(ln.split()[0] for ln in sh(
+        'git', '-C', hpath, 'patch-id', '--stable', stdin=out).splitlines())
+
+
+def autoland():
+    """Land each live child whose branch moved: its commits replace
+    head's for its ticket, all in one move of head (see the header)."""
+    root, repo, head, base, kids = locate()
+    hpath = os.path.join(root, '.worktrees', head)
+    branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
+    if not branch or busy(hpath):
+        return
+    fn = cache_path(repo, f'.landed-{head}.json')
+    was = landings(repo, head)
+    rec = {k: v for k, v in was.items() if k in kids}
+    live, _ = live_children(head, kids, board(repo), side(repo, 'registry'),
+                            [])
+    reg = side(repo, 'registry')
+    for slug in kids:
+        r = reg.get(slug, [''] * 5) + [''] * 5
+        if ticket_of(slug) or r[4] in ('Done', 'Canceled') or \
+                not os.path.isdir(os.path.join(root, '.worktrees', slug)):
+            continue
+        if rec.get(slug, {}).get('why') != 'no ticket':
+            flag_child(root, slug, f'land:{head}:{slug}:noticket',
+                       f'can\'t land on {head}: no ticket',
+                       f'head-status autoland: {slug} names no ticket, so '
+                       f'its commits can\'t land on head {head} (the '
+                       'restack drops a commit no live child\'s ticket '
+                       'names). `wt parent off` here if it is not head\'s.')
+            rec[slug] = {'why': 'no ticket', 'bad': ''}
+    old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+    if not os.path.exists(fn) and sh('git', '-C', hpath, 'rev-list', '-1',
+                                     f'{base}..{old}').strip():
+        for slug in live.values():
+            rec[slug] = {'tip': child_tip(os.path.join(root, '.worktrees',
+                                                       slug))}
+        write(fn, json.dumps(rec))
+        return
+    tip, moved = old, []
+    for t, slug in sorted(live.items()):
+        path = os.path.join(root, '.worktrees', slug)
+        cur = child_tip(path)
+        r = rec.get(slug, {})
+        if not cur or r.get('tip') == cur or git_op(path):
+            continue
+        mine_c = log_of(hpath, f'{base}..{cur}')
+        hc = log_of(hpath, f'{base}..{tip}')
+        theirs = [c for c in hc if c['ticket'] == t]
+        if pids(hpath, mine_c) == pids(hpath, theirs):
+            rec[slug] = {'tip': cur}
+            continue
+        first = next((i for i, c in enumerate(hc) if c['ticket'] == t),
+                     None)
+        if first is None:
+            onto, rest = tip, []
+        else:
+            onto = sh('git', '-C', hpath, 'rev-parse',
+                      f'{hc[first]["sha"]}^').strip()
+            rest = [c for c in hc[first:] if c['ticket'] != t]
+        for c in mine_c:
+            c['as'] = t
+        new, bad = replay(hpath, onto, rest + mine_c, rerere=True)
+        if bad:
+            why = (f'conflict in {bad["short"]} "{cut(bad["subj"], 60)}": '
+                   f'{" ".join(bad.get("files") or [])}')
+            if r.get('bad') != cur:
+                flag_child(root, slug, f'land:{head}:{cur[:11]}',
+                           f'not landed on {head}: {why}',
+                           resolve_msg(head, base, bad,
+                                       'head-status autoland'))
+            rec[slug] = {'tip': r.get('tip'), 'bad': cur, 'why': why}
+            continue
+        tip = new
+        moved.append(slug)
+        rec[slug] = {'tip': cur}
+    if tip != old:
+        with head_lock(repo, head, 0) as got:
+            note = None
+            if got and not busy(hpath) and sh(
+                    'git', '-C', hpath, 'rev-parse', 'HEAD').strip() == old:
+                note = move_head(hpath, branch, old, tip,
+                                 'head-status autoland')
+        if note is None:
+            for slug in moved:
+                rec[slug] = was.get(slug, {})
+        else:
+            print(f'head-status autoland {head}: landed '
+                  f'{" ".join(moved)}{note}', file=sys.stderr)
+    if rec != was:
+        write(fn, json.dumps(rec))
 
 
 def dev_session(hpath):
@@ -1397,7 +1374,7 @@ def restack():
         return
     with head_lock(repo, head, 0) as got:
         if not got:
-            write(mark, 'skipped (a head-land holds the lock), retries '
+            write(mark, 'skipped (autoland holds the lock), retries '
                   'every minute')
             return
         if sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip() != old:
@@ -1409,15 +1386,14 @@ def restack():
             sh('git', '-C', hpath, 'merge-base', base, old).strip()
         new, bad = replay(hpath, onto, keep, rerere=True)
         if bad:
-            told = f'(conflict in {bad["short"]}, told)'
-            if read(mark) == f'conflict {old} waits on {bad["ticket"]} ' \
-                    f'{told}' or tell_owner(root, repo, kids, head, base,
-                                           bad):
-                why = f'waits on {bad["ticket"]} {told}'
-            else:
-                why = (f'waits on {bad["ticket"]} (conflict in '
-                       f'{bad["short"]}, tell failed, retries every '
-                       'minute)')
+            why = f'waits on {bad["ticket"]} (conflict in {bad["short"]})'
+            slug = owner(root, repo, kids, bad)
+            if slug and not read(mark).startswith(f'conflict {old} '):
+                flag_child(root, slug, f'restack:{head}:{bad["sha"][:11]}',
+                           f'head {head} restack conflict in '
+                           f'{bad["short"]}',
+                           resolve_msg(head, base, bad,
+                                       'head-status restack'))
             write(mark, f'conflict {old} {why}')
             return
         dropped = [c for c in commits if c['sha'] in orph]
@@ -1450,7 +1426,7 @@ def busy(hpath):
 
 @contextlib.contextmanager
 def head_lock(repo, head, wait):
-    """The per-head lock head-land and restack share: yields whether
+    """The per-head lock autoland and restack share: yields whether
     it was taken within `wait` seconds."""
     fn = cache_path(repo, f'.lock-{head}')
     os.makedirs(os.path.dirname(fn), exist_ok=True)
@@ -1552,103 +1528,6 @@ def push(hpath, branch):
     return ', push failed'
 
 
-def land(ref):
-    """Land a child's sha, prepared on a branch off head's tip, onto
-    head: fast-forward, else replay its commits onto head's current
-    tip. A conflict exits 1 naming head's tip and the files, counting
-    the child's bounces; the second names the head tickets it
-    overlaps."""
-    root, repo, head, base, kids = locate()
-    hpath = os.path.join(root, '.worktrees', head)
-    slug = os.path.basename(sh('git', 'rev-parse',
-                               '--show-toplevel').strip())
-    ticket = ticket_of(slug) if slug != head else None
-    sha = sh('git', 'rev-parse', '-q', '--verify',
-             f'{ref}^{{commit}}').strip()
-    if not sha:
-        sys.exit(f'head-land: {ref} is no commit')
-    branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
-    if not branch:
-        sys.exit(f'head-land: {head} is on no branch')
-    with head_lock(repo, head, LAND_WAIT) as got:
-        if not got:
-            sys.exit(f'head-land: {head} stayed locked {LAND_WAIT}s, '
-                     'retry')
-        why = busy(hpath)
-        if why:
-            sys.exit(f'head-land: {head} has {why}: head left alone, '
-                     'retry once it is clean')
-        old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
-        if not subprocess.run(['git', 'merge-base', '--is-ancestor', sha,
-                               old]).returncode:
-            print(f'already on head: {old[:11]}')
-            return
-        mb = sh('git', 'merge-base', sha, old).strip()
-        cs = [{'sha': ln[:40], 'short': ln[:11], 'subj': ln[41:]}
-              for ln in sh('git', 'log', '--reverse', '--no-merges',
-                           '--format=%H %s', f'{mb}..{sha}'
-                           ).splitlines()]
-        for c in cs:
-            c['ticket'] = ticket_of(c['subj'])
-        fold_tickets(cs)
-        bare = [c for c in cs if not c['ticket']]
-        if bare:
-            sys.exit('head-land: no ticket in '
-                     + ', '.join(f'{c["short"]} "{c["subj"]}"'
-                                 for c in bare)
-                     + ': name the ticket that ships it in the subject, '
-                     'head left alone')
-        tks = {c['ticket'] for c in cs}
-        live, _ = live_children(head, kids, board(repo),
-                                side(repo, 'registry'), tks)
-        lost = tks - set(live)
-        if lost:
-            bypr = pr_by_ticket(prs(root, head_since(hpath, base)) or [],
-                                set(live.values()))
-            lost = {t for t in lost
-                    if (bypr.get(t) or {}).get('state') != 'OPEN'}
-        if lost:
-            sys.exit(f'head-land: no live child owns {", ".join(sorted(lost))}'
-                     ': the restack would drop it a minute later; name a '
-                     'live child\'s ticket, head left alone')
-        if mb == old:
-            new = sha
-        else:
-            new, bad = replay(hpath, old, cs)
-            if bad:
-                bounce(repo, head, ticket, hpath, base, old, bad)
-                sys.exit(1)
-        note = move_head(hpath, branch, old, new, f'head-land {slug}')
-        if note is None:
-            sys.exit(f'head-land: {head} moved meanwhile, retry')
-    fn = cache_path(repo, f'.bounces-{head}')
-    bs = json.loads(read(fn) or '{}')
-    if bs.pop(ticket, None):
-        write(fn, json.dumps(bs))
-    print(f'landed {new[:11]} on {head}{note}')
-
-
-def bounce(repo, head, ticket, hpath, base, tip, bad):
-    files = bad.get('files') or []
-    print(f'conflict: {bad["short"]} {bad["subj"]}', file=sys.stderr)
-    print(f'head is now {tip}: re-pick onto it', file=sys.stderr)
-    print('files: ' + ' '.join(files), file=sys.stderr)
-    if not ticket:
-        return
-    fn = cache_path(repo, f'.bounces-{head}')
-    bs = json.loads(read(fn) or '{}')
-    b = bs.setdefault(ticket, {'n': 0})
-    b['n'] += 1
-    if b['n'] >= 2:
-        subj = sh('git', '-C', hpath, 'log', '--format=%s',
-                  f'{base}..{tip}', '--', *files).splitlines()
-        ts = sorted({t for t in map(ticket_of, subj) if t and t != ticket})
-        b['overlaps'] = ts
-        print(f'hotspot: can\'t-ship-alone? overlaps '
-              f'{", ".join(ts) or "no ticket"}', file=sys.stderr)
-    write(fn, json.dumps(bs))
-
-
 def sync():
     repos = os.environ.get('WT_SYNC_REPOS')
     if repos is None:
@@ -1698,8 +1577,8 @@ def main():
     if args == ['restack']:
         restack()
         return
-    if len(args) == 2 and args[0] == 'land':
-        land(args[1])
+    if args == ['autoland']:
+        autoland()
         return
     full, refs = '--full' in args, '--refs' in args
     args = [a for a in args if a not in ('--full', '--refs')]

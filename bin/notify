@@ -42,34 +42,6 @@ case "$_here" in
     ;;
 esac
 
-# A head's child (`wt head`): its ping is the head's, not mine, and
-# reaches it through `head-status`, never as a tell (a head with 140
-# children got 532 of those, RAS-182). One row per child and class
-# in <repo>.pings (child head epoch class title message), the newest,
-# for 14 days; head-status shows it until the child's session moves
-# past it. An fyi needs nothing, so none. Not env (machine-wide:
-# mine), stalled (head-status marks the row itself) or step; and mine
-# as before when the head's worktree is gone.
-case "$_class:${NOTIFY_NO_HEAD:-}" in env:*|stalled:*|step:*|*:1) ;; *)
-  _head="$(awk -F '\t' -v s="${_wt:-}" '$1 == s { h = $2 } END { print h }' \
-    "$_cfg/worktrees/${_repo##*/}.children" 2>/dev/null)"
-  if [ -n "${_wt:-}" ] && [ -n "$_head" ] \
-    && [ -d "$_repo/.worktrees/$_head" ]; then
-    [ "$_class" = fyi ] && exit 0
-    _pf="$_cfg/worktrees/${_repo##*/}.pings"
-    _one() { printf '%s' "$1" | tr '\t\r\n' '   '; }
-    _now="$(date +%s)"
-    { awk -F '\t' -v s="$_wt" -v c="${_class:-ping}" \
-        -v old="$((_now - 1209600))" '!($1 == s && $4 == c) && $3 >= old' \
-        "$_pf" 2>/dev/null
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_wt" "$_head" "$_now" \
-        "${_class:-ping}" "$(_one "$_title")" "$(_one "$_msg")"
-    } > "$_pf.$$" && mv "$_pf.$$" "$_pf"
-    exit 0
-  fi
-  ;;
-esac
-
 # The place to jump back to: the calling tmux pane (id +
 # session:window.pane), else the cwd basename.
 if [ -n "$TMUX_PANE" ]; then

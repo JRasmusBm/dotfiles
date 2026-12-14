@@ -2,12 +2,11 @@
 # SessionStart hook (startup, resume, clear, compact): a session in a
 # head branch's worktree (one listed in $LOCAL_CONFIG/worktrees/
 # <repo>.heads, as `wt head` writes it) learns it is on a head before
-# its first step: load the head-branch skill, take state from
-# head-status. It gets the head-status overview with it: the M-w cache
+# its first step: load the head-branch skill. It gets the head-status overview with it: the M-w cache
 # head-status-sync writes every minute, with its age, or a live run
 # (8s at most) when there is none. A session in a head's child
-# (<repo>.children) is told to run the head-child skill, where the
-# head's rules for it live (RAS-195). Elsewhere it prints nothing.
+# (<repo>.children) is told to run the head-child skill: how its
+# branch lands on head (RAS-195). Elsewhere it prints nothing.
 cwd=$(jq -r '.cwd // empty' 2>/dev/null)
 top=$(git -C "${cwd:-.}" rev-parse --show-toplevel 2>/dev/null) || exit 0
 case "$top" in */.worktrees/*) ;; *) exit 0 ;; esac
@@ -24,8 +23,8 @@ if ! grep -qxF "$slug" "$conf/worktrees/$repo.heads" 2>/dev/null; then
   exit 0
 fi
 
-echo "This worktree is a head branch: load the head-branch skill; state" \
-  "comes from head-status, never the ledger or git log."
+echo "This worktree is a head branch: load the head-branch skill; code" \
+  "lands on it, head-status says what is on it."
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/head-status/$repo/$slug"
 if test -s "$cache"; then
   echo "head-status overview, $(( ($(date +%s) - $(stat -f %m "$cache")) \

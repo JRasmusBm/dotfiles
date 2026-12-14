@@ -206,7 +206,6 @@ def hold(root, key, ping, prompt, frm=''):
     keep({'t': int(time.time()), 'kind': 'tell', 'root': root,
           'key': key, 'ping': ping, 'prompt': prompt, 'from': frm,
           'sid': os.environ.get('WT_TELL_SID', ''),
-          'turn': os.environ.get('WT_TELL_TURN', ''),
           'by': os.environ.get('CLAUDE_MSG_FROM', '')})
     print(f'held: {os.path.basename(root)} is quiet; '
           '`wt quiet off` delivers it')
@@ -261,7 +260,7 @@ def deliver(pick=None):
         env = dict(os.environ, WT_TELL_FROM=r.get('from', ''),
                    CLAUDE_MSG_FROM=r.get('by', ''),
                    WT_QUIET_SEND='1' if pick else '')
-        for k in ('sid', 'turn'):
+        for k in ('sid',):
             v = r.get(k)
             if v:
                 env['WT_TELL_' + k.upper()] = v

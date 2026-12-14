@@ -1,8 +1,8 @@
 # Picking up a ticket
 
-- On a head branch (the session start says so)? The head-branch
-  skill and `head-status` replace this node: its state never comes
-  from the doc's ledger or git log.
+- On a head branch (the session start says so)? Nothing to pick up:
+  code lands on it (the head-branch skill), and `head-status` says
+  what is on it.
 - What is the problem, who has it, and why now? Can I say it in my
   own words, with the numbers?
 - Where are we going: the team's priorities, the project, recent

@@ -3,7 +3,8 @@
 # tests/notify-row.sh [BIN] — RAS-47: a multi-line `notify` writes one
 # inbox row (RAS-117: even with LOCAL_CONFIG unset), and the readers (`notif`, `notif-depth`, `wt-cold --ping`)
 # skip a line too short to be a row instead of crashing. RAS-134: a
-# snoozed worktree's fyi is muted, its ask wakes it and lands. Nothing real
+# snoozed worktree's fyi is muted, its ask wakes it and lands; a
+# head's child pings me like any unit. Nothing real
 # is touched: LOCAL_CONFIG and the one board repo are a temp dir, and
 # tmux, the toast and Linear are fakes first on PATH. BIN defaults to
 # this checkout's bin/.
@@ -98,27 +99,15 @@ check 'back in the section it came from' \
     "$LOCAL_CONFIG/worktrees/app")" = "# IN PROGRESS"'
 check 'its agent is not told' '! grep -q "^wt-tell" "$FAKE/calls"'
 
-echo '# a head child (RAS-182)'
+echo '# a head child: its pings are mine like any unit'
 for b in c h; do git -C "$_t/app" worktree add -q -b "$b" \
   "$_t/app/.worktrees/$b"; done
 printf 'c\th\n' > "$LOCAL_CONFIG/worktrees/app.children"
-_pings="$LOCAL_CONFIG/worktrees/app.pings"
 : > "$_inbox"; : > "$FAKE/calls"
 (cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=blocked notify t 'which one?')
-(cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=blocked notify t 'this one?')
-(cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=fail notify t 'red')
-check 'its pings are kept for head-status, newest per class' \
-  'test "$(cut -f1,2,4,6 "$_pings" | tr "\t\n" ",;")" = \
-   "c,h,blocked,this one?;c,h,fail,red;"'
-check 'the head is not told' '! grep -q "^wt-tell" "$FAKE/calls"'
-check 'and they stay out of my inbox' '! grep -q "one?\|red" "$_inbox"'
-(cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=fyi notify t 'done')
-check 'an fyi is dropped' '! grep -q done "$_pings" "$_inbox"'
-(cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=env notify t 'VPN down')
-check 'its env ping is mine' 'grep -q "VPN down" "$_inbox"'
-rm -rf "$_t/app/.worktrees/h"
-(cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=blocked notify t 'gone?')
-check 'head gone: its ask is mine' 'grep -q "gone?" "$_inbox"'
+check 'its ask lands in my inbox' 'grep -q "which one?" "$_inbox"'
+check 'no pings file for a head' \
+  '! test -e "$LOCAL_CONFIG/worktrees/app.pings"'
 
 test "$_fail" = 0 || cat "$_t/err"
 exit "$_fail"

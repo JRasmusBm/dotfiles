@@ -12,12 +12,13 @@
 # once Claude is up and keeps the session open until then: exit 0,
 # though not yet told, so the caller stops retrying. A worktree no
 # chat ran in: the chat that made it (<repo>.creators) is told
-# instead, else a fresh chat starts there with the tell as its prompt;
-# a head's child is never rerouted to its head, and a child's own tell
-# to its head is a report row head-status shows. WT_TELL_SID names
-# the chat instead (a main checkout's: there `--continue` opens the
-# wrong one, so without a sid it gets the ping below; a chat whose
-# checkout is gone gets it too). Reviving and
+# instead (never a head's chat), else a fresh chat starts there with
+# the tell as its prompt. A head (<repo>.heads) is never told: code
+# lands on it, so a tell to one (bar its own w8 keys) prints `not
+# sent` and exits 0. WT_TELL_SID names the chat instead (a main
+# checkout's: there `--continue` opens the wrong one, so without a
+# sid it gets the ping below; a chat whose checkout is gone gets it
+# too). Reviving and
 # telling both wait their turn in `run-slot` (room on the Mac, tells
 # first); a queued one is run from there once there is room. A
 # worktree that is gone (or WT_TELL_NO_REVIVE set): not delivered,
@@ -185,36 +186,17 @@ _from="${WT_TELL_FROM-${TMUX_PANE:-}}"
 _send="${WT_QUIET_SEND:-}"
 unset WT_QUIET_SEND
 unset RUN_SLOT_PENDING WT_TELL_FROM
-# A head's child telling its head takes no turn there: its report is a
-# row in <repo>.pings (class report, the newest per child) that
-# head-status shows on the head's next run, as notify does with a
-# child's ping. The sender is the pane's worktree (else the cwd's).
-# w8 keys and WT_TELL_TURN=1 (an ask the head must answer now) still
-# tell; a hand relay's `-` key from the child does not.
-_report() {
-  case "$_key:${WT_TELL_TURN:-}" in w8:*|w8over:*|*:1) return 1 ;;
-  esac
-  _wd="$PWD"
-  test -z "$_from" || _wd="$(tmux display-message -p -t "$_from" \
-    '#{pane_current_path}' 2>/dev/null || echo "$PWD")"
-  case "$_wd" in */.worktrees/?*) ;; *) return 1 ;; esac
-  _ch="${_wd#*/.worktrees/}" _ch="${_ch%%/*}"
-  _cf="$LOCAL_CONFIG/worktrees/$_repo"
-  awk -F '\t' -v s="$_slug" '$1 == s { f = 1 } END { exit !f }' \
-    "$_cf.heads" 2>/dev/null || return 1
-  awk -F '\t' -v c="$_ch" -v h="$_slug" '$1 == c && $2 == h { f = 1 }
-    END { exit !f }' "$_cf.children" 2>/dev/null || return 1
-  _one() { printf '%s' "$1" | tr '\t\r\n' '   '; }
-  _now="$(date +%s)"
-  { awk -F '\t' -v s="$_ch" -v old="$((_now - 1209600))" \
-      '!($1 == s && $4 == "report") && $3 >= old' "$_cf.pings" 2>/dev/null
-    printf '%s\t%s\t%s\treport\t%s\t%s\n' "$_ch" "$_slug" "$_now" \
-      "$(_one "${_msg:-$_key}")" "$(_one "$_prompt")"
-  } > "$_cf.pings.$$" && mv "$_cf.pings.$$" "$_cf.pings"
-  echo "not told: $_slug is your head; head-status shows your report" \
-    "on its next run (WT_TELL_TURN=1 if it must answer now)" >&2
+_is_head() {
+  awk -F '\t' -v s="$1" '$1 == s { f = 1 } END { exit !f }' \
+    "$LOCAL_CONFIG/worktrees/$_repo.heads" 2>/dev/null
 }
-test -n "$_pending" || ! _report || exit 0
+case "$_key" in w8:*|w8over:*) ;; *)
+  if _is_head "$_slug"; then
+    echo "not sent: $_slug is a head: code lands on it (head-status" \
+      "restack), nothing tells it; ping Rasmus with notify instead" >&2
+    exit 0
+  fi ;;
+esac
 _why=""
 case "$_key" in
   w8:*|w8over:*)
@@ -318,14 +300,13 @@ _chatless() {
   done
 }
 if test -n "$_revive" && test -z "$_sid" && _chatless; then
-  # A head's child (<repo>.children): never its head, which sees it
-  # through head-status, not tells (each one a turn that does
-  # nothing; one to the head's first chat id resumed it beside the
-  # live one). A fresh chat here takes it.
   _cr="$(awk -F '\t' -v s="$_slug" '$1 == s { c = $2 } END { print c }' \
     "$LOCAL_CONFIG/worktrees/$_repo.creators" 2>/dev/null)"
-  ! awk -F '\t' -v s="$_slug" '$1 == s { f = 1 } END { exit !f }' \
-    "$LOCAL_CONFIG/worktrees/$_repo.children" 2>/dev/null || _cr=""
+  _crd="$(claude-pane cwd "$_cr" 2>/dev/null)"
+  case "$_crd" in */.worktrees/?*)
+    _crd="${_crd#*/.worktrees/}"
+    ! _is_head "${_crd%%/*}" || _cr="" ;;
+  esac
   if test -n "$_cr" && { claude-pane "$_cr" >/dev/null 2>&1 \
     || test -d "$(claude-pane cwd "$_cr" 2>/dev/null)"; }; then
     RUN_SLOT_PENDING="$_pending" WT_TELL_SID="$_cr" exec wt-tell \

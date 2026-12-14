@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # tests/head-status.sh [BIN] — `head-status` sorts a head's children
-# into groups from the board, the children's sessions and one gh call;
+# into groups from the board, git and one gh call;
 # a commit squash-merged into base counts as in base; selectors pick
 # cards; sync restacks in code (drops in-base commits and orphans, a
 # commit no child or open PR carries, under refs/restack/, skips a
@@ -68,7 +68,7 @@ for s in abc-3-ready abc-5-live abc-6-hung abc-7-done abc-8-merged \
 done
 printf '# ABC-3: the ready one\nWhat: shows a ready thing\nWorkstream: W9\n' \
   > "$_r/.worktrees/abc-3-ready/.jrb/doc.md"
-printf '%s\n' '# P0' feat/me/abc-3-ready feat/me/abc-6-hung \
+printf '%s\n' '# OWNER REVIEW' feat/me/abc-3-ready '# P0' feat/me/abc-6-hung \
   feat/me/abc-8-merged feat/me/abc-20-fresh '# PROD REVIEW' feat/me/abc-5-live \
   '# TO ANNOUNCE' feat/me/abc-9-announce '# SHIPPING' \
   feat/me/abc-10-ships '# BLOCKED' feat/me/abc-21-held > "$_w/app"
@@ -78,20 +78,9 @@ printf 'abc-10-ships\tfeat/me/abc-10-ships\t2099-01-02T08:00\tSHIPPING\n' \
 printf 'abc-7-done\tfeat/me/abc-7-done\tdeadbeef\t2026-12-01\tDone\n' \
   > "$_w/app.registry"
 
-jsonl() {
-  _d="$HOME/.claude/projects/$(printf '%s' "$_r/.worktrees/$1" |
-    tr '/.' '--')"
-  mkdir -p "$_d"
-  printf '%s\n' "$2" > "$_d/s.jsonl"
-}
 _old="$(date -u -v-4d +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null ||
   date -u -d '4 days ago' +%Y-%m-%dT%H:%M:%S.000Z)"
 export OLD="$_old"
-_now="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
-jsonl abc-3-ready '{"type":"user","timestamp":"'"$_now"'","message":{"content":"go"}}
-{"type":"assistant","timestamp":"'"$_now"'","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"Done.\nStatus: ready · ship word · jrb"}]}}'
-jsonl abc-6-hung '{"type":"user","timestamp":"'"$_old"'","message":{"content":"go"}}
-{"type":"assistant","timestamp":"'"$_old"'","message":{"stop_reason":"tool_use","content":[{"type":"tool_use"}]}}'
 
 cat > "$FAKE/bin/gh" <<'EOF'
 #!/bin/sh
@@ -142,11 +131,13 @@ check 'snoozed under SHIPPING: its ship date' \
   'grp SHIPPING | grep -q "ABC-10 .*ships 2099-01-02T08:00"'
 check 'ABC-5 on the board in PROD REVIEW' \
   'grp "PROD REVIEW" | grep -q "ABC-5 .*#12"'
-check 'ABC-6 mid-turn 4 days: IN PROGRESS, annotated stalled' \
-  'grp "IN PROGRESS" | grep -q "ABC-6 .*working  \[stalled: mid-turn"'
-check 'merged, in neither rp nor ra: SHIPPING, annotated stalled' \
-  'grp SHIPPING | grep -q "ABC-8 .*\[stalled: merged, no check"'
-check 'no STALLED group' '! grep -q "^STALLED" "$_t/out"'
+check 'ABC-6: IN PROGRESS from its board row, no stall of its agent' \
+  'grp "IN PROGRESS" | grep -q "ABC-6 .*no PR" && ! grep -q stalled "$_t/out"'
+check 'merged, in neither rp nor ra: SHIPPING' \
+  'grp SHIPPING | grep -q "ABC-8 .*merged, deploying"'
+check 'no STALLED group, no REPORTS' '! grep -q "^STALLED\|^REPORTS" "$_t/out"'
+check 'header counts on head and not' \
+  'head -1 "$_t/out" | grep -q "0 on head, [0-9]* not$"'
 check 'ABC-9 on the board in TO ANNOUNCE' \
   'grp "TO ANNOUNCE" | grep -q "ABC-9 .*#9"'
 check 'wt done child is gone' '! grep -q ABC-7 "$_t/out"'
@@ -163,8 +154,6 @@ check 'the head ticket is no child' '! grep -q "ABC-1 " "$_t/out"'
 head-status abc-3 > "$_t/card" 2>&1
 check 'card header from the doc' \
   'grep -q "What: shows a ready thing" "$_t/card"'
-check 'card carries the Status line' \
-  'grep -q "Status: ready · ship word · jrb" "$_t/card"'
 check 'card shows the PR and CI' 'grep -q "PR #3 open draft, green" "$_t/card"'
 check 'no overview without --full' '! grep -q "^SHIPPING" "$_t/card"'
 head-status 3 > "$_t/amb" 2>&1 && _rc=0 || _rc=$?
@@ -172,7 +161,7 @@ check 'bare 3 is ambiguous, naming both' \
   'test "$_rc" != 0 && grep -q "ABC-3" "$_t/amb" && grep -q "XYZ-3" "$_t/amb"'
 head-status 6 > "$_t/six" 2>&1
 check 'bare 6 resolves to ABC-6' 'grep -q "^## ABC-6" "$_t/six"'
-head-status stalled,rd > "$_t/grp" 2>&1
+head-status ip,rd > "$_t/grp" 2>&1
 check 'group selectors, comma-joined, wt short forms' \
   'grep -q "^## ABC-6" "$_t/grp" && grep -q "^## ABC-3" "$_t/grp"'
 head-status prod-review to-announce > "$_t/sec" 2>&1
@@ -183,42 +172,6 @@ head-status @beta touches:f.txt > "$_t/at" 2>&1
 check '@area and touches:' \
   'grep -q "^## ABC-3" "$_t/at" && grep -q "^## ABC-6" "$_t/at" &&
    test "$(grep -c "^## " "$_t/at")" = 2'
-printf 'abc-6-hung\tabc-1-head\t%s\tblocked\tClaude: x\tneeds permission
-abc-3-ready\tabc-1-head\t1000\tfail\tClaude: x\tseen already
-abc-3-ready\tother-head\t%s\tfail\tClaude: x\tanother head\n' \
-  "$(date +%s)" "$(date +%s)" > "$_w/app.pings"
-head-status > "$_t/ping" 2>&1
-head-status abc-6 > "$_t/pingc" 2>&1
-check "a child's ping waits on the head, even mid-turn" \
-  'awk "/^[A-Z]/ { on = index(\$0, \"WAITING ON YOU\") == 1 } on" \
-   "$_t/ping" | grep -q "ABC-6 .*ping blocked: needs permission"'
-check 'and its card shows it' \
-  'grep -q "ping blocked .* ago: Claude: x: needs permission" "$_t/pingc"'
-check "one its session moved past, or another head's, is gone" \
-  '! grep -q "seen already\|another head" "$_t/ping"'
-rm "$_w/app.pings"
-printf 'abc-6-hung\tabc-1-head\t%s\treport\tdone\tgreen, jrb tries it
-abc-5-live\tabc-1-head\t%s\treport\tlive\tdeployed fine\n' \
-  "$(date +%s)" "$(date +%s)" > "$_w/app.pings"
-HEAD_STATUS_SYNC=1 head-status > "$_t/rep0" 2>&1
-head-status > "$_t/rep1" 2>&1
-head-status > "$_t/rep2" 2>&1
-head-status abc-5 > "$_t/repc" 2>&1
-check "a child's report to head shows under REPORTS" \
-  'awk "/^[A-Z]/ { on = index(\$0, \"REPORTS\") == 1 } on" "$_t/rep1" \
-   | grep -q "ABC-5 .*live: deployed fine"'
-check 'one naming him waits on the head, even mid-turn' \
-  'awk "/^[A-Z]/ { on = index(\$0, \"WAITING ON YOU\") == 1 } on" \
-   "$_t/rep1" | grep -q "ABC-6 .*report: green, jrb tries it"'
-check 'one without an ask does not' \
-  '! awk "/^[A-Z]/ { on = index(\$0, \"WAITING ON YOU\") == 1 } on" \
-   "$_t/rep1" | grep -q "ABC-5"'
-check 'sync leaves them unread; the next overview has read them' \
-  'grep -q "^REPORTS" "$_t/rep0" && ! grep -q "^REPORTS" "$_t/rep2" &&
-   ! grep -q "report: green" "$_t/rep2"'
-check 'its card keeps the newest' \
-  'grep -q "^  report .* ago: live: deployed fine" "$_t/repc"'
-rm "$_w/app.pings"
 mkdir -p "$_r/.worktrees/xyz-3-key"
 printf 'xyz-3-key\tabc-1-head\n' >> "$_w/app.children"
 head-status --full abc-5 > "$_t/full" 2>&1
@@ -264,6 +217,12 @@ chmod +x "$FAKE/bin/jrb-hook"
 printf '#!/bin/sh\nprintf "%%s|" "$@" >> "$FAKE/tell"; echo >> "$FAKE/tell"
 test ! -f "$FAKE/tell-fails"\n' > "$FAKE/bin/wt-tell"
 chmod +x "$FAKE/bin/wt-tell"
+cat > "$FAKE/bin/notify" <<'EOF2'
+#!/bin/sh
+printf '%s|' "$NOTIFY_CLASS" "$NOTIFY_CTX" "$NOTIFY_REF" "$PWD" "$@" \
+  >> "$FAKE/notify"; echo >> "$FAKE/notify"
+EOF2
+chmod +x "$FAKE/bin/notify"
 _pre="$(git -C "$_h" rev-parse HEAD)"
 _orph="$(git -C "$_h" log --format=%H --grep='stray tweak' \
   --grep='lost its tag' --grep='extra the PR lost' origin/main..HEAD)"
@@ -349,26 +308,22 @@ check 'a dirty head is left alone, and says why' \
    grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: skipped \
 (uncommitted changes)" "$_t/dirty"'
 git -C "$_h" checkout -q f.txt
-touch "$FAKE/tell-fails"
-head-status restack
-head-status > "$_t/conflict" 2>&1
-rm "$FAKE/tell-fails"
-check 'a conflict whose tell fails leaves head, retries next minute' \
-  'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
-   test -z "$(git -C "$_h" status --porcelain -uno)" &&
-   grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: waits on \
-XYZ-3 (conflict in [0-9a-f]*, tell failed, retries every minute)" \
-     "$_t/conflict"'
 head-status restack
 head-status restack
 head-status > "$_t/told" 2>&1
-check 'a conflict tells the child that owns the commit, once' \
-  'test "$(wc -l < "$FAKE/tell" | tr -d " ")" = 2 &&
+check 'a conflict leaves head, pings my inbox on the child row, once' \
+  'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
+   test -z "$(git -C "$_h" status --porcelain -uno)" &&
+   test "$(wc -l < "$FAKE/notify" | tr -d " ")" = 1 &&
+   grep -q "^fail|xyz-3-key|restack:abc-1-head:[0-9a-f]*|$_r/.worktrees/xyz-3-key|xyz-3-key|head abc-1-head restack conflict" \
+     "$FAKE/notify"'
+check 'and tells the child, which owns the fix, once' \
+  'test "$(wc -l < "$FAKE/tell" | tr -d " ")" = 1 &&
    grep -q "^$_r/.worktrees/xyz-3-key|restack:abc-1-head:[0-9a-f]*|" \
      "$FAKE/tell" && grep -q "(g.txt).*rerere.enabled=true rebase" \
      "$FAKE/tell" &&
    grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: waits on \
-XYZ-3 (conflict in [0-9a-f]*, told)" "$_t/told"'
+XYZ-3 (conflict in [0-9a-f]*)" "$_t/told"'
 
 _x="$(git -C "$_h" log --format=%H --grep=XYZ-3 -1)"
 git -C "$_r" worktree add -q --detach "$_t/scratch" origin/main
