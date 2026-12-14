@@ -1,0 +1,60 @@
+#!/bin/sh
+# wd-help: give each unit's agent my ship word (/shipp), by tell
+#
+# wd ship [--dry-run] [REF...] [-- ARGS]
+#   wt ls board:RD | wd ship
+#   wd ship "$(wt ls --refs board:RD | head -1)" -- once CI is green
+#
+# Refs from args, else a piped stdin (one per line); none: this help
+# (no default set: the word is mine to aim). Each ref resolves through
+# `wt ref --field path` (opaque, never parsed); one it can't place is
+# its stderr line and exit 1, the others still go. Each agent gets a
+# wt-tell: my ship word, verbatim `/shipp ARGS`, to load the shipp
+# skill and follow it. Key `shipp:<day>`: a second run the same day
+# sends nothing to a unit already told (wt-tell says so). A quiet
+# unit (`wt quiet`) has it held, as any tell. --dry-run: print the
+# path and the message, send nothing.
+
+set -u
+_dry="" _args="" _refs=""
+_nl='
+'
+while test $# -gt 0; do
+  case "$1" in
+    -h|--help) sed -n '4,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    --dry-run|-n) _dry=1 ;;
+    --) shift; _args="$*"; break ;;
+    *) _refs="$_refs$1$_nl" ;;
+  esac
+  shift
+done
+if test -z "$_refs" && { test -p /dev/stdin || test -f /dev/stdin; }; then
+  _refs="$(cat)"
+fi
+_refs="$(printf '%s\n' "$_refs" | sed '/^[[:space:]]*$/d')"
+if test -z "$_refs"; then
+  sed -n '4,/^$/s/^# \{0,1\}//p' "$0"
+  exit 0
+fi
+
+_cmd="/shipp${_args:+ $_args}"
+_msg="Ship word from Rasmus (jrb), verbatim: $_cmd
+He gave it through \`wd ship\`. Load the shipp skill and follow it."
+_key="shipp:$(date +%F)"
+_rc=0
+while IFS= read -r _r; do
+  _p="$(wt ref --field path "$_r")" || { _rc=1; continue; }
+  if test -n "$_dry"; then
+    printf '%s\t%s\n' "$_r" "$_p"
+  elif CLAUDE_MSG_FROM="wd ship (jrb)" wt-tell "$_p" "$_key" "" "$_msg"
+  then
+    echo "wd ship: told $_r"
+  else
+    echo "wd ship: $_r: not told (wt-tell above)" >&2
+    _rc=1
+  fi
+done <<EOF
+$_refs
+EOF
+test -n "$_dry" && printf 'message:\n%s\n' "$_msg"
+exit "$_rc"

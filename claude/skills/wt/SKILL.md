@@ -33,7 +33,8 @@ opaque ref per unit; never parse one: `wt ref [--field COL] REF...`
 (or refs on stdin) gives its `--tsv` row or one column. `wd`
 (worktree do) runs a subcommand on refs, as args or piped; `wd`
 lists them. Who gave a ship word and what blocks the unit now:
-`wd shibl` (none: every SHIPPING row), not a read of its chat. A
+`wd shibl` (none: every SHIPPING row), not a read of its chat. My
+ship word to units: `wd ship REF... [-- ARGS]` (a /shipp tell). A
 new subcommand is one file, `bin/wd-<name>` with `# wd-help:` (and
 `# wd-alias:`) headers, nothing shared to edit (`bin/wd`). `--view`
 keeps the grouped view in a pipe (an agent's Bash is one: pass it).
