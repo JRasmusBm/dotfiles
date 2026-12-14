@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-# wd-alias: trl
-# wd-help: follow up on wd tr: what each unit it woke did since
-"""wd tryresume-ls (trl, or `wd tr` with no refs) — the units `wd tr`
-told lately, and what each did since. Deterministic, no LLM, no git,
-no network: wt-told's tryresume rows, each chat's transcript, the
-board's registry and `wd bl`'s waits.
+# wd-alias: tld
+# wd-help: what each unit a wd subcommand told did since
+"""wd told [SUBCOMMAND] [--days N] — the units wd subcommands told
+lately, and what each did since. Deterministic, no LLM, no git, no
+network: wt-told's `wd-<name>:<day>` rows (bin/wd's convention), each
+chat's transcript, the board's registry and `wd bl`'s waits.
 
-  wd tr                 the last 2 days ($WD_TR_DAYS)
-  wd trl [--days N]
+  wd told               every wd tell of the last 2 days ($WD_TOLD_DAYS)
+  wd told tr            only `wd tryresume`'s (a name or an alias)
+  wd told ship --days 5
+  wd tr                 (no refs) runs `wd told tryresume`
 
-One block per unit, under 80 columns:
-  <repo> <slug>
+One block per unit and subcommand, under 80 columns:
+  <repo> <slug> · wd <name>
     told <when> · read <when>|queued in its chat|not delivered yet
     now: <status> · <board> · <pr>   (or: done|cancelled, off the board)
     <wd bl's waits>, jrb's first
@@ -39,19 +41,48 @@ bl = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bl)
 sb = bl.sb
 
-MARK = "woke you with `wd tryresume`"
+KEY = re.compile(r"^wd-([\w-]+):(\d{4}-\d\d-\d\d)$")
+OLD = {"tryresume": "tryresume", "shipp": "ship"}
 
 
-def told(days):
-    """{worktree path: day} of tryresume tells in the last DAYS."""
+def subcommands():
+    """{name or alias: name} of wd's subcommands, as wd finds them."""
+    out = {}
+    for d in (_here, os.path.expanduser("~/.private/bin")):
+        try:
+            fs = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for f in fs:
+            p = os.path.join(d, f)
+            if not f.startswith("wd-") or not os.access(p, os.X_OK):
+                continue
+            name = f[3:]
+            out[name] = name
+            with open(p, errors="replace") as fh:
+                for ln in fh.readlines()[:20]:
+                    m = re.match(r"# wd-alias: *(.*)", ln)
+                    if m:
+                        out.update((a, name) for a in m.group(1).split())
+                        break
+    return out
+
+
+def told(days, only):
+    """{(worktree path, subcommand): day} of wd tells in the last
+    DAYS, ONLY's alone when set."""
     keep = {time.strftime("%Y-%m-%d", time.localtime(time.time() - d *
                                                      86400))
             for d in range(days)}
     out = {}
     for r in sb.rows(os.path.join(sb.CFG, "wt-told")):
-        if len(r) > 1 and r[1].startswith("tryresume:") and \
-                r[1].split(":", 1)[1] in keep:
-            out[r[0]] = max(out.get(r[0], ""), r[1].split(":", 1)[1])
+        if len(r) < 2:
+            continue
+        m = KEY.match(r[1])
+        k, day = (m.groups() if m else
+                  (OLD.get(r[1].split(":")[0]), r[1].split(":", 1)[-1]))
+        if k and day in keep and (not only or k == only):
+            out[(r[0], k)] = max(out.get((r[0], k), ""), day)
     return out
 
 
@@ -60,10 +91,20 @@ def stamp(e):
     return datetime.fromtimestamp(t).strftime("%H:%M") if t else "?"
 
 
-def since_tell(path):
+def is_tell(e, name):
+    """E is a tell from `wd NAME`: its sender, else (a tell from
+    before the convention) its text naming the command."""
+    c = e.get("content") if e.get("type") == "queue-operation" else \
+        e.get("message", {}).get("content")
+    return isinstance(c, str) and (f'from="wd {name} (jrb)"' in c or
+                                   f"`wd {name}`" in c)
+
+
+def since_tell(path, name):
     """(queued, read, said): when the tell was queued in its chat and
     read, and the agent's last words after it."""
     queued = read = said = ""
+    marks = (f'from=\\"wd {name} (jrb)\\"', f"`wd {name}`")
     for f in sb.transcripts(path):
         try:
             with open(f, errors="replace") as fh:
@@ -71,10 +112,12 @@ def since_tell(path):
         except OSError:
             continue
         for ln in lines:
-            if MARK in ln:
+            if any(m in ln for m in marks):
                 try:
                     e = json.loads(ln)
                 except ValueError:
+                    continue
+                if not is_tell(e, name):
                     continue
                 if e.get("type") == "queue-operation":
                     queued, read, said = stamp(e), "", ""
@@ -106,14 +149,15 @@ def left(path):
             "Cancelled": "cancelled"}.get(st, "")
 
 
-def report(path, day, units):
-    queued, read, said = since_tell(path)
+def report(path, name, day, units):
+    queued, read, said = since_tell(path, name)
     said = sb.short(said, 300)
     u = units.get(path)
     gone = left(path) if not u or u["board"] == "-" else ""
     head = (f"{u['repo']} {u['session']}" if u else
             f"{os.path.basename(path.split('/.worktrees/')[0])} "
             f"{os.path.basename(path)}")
+    by = f" · wd {name}"
     when = (f"told {queued or read or day}" + (f" · read {read}" if read else
             " · queued in its chat" if queued else
             " · not delivered yet (run-slot ls)"))
@@ -129,7 +173,7 @@ def report(path, day, units):
             u["status"], u["board"], u["pr"].replace(":", " "))
             if x != "-")
         ws, _ = bl.waits(u, offline=True)
-        if read and u["status"] == "idle":
+        if read and u["status"] in ("idle", "warm"):
             ws = [("jrb", f"it stopped {u['idle']} ago with no wait "
                           "recorded: read its last words, answer it")
                   if o == "agent" else (o, w) for o, w in ws]
@@ -138,7 +182,7 @@ def report(path, day, units):
             ws.insert(0, ("jrb", "its question"))
         rank = (0 if any(o == "jrb" for o, _ in ws) else
                 1 if not read or u["status"] == "working" else 2)
-    lines = [sb.short(head, 80), "  " + sb.short(when, 78),
+    lines = [sb.short(head, 80 - len(by)) + by, "  " + sb.short(when, 78),
              "  " + sb.short(now, 78)]
     for on, what in ws:
         lines += textwrap.wrap(f"{on}: {what}", 80, initial_indent="  ",
@@ -153,17 +197,27 @@ def main(argv):
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__.strip())
         return 0
-    days = int(os.environ.get("WD_TR_DAYS", "2"))
+    days = int(os.environ.get("WD_TOLD_DAYS", "2"))
     if "--days" in argv:
-        days = int(argv[argv.index("--days") + 1])
-    paths = told(days)
+        i = argv.index("--days")
+        days = int(argv[i + 1])
+        argv = argv[:i] + argv[i + 2:]
+    only = ""
+    if argv:
+        only = subcommands().get(argv[0], "")
+        if not only:
+            print(f"wd told: no subcommand '{argv[0]}' (wd lists them)",
+                  file=sys.stderr)
+            return 2
+    paths = told(days, only)
     if not paths:
-        print(f"wd tryresume: told nobody in the last {days} days")
+        print(f"wd told: {'wd ' + only if only else 'wd'} told nobody "
+              f"in the last {days} days")
         return 0
     _, out, _ = sb.run(["wt", "ls", "--refs"])
     units, _ = sb.resolve(out.split())
     by_path = {u["path"]: u for _, u in units if u}
-    res = sorted((report(p, d, by_path) for p, d in paths.items()),
+    res = sorted((report(p, n, d, by_path) for (p, n), d in paths.items()),
                  key=lambda x: x[0])
     print("\n\n".join(b for _, b in res))
     return 0

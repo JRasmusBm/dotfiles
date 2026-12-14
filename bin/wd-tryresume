@@ -18,12 +18,13 @@
 # there already) and a main checkout (no worktree chat to revive).
 #
 # Refs from args, else a piped stdin (one per line); none: the follow
-# up, `wd tryresume-ls` (trl): what each unit told lately did since.
+# up, `wd told tryresume`: what each unit told lately did since.
 # Each resolves through `wt ref` (opaque, never parsed); one it can't
 # place is its stderr line and exit 1, the others still go. Tells go
 # in parallel (GNU parallel, $WD_JOBS at once, default 8). Key
-# `tryresume:<day>`: a second run the same day sends nothing to a
-# unit already told. A quiet unit (`wt quiet`) has it held.
+# `wd-tryresume:<day>` (bin/wd's convention): a second run the same
+# day sends nothing to a unit already told. A quiet unit (`wt quiet`)
+# has it held.
 # --dry-run: print each unit's verdict and message, send nothing.
 
 set -u
@@ -43,7 +44,7 @@ if test -z "$_refs" && { test -p /dev/stdin || test -f /dev/stdin; }; then
 fi
 _refs="$(printf '%s\n' "$_refs" | sed '/^[[:space:]]*$/d')"
 if test -z "$_refs"; then
-  exec "$(dirname "$(realpath "$0")")/wd-tryresume-ls"
+  exec "$(dirname "$(realpath "$0")")/wd-told" tryresume
 fi
 
 _t="$(mktemp -d "${TMPDIR:-/tmp}/wd-tryresume.XXXX")"
@@ -82,7 +83,7 @@ else
 fi
 JOB
 cut -f1,2,8,12 "$_t/rows" > "$_t/cols"
-WD_KEY="tryresume:$(date +%F)" WD_DRY="$_dry" \
+WD_KEY="wd-tryresume:$(date +%F)" WD_DRY="$_dry" \
   parallel --will-cite -j "${WD_JOBS:-8}" --colsep '\t' \
   sh "$_t/job" {1} {2} {3} {4} < "$_t/cols" || _rc=1
 exit "$_rc"

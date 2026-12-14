@@ -43,6 +43,8 @@
 # the row, marked told, until the event ends it. A quiet worktree
 # (`wt quiet`) gets nothing: the tell is held, `wt quiet off` tells it.
 # WT_QUIET_SEND set (`wt quiet send`): told though it is quiet.
+# CLAUDE_MSG_FROM names the sender (claude-msg's from=), kept through
+# a queued run, a quiet hold and a fresh chat's prompt.
 
 _told="${LOCAL_CONFIG:?}/wt-told"
 # Sent, not yet read: worktree, key, chat, msg id, epoch, pinged (0/1).
@@ -246,6 +248,7 @@ _rerun() {
   "$@" env WT_TELL_NO_REVIVE="${WT_TELL_NO_REVIVE:-}" \
     WT_QUIET_SEND="$_send" \
     WT_TELL_SID="${_sid:-}" WT_TELL_FROM="$_from" \
+    CLAUDE_MSG_FROM="${CLAUDE_MSG_FROM:-}" \
     wt-tell "$_root" "$_key" "$_msg" "$_prompt" >/dev/null
 }
 _gate() { _rerun run-slot gate tell "$1" --; }
@@ -338,7 +341,12 @@ and no chat has run in: $_prompt"
       2>/dev/null)"
   } || exit 1
   _pf="$(mktemp -t wt-tell)"
-  printf '%s' "No chat ran in this worktree before you. $_prompt" > "$_pf"
+  _p="No chat ran in this worktree before you. $_prompt"
+  test -z "${CLAUDE_MSG_FROM:-}" || _p="<cross-session-message \
+from=\"$CLAUDE_MSG_FROM\">
+$_p
+</cross-session-message>"
+  printf '%s' "$_p" > "$_pf"
   tmux send-keys -t "$_pane" "hash -r; claude \"\$(cat $_pf)\" \
 || claude-pane failed 'a fresh chat with $_pf'" Enter || exit 1
   echo "$_root	$_key" >> "$_told"
