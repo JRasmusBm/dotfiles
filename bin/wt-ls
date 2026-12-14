@@ -55,8 +55,9 @@ ticket number):
 FILTER: a status, a repo, a session (glob), `all`, or `dim:value`
 for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
-children). Values ignore case, and space, `-` and `_` match alike:
-`board:in-progress` = `board:"IN PROGRESS"`. Filters of one kind
+children); a dim takes any prefix (`t:Threads`). Values ignore
+case, and space, `-` and `_` match alike: `board:in-progress` =
+`board:"IN PROGRESS"`. Filters of one kind
 widen, of different kinds narrow, so a wc line drills down as
 `wt ls dormant board:SHIPPING`. An action needs at least one.
 
@@ -483,13 +484,19 @@ def boards(v, units, warn=False, _c={}):
     return hits
 
 
-def bad_filter(filters):
-    """The first `dim:value` filter naming no known dim, else None."""
+def expand(filters):
+    """(filters with each dim prefix spelled out, t:x -> topic:x, the
+    first `dim:value` naming no known dim or None)."""
+    out = []
     for f in filters:
-        d, sep, _ = f.partition(":")
-        if sep and d not in FILTER_DIMS:
-            return f
-    return None
+        d, sep, v = f.partition(":")
+        if sep:
+            hits = [k for k in FILTER_DIMS if k.startswith(d)] if d else []
+            if len(hits) != 1:
+                return filters, f
+            f = hits[0] + ":" + v
+        out.append(f)
+    return out, None
 
 
 def ref(u):
@@ -916,7 +923,7 @@ def main(argv):
     if "--resolve" in flags:
         return resolve(filters, "--offline" in flags, field,
                        "--keyed" in flags)
-    bad = bad_filter(filters)
+    filters, bad = expand(filters)
     if bad:
         print(f"wt ls: {bad}: filter by "
               + ", ".join(d + ":" for d in FILTER_DIMS), file=sys.stderr)
