@@ -85,7 +85,10 @@ _pace_tick() {
 }
 
 _tick() {
-  cswap auto --once --threshold "${CSWAP_AUTO_THRESHOLD:-98}"
+  # consume-first: burn the account whose weekly (and Fable) window
+  # resets soonest, instead of spreading usage evenly (best).
+  cswap auto --once --threshold "${CSWAP_AUTO_THRESHOLD:-98}" \
+    --strategy consume-first --model Fable
   _pace_tick
 }
 
