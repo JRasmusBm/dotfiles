@@ -331,14 +331,40 @@ def cmd_merge(args):
     a, b = find(args[0], ts), find(args[1], ts)
     if a is b:
         sys.exit(f'topic: {a[1]} into itself')
-    refs = [r[0] for r in rows(CACHE) + rows(MEMBERS)
-            if len(r) > 1 and r[1] == a[0]]
-    bad = []
-    for ref in dict.fromkeys(refs):
-        try:
-            print(move(b, ref))
-        except RuntimeError as e:
-            bad.append(str(e))
+    refs = list(dict.fromkeys(r[0] for r in rows(CACHE) + rows(MEMBERS)
+                              if len(r) > 1 and r[1] == a[0]))
+    tks = [(TICKETS.findall(r) or [''])[0].upper() for r in refs]
+    # Linear moves run at once (each is a few round trips); the files
+    # are written once, after.
+    p, ok, bad = prio(), {}, []
+    if b[2]:
+        from concurrent.futures import ThreadPoolExecutor
+        todo = sorted({tk for tk in tks if tk})
+
+        def go(tk):
+            try:
+                p._join(tk, b[2])
+                return tk, None
+            except RuntimeError as e:
+                return tk, e
+        with ThreadPoolExecutor(8) as ex:
+            for tk, e in ex.map(go, todo):
+                if e:
+                    bad.append(f'{tk} not moved to {b[1]}: {e}')
+                    continue
+                p.changed('topic', 'joined', tk, b[2], b[1])
+                ok[tk] = True
+                print(f'{tk} -> {b[1]}')
+    local = [r for r, tk in zip(refs, tks) if not (b[2] and tk)]
+    drop = {r.casefold() for r in local} | {tk.casefold() for tk in ok}
+    save(MEMBERS, [r for r in rows(MEMBERS) if len(r) > 1
+                   and r[0].casefold() not in drop]
+         + [[r, b[0]] for r in local])
+    save(CACHE, sorted([r for r in rows(CACHE) if len(r) > 1
+                        and r[0].upper() not in ok]
+                       + [[tk, b[0]] for tk in ok]))
+    for r in local:
+        print(f'{r} -> {b[1]}')
     if bad:
         print('\n'.join(bad) + f'\ntopic: {a[1]} kept: not all moved',
               file=sys.stderr)
