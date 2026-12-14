@@ -2,8 +2,10 @@
 # wd-alias: shibl
 # wd-help: who gave the ship word, and what blocks each unit now
 """wd shipblocked (shibl) — for each unit: who gave the ship word,
-and what blocks it right now. Deterministic: transcripts, the board's
-files, git and one GitHub query per open PR; no LLM.
+and what blocks it right now. Deterministic: transcripts (each read
+once, then only what was appended: ~/.cache/wd-shipblocked), the
+board's files, git and a GitHub query per few PRs, all at once; no
+LLM.
 
   wd shipblocked [REF...] [--tsv] [--offline]
   wt ls board:SHIPPING | wd shibl
@@ -41,11 +43,11 @@ import glob
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -152,25 +154,72 @@ def transcripts(path):
                   key=os.path.getmtime)
 
 
-def grep(files, first, second):
-    """Lines of FILES matching FIRST, then SECOND (rg; the files run to
-    hundreds of MB, so json is parsed only for these)."""
-    if not files:
-        return []
-    if shutil.which("rg"):
-        a = subprocess.Popen(["rg", "-N", "--no-filename", "-e", first,
-                              "--", *files], stdout=subprocess.PIPE)
-        b = subprocess.run(["rg", "-N", "-e", second], stdin=a.stdout,
-                           capture_output=True, text=True)
-        a.stdout.close()
-        a.wait()
-        return b.stdout.splitlines()
-    f1, f2 = re.compile(first), re.compile(second)
-    out = []
-    for f in files:
-        with open(f, errors="replace") as fh:
-            out += [ln for ln in fh if f1.search(ln) and f2.search(ln)]
-    return out
+SEEN_AT = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(
+    HOME, ".cache"), "wd-shipblocked", "entries.json")
+FIRST = (b'"kind":"human"', b"cross-session-message", b'"type":"tool_use"')
+SECOND = (b"ship", b"gh pr merge", b"wt sh", b"wt w8 --on m")
+
+
+class Seen:
+    """Each transcript's entries, kept in SEEN_AT by path with the inode
+    and the offset read to: transcripts only grow, so a run reads just
+    what was appended since."""
+
+    def __init__(self):
+        try:
+            with open(SEEN_AT) as f:
+                self.d = json.load(f)
+        except (OSError, ValueError):
+            self.d = {}
+        self.dirty = False
+        self.locks = {}
+        self.lock = threading.Lock()
+
+    def entries(self, f):
+        with self.lock:
+            lock = self.locks.setdefault(f, threading.Lock())
+        with lock:
+            try:
+                st = os.stat(f)
+            except OSError:
+                return []
+            ino, off, ev = self.d.get(f) or (0, 0, [])
+            if ino != st.st_ino or off > st.st_size:
+                ino, off, ev = st.st_ino, 0, []
+            if off < st.st_size:
+                new, off = scan(f, off, st.st_size)
+                ev = ev + new
+                self.d[f] = [ino, off, ev]
+                self.dirty = True
+        return [(k, t, tuple(p) if isinstance(p, list) else p)
+                for k, t, p in ev]
+
+    def save(self):
+        if not self.dirty:
+            return
+        os.makedirs(os.path.dirname(SEEN_AT), exist_ok=True)
+        tmp = f"{SEEN_AT}.{os.getpid()}"
+        with open(tmp, "w") as fh:
+            json.dump(self.d, fh)
+        os.replace(tmp, SEEN_AT)
+
+
+def scan(f, off, end):
+    """(entries, offset) of F's whole lines from OFF to END, json parsed
+    only for lines with a FIRST and a SECOND (the files run to hundreds
+    of MB)."""
+    with open(f, "rb") as fh:
+        fh.seek(off)
+        buf = fh.read(end - off)
+    cut = buf.rfind(b"\n") + 1
+    lines = [ln.decode(errors="replace")
+             for ln in buf[:cut].split(b"\n")
+             if any(p in ln for p in FIRST) and
+             any(p in low for low in (ln.lower(),) for p in SECOND)]
+    return parse(lines), off + cut
+
+
+SEEN = Seen()
 
 
 def text_of(e):
@@ -184,9 +233,13 @@ def text_of(e):
 def entries(files):
     """(kind, t, payload) of the ship-related entries: human words,
     tells, the agent's ship acts."""
+    return sorted((e for f in files for e in SEEN.entries(f)),
+                  key=lambda x: x[1])
+
+
+def parse(lines):
     out = []
-    pat = r'"kind":"human"|cross-session-message|"type":"tool_use"'
-    for ln in grep(files, pat, r"(?i)ship|gh pr merge|wt sh|wt w8 --on m"):
+    for ln in lines:
         try:
             e = json.loads(ln)
         except ValueError:
@@ -214,7 +267,7 @@ def entries(files):
                         i["command"]).group(0)))
                 elif "ship" in n.lower() and "status" not in n.lower():
                     out.append(("act", t, n.split("__")[-1]))
-    return sorted(out, key=lambda x: x[1])
+    return out
 
 
 def human_word(txt):
@@ -311,53 +364,74 @@ def word(u, gh):
     return "unknown", 0, reason
 
 
-QUERY = """query($owner:String!,$name:String!,$n:Int!){viewer{login}
-repository(owner:$owner,name:$name){pullRequest(number:$n){state isDraft
-mergeable mergeStateStatus reviewDecision labels(first:20){nodes{name}}
+PR = """state isDraft mergeable mergeStateStatus reviewDecision
+labels(first:20){nodes{name}}
 latestReviews(first:20){nodes{state submittedAt author{login}}}
 reviewThreads(first:100){nodes{isResolved}}
 commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){
 nodes{__typename ... on CheckRun{name conclusion status}
-... on StatusContext{context state}}}}}}}}}}"""
+... on StatusContext{context state}}}}}}}"""
+BY_BRANCH = ("pullRequests(headRefName:%s,first:1,orderBy:{field:"
+             "CREATED_AT,direction:DESC}){nodes{number " + PR + "}}")
+CHUNK = 5
 
 
 def root_of(u):
     return u["path"].split("/.worktrees/")[0]
 
 
-def github(u, offline):
-    """The open PR's state, {} when there is none to ask about."""
+def github(us, offline):
+    """Each unit's open PR state, {} when there is none to ask about:
+    one GraphQL query per CHUNK units of a repo, all at once. A unit
+    with no PR gets its branch's latest one (u["pr"] too)."""
+    out = [{} for _ in us]
     if offline:
-        return {}
-    root = root_of(u)
-    if not os.path.isdir(root):
-        return {}
-    m = re.match(r"#(\d+):(\w+)", u["pr"])
-    if not m and u["branch"] not in ("-", "(detached)"):
-        _, out, _ = run(["gh", "pr", "list", "--head", u["branch"],
-                         "--state", "all", "--json", "number,state",
-                         "--limit", "1"], cwd=root)
-        try:
-            p = json.loads(out)[0]
-            u["pr"] = f"#{p['number']}:{p['state'].lower()}"
-            m = re.match(r"#(\d+):(\w+)", u["pr"])
-        except (ValueError, IndexError, KeyError):
-            pass
-    if not m or m.group(2) != "open":
-        return {}
-    _, out, _ = run(["gh", "api", "graphql", "-F", "owner={owner}", "-F",
-                     "name={repo}", "-F", f"n={m.group(1)}", "-f",
-                     f"query={QUERY}"], cwd=root)
+        return out
+    asks = {}
+    for i, u in enumerate(us):
+        root = root_of(u)
+        m = re.match(r"#(\d+):(\w+)", u["pr"])
+        if not os.path.isdir(root):
+            continue
+        if m and m.group(2) == "open":
+            q = f"pullRequest(number:{m.group(1)}){{{PR}}}"
+        elif not m and u["branch"] not in ("-", "(detached)"):
+            q = BY_BRANCH % json.dumps(u["branch"])
+        else:
+            continue
+        asks.setdefault(root, []).append((i, q))
+    jobs = [(root, qs[n:n + CHUNK]) for root, qs in asks.items()
+            for n in range(0, len(qs), CHUNK)]
+    with ThreadPoolExecutor(len(jobs) or 1) as ex:
+        list(ex.map(lambda j: ask(j[0], j[1], us, out), jobs))
+    return out
+
+
+def ask(root, qs, us, out):
+    q = ("query($owner:String!,$name:String!){viewer{login}"
+         "repository(owner:$owner,name:$name){" +
+         " ".join(f"u{i}:{x}" for i, x in qs) + "}}")
+    _, res, _ = run(["gh", "api", "graphql", "-F", "owner={owner}", "-F",
+                     "name={repo}", "-f", f"query={q}"], cwd=root)
     try:
-        d = json.loads(out)["data"]
-        p = d["repository"]["pullRequest"]
+        d = json.loads(res)["data"]
+        me, repo = d["viewer"]["login"], d["repository"]
     except (ValueError, KeyError, TypeError):
-        return {"error": True}
-    return pr_state(p, d["viewer"]["login"])
+        me, repo = None, {}
+    for i, _ in qs:
+        p = repo.get(f"u{i}")
+        if us[i]["pr"] == "-":
+            if not (p and p["nodes"]):
+                continue
+            p = p["nodes"][0]
+            us[i]["pr"] = f"#{p['number']}:{p['state'].lower()}"
+            if p["state"] != "OPEN":
+                continue
+        out[i] = pr_state(p, me) if p else {"error": True}
 
 
 def pr_state(p, me):
-    """A PullRequest node (QUERY's fields) as blockers() reads it."""
+    """A PullRequest node (PR's fields) as blockers() reads it."""
     roll = (((p["commits"]["nodes"] or [{}])[0].get("commit") or {})
             .get("statusCheckRollup") or {})
     ctx = (roll.get("contexts") or {}).get("nodes") or []
@@ -387,12 +461,13 @@ def local(u):
     if not os.path.isdir(p):
         return ["worktree gone"]
     out = []
-    _, st, _ = run(["git", "-C", p, "status", "--porcelain"])
-    if st.strip():
+    _, st, _ = run(["git", "-C", p, "status", "--porcelain=v2", "--branch"])
+    lines = st.splitlines()
+    if any(not ln.startswith("# ") for ln in lines):
         out.append("uncommitted changes")
-    rc, n, _ = run(["git", "-C", p, "rev-list", "--count", "@{u}..HEAD"])
-    if rc == 0 and n.strip() not in ("", "0"):
-        out.append(f"{n.strip()} commits unpushed")
+    ab = [ln.split()[2] for ln in lines if ln.startswith("# branch.ab ")]
+    if ab and ab[0] != "+0":
+        out.append(f"{ab[0][1:]} commits unpushed")
     return out
 
 
@@ -413,7 +488,7 @@ def board_files(u):
     return out
 
 
-def blockers(u, gh):
+def blockers(u, gh, loc):
     st = u["pr"].split(":")[-1] if u["pr"] != "-" else ""
     if st == "merged":
         return []
@@ -442,7 +517,7 @@ def blockers(u, gh):
         if gh["threads"]:
             out.append(f"{gh['threads']} unresolved threads")
         out += [f"label: {x}" for x in gh["labels"] if NOMERGE.search(x)]
-    out += local(u)
+    out += loc
     if "quiet" in u["why"].split(","):
         out.append("wt quiet")
     out += board_files(u)
@@ -451,11 +526,6 @@ def blockers(u, gh):
     elif u["status"] in ("shell", "dormant", "stale"):
         out.append(f"no agent running ({u['status']})")
     return out
-
-
-def report(u, offline):
-    gh = github(u, offline)
-    return word(u, gh), blockers(u, gh)
 
 
 def block(r, u, w, bl):
@@ -493,9 +563,16 @@ def main(argv):
             return 0
     units, bad = resolve(refs)
     live = [(r, u) for r, u in units if u]
-    with ThreadPoolExecutor(8) as ex:
-        res = list(ex.map(lambda x: report(x[1], offline), live))
-    for (r, u), (w, bl) in zip(live, res):
+    us = [u for _, u in live]
+    with ThreadPoolExecutor(16) as ex:
+        ghs = ex.submit(github, us, offline)
+        locs = list(ex.map(lambda u: [] if u["pr"].endswith(":merged")
+                           else local(u), us))
+        ghs = ghs.result()
+        ws = list(ex.map(word, us, ghs))
+    SEEN.save()
+    for (r, u), w, gh, loc in zip(live, ws, ghs, locs):
+        bl = blockers(u, gh, loc)
         if tsv:
             print("\t".join([r, w[0], when(w[1]), w[2],
                              "; ".join(bl) or "-"]))

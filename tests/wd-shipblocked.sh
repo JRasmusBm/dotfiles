@@ -8,7 +8,7 @@ set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
 _t="$(mktemp -d /tmp/wsh.XXXX)"
 export LOCAL_CONFIG="$_t/cfg" HOME="$_t/home" CLAUDE_CONFIG_DIR="$_t/cc" \
-  FAKE="$_t/fake" GIT_CONFIG_NOSYSTEM=1
+  FAKE="$_t/fake" GIT_CONFIG_NOSYSTEM=1 XDG_CACHE_HOME="$_t/cache"
 test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
 mkdir -p "$FAKE/bin" "$HOME" "$LOCAL_CONFIG/worktrees"
 export PATH="$FAKE/bin:$PATH"
@@ -32,14 +32,21 @@ case "$1" in
   ls) awk -F'\t' '$8 == "SHIPPING" {print $1}' "$FAKE/units" ;;
 esac
 X
-# gh: graphql answers from $FAKE/pr.json; nothing else has a PR.
+# gh: every PR the query asks for by number is $FAKE/pr.json; no
+# branch has one.
 cat > "$FAKE/bin/gh" <<'X'
 #!/bin/sh
 echo "gh $*" >> "$FAKE/log"
-case "$1 $2" in
-  "api graphql") cat "$FAKE/pr.json" ;;
-  *) echo '[]' ;;
-esac
+for a; do case "$a" in query=*) q="$a" ;; esac; done
+python3 -c '
+import json, re, sys
+pr = json.load(open(sys.argv[1]))
+q = sys.argv[2]
+repo = {a: pr for a in re.findall(r"(u\d+):pullRequest\(", q)}
+repo.update({a: {"nodes": []}
+             for a in re.findall(r"(u\d+):pullRequests\(", q)})
+print(json.dumps({"data": {"viewer": {"login": "me"},
+                           "repository": repo}}))' "$FAKE/pr.json" "$q"
 X
 chmod +x "$FAKE/bin/"*
 
@@ -93,8 +100,7 @@ _human 4 'Looks right, /shipp x-3' | _tx head
 printf 'x-6\tfix/x-6\t2026-12-20T10:00\tdeploy lands\t0\t%s\n' "$_r" \
   > "$LOCAL_CONFIG/worktrees/r.waiting"
 cat > "$FAKE/pr.json" <<'X'
-{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{
-"state":"OPEN","isDraft":true,"mergeable":"CONFLICTING",
+{"state":"OPEN","isDraft":true,"mergeable":"CONFLICTING",
 "mergeStateStatus":"DIRTY","reviewDecision":"CHANGES_REQUESTED",
 "labels":{"nodes":[{"name":"do-not-merge"},{"name":"bug"}]},
 "latestReviews":{"nodes":[
@@ -108,7 +114,7 @@ cat > "$FAKE/pr.json" <<'X'
  {"__typename":"CheckRun","name":"lint","conclusion":"FAILURE",
   "status":"COMPLETED"},
  {"__typename":"CheckRun","name":"test","conclusion":null,
-  "status":"IN_PROGRESS"}]}}}}]}}}}}
+  "status":"IN_PROGRESS"}]}}}}]}}
 X
 echo dirt > "$_r/.worktrees/x-5/new"
 
@@ -154,6 +160,12 @@ _check "no input: the SHIPPING rows" \
 : > "$FAKE/log"
 _run --offline ref-5 > /dev/null
 _check "--offline asks GitHub nothing" 'test ! -s "$FAKE/log"'
+_check "a batch asks GitHub once" \
+  '_run ref-5 ref-6 > /dev/null && test "$(grep -c graphql "$FAKE/log")" = 1'
+
+_human 3 '/shipp' >> "$(ls "$CLAUDE_CONFIG_DIR"/projects/*x-2/s.jsonl)"
+_check "a word appended since the last run counts" \
+  'test "$(_tsv 2 2,4)" = "jrb	\"/shipp\" in this chat"'
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" -eq 0
