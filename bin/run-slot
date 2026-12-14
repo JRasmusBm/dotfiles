@@ -47,7 +47,12 @@
         chats now, past the rule's age, ask, wt w8 and quiet; never
         one working, with a prompt typed, focused, with background
         work, a tell on its way, a wakeup or cron, or on the keep
-        list; each NAME gets a close or keep line
+        list; each NAME gets a close or keep line (`NAME %PANE` when
+        it runs more than one chat). Each chat is checked again right
+        before its /exit; closing does not wait for it to exit
+  run-slot reap SID:PID...
+        after a close, detached: a Claude still up 5 s after /exit
+        loses its closed row (close-failed)
   run-slot revive PANE|SID|.
         bring a closed session back in its pane (shell there), else
         in a new window; `.` is this pane (claude-fresh resume)
@@ -547,7 +552,12 @@ BG = re.compile(r'Waiting for \d+ background agent|'
                 r'· \d+ shells? ·')
 
 
-def transcript(sid):
+def transcript(sid, cwd=''):
+    if cwd:
+        p = os.path.join(CLAUDE, 'projects', re.sub(r'[^A-Za-z0-9]', '-', cwd),
+                         sid + '.jsonl')
+        if os.path.exists(p):
+            return p
     f = glob.glob(os.path.join(CLAUDE, 'projects', '*', sid + '.jsonl'))
     return f[0] if f else None
 
@@ -574,11 +584,11 @@ def stamp(r):
         return 0
 
 
-def last_turn(sid):
+def last_turn(sid, cwd=''):
     """(context tokens, last assistant text, when the chat last moved)
     at the end of sid's chat. Claude refreshes statusUpdatedAt on idle
     sessions too, so the transcript tells when the turn ended."""
-    p = transcript(sid)
+    p = transcript(sid, cwd)
     if not p:
         return 0, '', 0
     ctx, text, end = 0, '', 0
@@ -613,20 +623,63 @@ def cron_next(cron, after):
         (y + 1, mon, dom, h, m, 0, 0, 0, -1))
 
 
-def timers(sid, since=0):
+TIMER_USE = [b'"name":"%s","input"' % t for t in (
+    b'ScheduleWakeup', b'CronCreate', b'CronDelete')]
+
+
+def line_at(raw, i):
+    """(offset, line) of the line holding raw[i]."""
+    s = raw.rfind(b'\n', 0, i) + 1
+    e = raw.find(b'\n', i)
+    return s, raw[s:e if e >= 0 else None]
+
+
+def lines_with(raw, needle):
+    i = raw.find(needle)
+    while i >= 0:
+        yield line_at(raw, i)
+        i = raw.find(needle, i + 1)
+
+
+def timer_lines(raw):
+    """raw's lines that call a timer tool or answer a CronCreate, in
+    order: json-parsing a whole long transcript takes seconds."""
+    hits = {h for t in TIMER_USE for h in lines_with(raw, t)}
+    for at, i in {(at, m.group(1)) for at, ln in hits for m in re.finditer(
+            rb'"id":"([^"]+)","name":"CronCreate"', ln)}:
+        r = raw.find(b'"tool_use_id":"%s"' % i, at)
+        if r >= 0:
+            hits.add(line_at(raw, r))
+    return [ln for _, ln in sorted(hits)]
+
+
+def from_stamp(f, since):
+    """An offset in transcript f at least 1 MB before its first line
+    stamped since: what came before can't set a live timer, and a
+    long chat's transcript runs to hundreds of MB."""
+    lo, hi = 0, f.seek(0, 2)
+    while since and hi - lo > 2**21:
+        mid = (lo + hi) // 2
+        f.seek(mid)
+        m = re.search(rb'"timestamp":"([^"]{19})', f.read(2**16))
+        t = stamp({'timestamp': m.group(1).decode()}) if m else 0
+        lo, hi = (mid, hi) if t and t < since else (lo, mid)
+    return max(0, lo - 2**20)
+
+
+def timers(sid, since=0, cwd=''):
     """A wakeup or cron sid set since its process started (`since`) that
     has yet to fire: both live only in the Claude process, so closing
     it would drop them (and a restart already did, for older ones)."""
-    p = transcript(sid)
+    p = transcript(sid, cwd)
     try:
         with open(p, 'rb') as f:
+            f.seek(from_stamp(f, since))
             raw = f.read()
     except (OSError, TypeError):
         return None
-    if b'"ScheduleWakeup"' not in raw and b'"CronCreate"' not in raw:
-        return None
     uses, jobs, wake = {}, {}, None
-    for ln in raw.splitlines():
+    for ln in timer_lines(raw):
         try:
             r = json.loads(ln)
         except ValueError:
@@ -704,9 +757,15 @@ def asks(text):
     return bool(ASK.search(t)) and not NO_ASK.search(t)
 
 
-def rss_mb(pid):
-    v = sh('ps', '-o', 'rss=', '-p', str(pid))
-    return int(v) // 1024 if v else 0
+def rss_mb(pids):
+    """A function giving {pid: resident MB} for pids, from one ps
+    started now."""
+    ps = subprocess.Popen(['ps', '-o', 'pid=,rss=', '-p',
+                           ','.join(str(p) for p in pids) or '0'],
+                          stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True)
+    return lambda: {int(a): int(b) // 1024 for a, b in
+                    (ln.split() for ln in ps.communicate()[0].splitlines())}
 
 
 def pane_key(pane):
@@ -738,38 +797,85 @@ CLOSE_MIN = float(os.environ.get('RUN_SLOT_CLOSE_MIN') or 60)
 ASK_MIN = float(os.environ.get('RUN_SLOT_ASK_MIN') or 120)
 
 
-def kept(s):
-    """s is named in KEEP (Claude session name or tmux session)."""
+def keep_names():
     try:
         with open(KEEP) as fh:
-            names = {ln.strip() for ln in fh} - {''}
+            return {ln.strip() for ln in fh} - {''}
     except OSError:
-        return None
+        return set()
+
+
+def kept(s, names=None):
+    """s is named in KEEP (Claude session name or tmux session)."""
+    names = keep_names() if names is None else names
     if {s.get('name'), (s.get('tmux') or '').split(':')[0]} & names:
         return 'keep list'
     return None
 
 
-def waiting(name):
+def wait_rows():
+    return [r for f in glob.glob(os.path.join(CONF, 'worktrees',
+                                              '*.waiting'))
+            for r in rows(f)]
+
+
+def waiting(name, rs=None):
     """name's worktree has an open `wt w8`, overdue or not: its agent
     is to be told when the deadline passes, so it stays up for it."""
-    for f in glob.glob(os.path.join(CONF, 'worktrees', '*.waiting')):
-        for r in rows(f):
-            if r[0] == name and len(r) > 2:
-                return 'wt w8 until ' + r[2].replace('T', ' ') if r[2] \
-                    else 'wt w8 on ' + (r[3] if len(r) > 3 else '?')
+    for r in wait_rows() if rs is None else rs:
+        if r[0] == name and len(r) > 2:
+            return 'wt w8 until ' + r[2].replace('T', ' ') if r[2] \
+                else 'wt w8 on ' + (r[3] if len(r) > 3 else '?')
     return None
 
 
-def told(name):
+def tell_ids():
+    return [r[1] for r in reserved()] + [r[1] for r in rows(PENDING)]
+
+
+def told(name, ids=None):
     """A tell for session name is on its way: admitted (wt-tell types
     right after its gate) or pending until its Claude is ready."""
-    ids = [r[1] for r in reserved()] + [r[1] for r in rows(PENDING)]
-    return next((i for i in ids if i == f'revive:{name}' or i.startswith(
-        (f'tell:{name}:', f'revive:{name}:'))), None)
+    return next((i for i in (tell_ids() if ids is None else ids)
+                 if i == f'revive:{name}' or i.startswith(
+                     (f'tell:{name}:', f'revive:{name}:'))), None)
 
 
-def candidate(s, focus, forced=False):
+class Snap:
+    """What close reads once per run, not once per chat."""
+
+    def __init__(self):
+        self.focus = focused_panes()
+        self.ids = tell_ids()
+        self.keep = keep_names()
+        self.waits = wait_rows()
+
+
+def probe(panes, screens=True):
+    """A function giving {pane: (prompt free, last 40 lines)}:
+    claude-pane-idle and a capture of every pane, started at once."""
+    run = {p: (subprocess.Popen(['claude-pane-idle', p],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL),
+               subprocess.Popen([*TMUX, 'capture-pane', '-p', '-t', p,
+                                 '-S', '-40'], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True)
+               if screens else None) for p in panes}
+    return lambda: {p: (i.wait() == 0, c.communicate()[0] if c else '')
+                    for p, (i, c) in run.items()}
+
+
+def status_of(pid):
+    """pid's session status now, re-read from its session file."""
+    try:
+        with open(os.path.join(CLAUDE, 'sessions', f'{pid}.json')) as fh:
+            return json.JSONDecoder().raw_decode(
+                fh.read().lstrip())[0].get('status')
+    except (OSError, ValueError):
+        return None
+
+
+def candidate(s, snap, forced=False, pane_ok=None):
     """Why s stays open, or None to close it: idle, its turn ended and
     its process started CLOSE_MIN minutes ago (a revived chat counts
     from its restart, not its last turn days ago), not asking me
@@ -778,7 +884,9 @@ def candidate(s, focus, forced=False):
     no open `wt w8`, no wakeup or cron still to fire and not on the
     keep list. forced (a park) skips the age, ask and w8 checks: a
     tell revives it, the w8's own included. Sets s['turn'] = (ctx,
-    text, end)."""
+    text, end). Without pane_ok (probe's answer for its pane) it
+    stops before the pane checks with None: probe them all, then call
+    again."""
     if s.get('kind', 'interactive') != 'interactive':
         return 'not interactive'
     if s.get('status') != 'idle':
@@ -786,7 +894,9 @@ def candidate(s, focus, forced=False):
     pane = pane_of(s)
     if not pane:
         return 'no tmux pane'
-    ctx, text, end = s['turn'] = last_turn(s.get('sessionId', ''))
+    if 'turn' not in s:
+        s['turn'] = last_turn(s.get('sessionId', ''), s.get('cwd', ''))
+    ctx, text, end = s['turn']
     if not end:
         return 'no turn yet'
     idle = (NOW - end) / 60
@@ -799,21 +909,24 @@ def candidate(s, focus, forced=False):
         return f'started {up:.0f}m ago < {CLOSE_MIN:g}m'
     elif idle < ASK_MIN and asks(text):
         return 'asked me'
-    if pane in focus:
+    if pane in snap.focus:
         return 'focused'
-    if subprocess.run(['claude-pane-idle', pane],
-                      capture_output=True).returncode != 0:
+    if pane_ok is None:
+        return None
+    free, screen = pane_ok
+    if not free:
         return 'prompt not empty'
-    screen = tmux('capture-pane', '-p', '-t', pane, '-S', '-40') or ''
     if BG.search(screen):
         return 'background work'
     name = (s.get('tmux') or '').split(':')[0]
-    t = told(name)
+    t = told(name, snap.ids)
     if t:
         return f'tell on its way ({t})'
-    return ((None if forced else waiting(name))
-            or timers(s.get('sessionId', ''),
-                      (s.get('startedAt') or 0) / 1000) or kept(s))
+    return ((None if forced else waiting(name, snap.waits))
+            or (s['timers'] if 'timers' in s else timers(
+                s.get('sessionId', ''), (s.get('startedAt') or 0) / 1000,
+                s.get('cwd', '')))
+            or kept(s, snap.keep))
 
 
 def needs_open(sid, name):
@@ -852,58 +965,117 @@ def park(sid, pane, name, cwd):
 
 
 def close(dry, verbose, names=()):
-    room = Room()
-    focus = focused_panes()
+    snap = Snap()
     out = []
-    seen = set()
-    for s in sessions():
-        sid = s.get('sessionId', '')
-        name = (s.get('tmux') or s.get('cwd', '')).split(':')[0]
-        if names and name not in names:
-            continue
-        seen.add(name)
-        why = candidate(s, focus, bool(names))
+    ss = [s for s in sessions() if not names or (
+        (s.get('tmux') or s.get('cwd', '')).split(':')[0] in names)]
+    count = {}
+    for s in ss:
+        s['_name'] = (s.get('tmux') or s.get('cwd', '')).split(':')[0]
+        count[s['_name']] = count.get(s['_name'], 0) + 1
+
+    def label(s):
+        pane = pane_of(s)
+        return f"{s['_name']} {pane}" if count[s['_name']] > 1 and pane \
+            else s['_name']
+
+    forced = bool(names)
+    whys = {id(s): candidate(s, snap, forced) for s in ss}
+    rest = [s for s in ss if whys[id(s)] is None]
+    rss = rss_mb([s['pid'] for s in rest])
+    probed = probe([pane_of(s) for s in rest])
+    for s in rest:
+        s['timers'] = timers(s.get('sessionId', ''),
+                             (s.get('startedAt') or 0) / 1000,
+                             s.get('cwd', ''))
+    probed = probed()
+    pick = []
+    for s in ss:
+        why = whys[id(s)] or candidate(s, snap, forced, probed[pane_of(s)])
         if why:
             if verbose or names:
-                out.append(f'keep\t{name}\t{why}')
-            continue
+                out.append(f'keep\t{label(s)}\t{why}')
+        else:
+            pick.append(s)
+    rss = rss()
+
+    def line(s):
         ctx, _, end = s['turn']
-        pane = pane_of(s)
-        idle = (NOW - end) / 60
-        rss = rss_mb(s['pid'])
         # Paid only if revived before the cache would have expired.
         worst = int(ctx * REVIVE_COST) if NOW - end < CACHE_TTL else 0
-        line = (f'close\t{name}\t{pane} idle {idle:.0f}m {rss} MB '
+        return (f'close\t{label(s)}\t{pane_of(s)} '
+                f'idle {(NOW - end) / 60:.0f}m {rss.get(s["pid"], 0)} MB '
                 f'ctx {ctx} worst {worst}')
-        if dry:
-            out.append(line)
-            continue
+    go = []
+    if dry:
+        out += [line(s) for s in pick]
+    elif pick:
+        room = Room()
         with Lock():
-            if told(name):
-                out.append(f'keep\t{name}\ttell on its way')
-                continue
-            tmux('send-keys', '-t', pane, '-l', '/exit')
-            time.sleep(0.3)
-            tmux('send-keys', '-t', pane, 'Enter')
-            for _ in range(20):
-                if not alive(s['pid']):
-                    break
-                time.sleep(0.25)
-            else:
-                log('close-failed', sid, room, f'{name} {pane} still up')
-                out.append(f'keep\t{name}\tstill up after /exit')
-                continue
-            rs = [r for r in rows(CLOSED) if kept_row(r, sid)]
-            rs.append([int(NOW), sid, pane, name, s.get('cwd', ''), ctx,
-                       int(end), 'closed'])
-            write(CLOSED, rs)
-        out.append(line)
-        log('close', sid, room, f'{name} {pane} idle={idle:.0f}m '
-            f'rss={rss}MB ctx={ctx} worst={worst}' + (' forced' if names
-                                                      else ''))
+            ids = tell_ids()
+            now = probe([pane_of(s) for s in pick], screens=False)()
+            go = []
+            for s in pick:
+                st = status_of(s['pid'])
+                why = (st != 'idle' and (st or 'no status')
+                       or told(s['_name'], ids) and 'tell on its way'
+                       or not now[pane_of(s)][0] and 'prompt not empty')
+                if why:
+                    out.append(f'keep\t{label(s)}\t{why}')
+                else:
+                    go.append(s)
+            keys = []
+            for k in (['-l', '/exit'], ['Enter']):
+                keys.append([a for s in go for a in (
+                    'send-keys', '-t', pane_of(s), *k, ';')][:-1])
+            if go:
+                tmux(*keys[0])
+                time.sleep(0.3)
+                tmux(*keys[1])
+                sids = {s.get('sessionId', '') for s in go}
+                rs = [r for r in rows(CLOSED)
+                      if all(kept_row(r, sid) for sid in sids)]
+                write(CLOSED, rs + [
+                    [int(NOW), s.get('sessionId', ''), pane_of(s),
+                     s['_name'], s.get('cwd', ''), s['turn'][0],
+                     int(s['turn'][2]), 'closed'] for s in go])
+        for s in go:
+            ctx, _, end = s['turn']
+            worst = int(ctx * REVIVE_COST) if NOW - end < CACHE_TTL else 0
+            out.append(line(s))
+            log('close', s.get('sessionId', ''), room,
+                f"{s['_name']} {pane_of(s)} idle={(NOW - end) / 60:.0f}m "
+                f"rss={rss.get(s['pid'], 0)}MB ctx={ctx} worst={worst}"
+                + (' forced' if names else ''))
+        if go:
+            subprocess.Popen(
+                [sys.argv[0], 'reap', *(
+                    f"{s.get('sessionId', '')}:{s['pid']}:{s['_name']}:"
+                    f"{pane_of(s)}" for s in go)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True)
+    seen = {s['_name'] for s in ss}
     out += [f'keep\t{n}\tno Claude running' for n in names if n not in seen]
     if out:
         print('\n'.join(out))
+
+
+def reap(chats):
+    """Drop the closed row of each SID:PID:NAME:PANE whose Claude is
+    still up 5 s after close typed /exit."""
+    up = [c.split(':', 3) for c in chats]
+    for _ in range(20):
+        up = [c for c in up if alive(c[1])]
+        if not up:
+            return 0
+        time.sleep(0.25)
+    with Lock():
+        sids = {c[0] for c in up}
+        write(CLOSED, [r for r in rows(CLOSED)
+                       if not (r[1] in sids and r[7] == 'closed')])
+    for sid, _, name, pane in up:
+        log('close-failed', sid, None, f'{name} {pane} still up')
+    return 1
 
 
 def in_inbox(sid):
@@ -1043,6 +1215,8 @@ def main(a):
     if cmd == 'close':
         close('-n' in a, '-v' in a, [x for x in a[1:] if x[:1] != '-'])
         return 0
+    if cmd == 'reap' and len(a) > 1:
+        return reap(a[1:])
     if cmd == 'revive' and len(a) == 2:
         return revive(a[1])
     if cmd == 'focus' and len(a) == 2 and a[1]:

@@ -12,6 +12,7 @@ mkdir -p "$_t/bin"
 export PATH="$_t/bin:$_root/bin:$PATH" LOG="$_t/log"
 cat > "$_t/bin/wt" <<'X'
 #!/bin/sh
+echo "$1" >> "$LOG.wt"
 case "$1 $2" in
   "ls --refs")
     shift 2
@@ -56,7 +57,7 @@ _check() {
 _out="$(wd park </dev/null)"
 _check "no args: every idle unit is parked" \
   'test "$(cat "$LOG")" = "close ras-1-foo" \
-    && test "$_out" = "parked	ras-1-foo: %1 idle 5m 900 MB ctx 1 worst 0"'
+    && test "$_out" = "parked	ras-1-foo: %1 idle 5m 900 MB"'
 : > "$LOG"
 _out="$(printf 'wt1:r/bar\twhatever\n' | wd park)"
 _check "piped refs: a working unit is skipped, with why" \
@@ -71,6 +72,11 @@ _out="$(wd park -n wt1:r/ras-1-foo </dev/null)"
 _check "--dry-run: run-slot -n, would park" \
   'grep -qx "close -n ras-1-foo" "$LOG" \
     && printf "%s\n" "$_out" | grep -q "^would park	ras-1-foo"'
+: > "$LOG"; : > "$LOG.wt"
+_out="$(printf 'wt1:r/ras-1-foo\nwt1:r/bar\n' | wd park)"
+_check "piped refs: one wt ref call for all of them" \
+  'test "$(grep -c ref "$LOG.wt")" = 1 \
+    && grep -qx "close bar ras-1-foo" "$LOG"'
 _out="$(: | wd park)"
 _check "an empty pipe parks nothing" 'test -z "$_out"'
 

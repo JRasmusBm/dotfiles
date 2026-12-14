@@ -38,7 +38,11 @@ _args="$(printf '%s\n' "$_args" | cut -f1 | sed '/^[[:space:]]*$/d')"
 test -n "$_args" || { echo "wd park: no idle unit"; exit 0; }
 
 _rc=0
-_names=""
+# shellcheck disable=SC2086
+_names="$(wt ref --field session $_args 2>/dev/null)" \
+  && test "$(printf '%s\n' "$_names" | wc -l)" -eq \
+    "$(printf '%s\n' "$_args" | wc -l)" && _args="" || _names=""
+test -z "$_names" || _names="$_names$_nl"
 for _a in $_args; do
   case "$_a" in
     .) _n="$(tmux display-message -p -t "${TMUX_PANE:-}" '#S' 2>/dev/null)" ;;
@@ -65,6 +69,7 @@ test -n "$_names" || exit "$_rc"
 # shellcheck disable=SC2046
 run-slot close $_dry $(printf '%s' "$_names" | sort -u) | awk -F'\t' \
   -v dry="$_dry" '
-  $1 == "close" { print (dry ? "would park" : "parked") "\t" $2 ": " $3 }
+  $1 == "close" { sub(/ ctx .*/, "", $3)
+    print (dry ? "would park" : "parked") "\t" $2 ": " $3 }
   $1 == "keep" { print "skipped\t" $2 ": " $3 }'
 exit "$_rc"
