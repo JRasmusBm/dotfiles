@@ -12,6 +12,15 @@ only routes. These rules are the head's for every child; it changes
 them here, never by telling them out, so run this skill again
 whenever a prompt says your copy is stale.
 
+## Joining a head
+
+Already a unit, not started by head's `wt fix|feat`, but your
+change belongs on a head? Join it yourself: `wt parent <head>` in
+your worktree (`wt parent off` leaves). It refuses a branch holding
+head's own commits: rebase onto base keeping only yours (it names
+the command), then join. Never ask Rasmus or head to edit files,
+and never ask head to port your commits: once joined, you land.
+
 ## Who you answer to
 
 - Your head's agent, not Rasmus. His inbox and Slack are not for

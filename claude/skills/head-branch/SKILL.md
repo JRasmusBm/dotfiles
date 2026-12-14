@@ -25,7 +25,10 @@ helps or hurts.
 - A ticket's work (code, checks, builds, its branch and PR)
   happens in its child, built off base in its own worktree; head
   tells the child, or starts one with `wt` if none is live (`wt
-  fix|feat` in a child makes head's child too, off base). Head's
+  fix|feat` in a child makes head's child too, off base). A live
+  unit built off base that belongs here joins with `wt child
+  <slug>` in head's worktree (or `wt parent <head>` in its own):
+  never a hand edit, never a port of its commits. Head's
   job is routing tells: landing on head and restacks are code, and
   head never runs an agent on a child's ticket or a restack.
 - Anything on head not owned by a live child disappears at the next
