@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+# wd-alias: ww
+# wd-help: what woke each unit's agent: the first message after its idle gap
+"""wd whowoke (ww) — what started each unit's current or latest run:
+the first inbound message after the chat's last idle gap. No LLM, no
+network: the chat's transcript, read from its end, and wt-told.
+
+  wd whowoke [REF...]
+  wt ls warm | wd ww
+
+Refs from args, else a piped stdin, else every working or warm unit.
+Its chat is the unit's agent column (a sid prefix), else the latest
+transcript of its worktree. An idle gap: WD_WHOWOKE_GAP minutes (30)
+between two entries of the chat; none, its first message woke it.
+
+One block per unit, under 80 columns:
+  <repo> <slug>
+    idle <since>Z → <woke>Z (<gap>) · local <since> → <woke>
+    woke <time>Z by <kind>
+      key <wt-told key>   (the one whose ids or time the tell names)
+      <its first ~200 chars>
+    skipped: <noise between the gap and the waker>
+    since: <counts of what came in after it>
+    told: <the worktree's last wt-told keys>
+Kinds: typed (jrb), tell from <sender> (wt-tell, `wd <name> (jrb)`),
+subagent hand-back, task-notification, compaction, skill. Noise is
+never the waker: a compaction, a skill re-invocation, and the
+notification of agents the last session left stopped.
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import stat
+import sys
+import textwrap
+from datetime import datetime, timezone
+
+_here = os.path.dirname(os.path.realpath(__file__))
+_spec = importlib.util.spec_from_loader("wdsb", importlib.machinery.
+    SourceFileLoader("wdsb", os.path.join(_here, "wd-shipblocked")))
+sb = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sb)
+
+GAP = float(os.environ.get("WD_WHOWOKE_GAP", "30")) * 60
+TAG = re.compile(r'<(cross-session-message|agent-message) from="([^"]*)">'
+                 r"\s*(.*?)(?:</\1>|$)", re.S)
+SKILL = re.compile(r"^\(Re-invocation of (/[\w:-]+)|^Skill (/[\w:-]+) was")
+SUMMARY = re.compile(r"<summary>(.*?)</summary>", re.S)
+HEX = re.compile(r"^(?=.*[a-f])[0-9a-f]{7,}$|^[0-9a-f]{40}$")
+EPOCH = re.compile(r"^1[5-8]\d{8}(\.\d+)?$")
+NUM = re.compile(r"^\d{1,9}$")
+TOK = re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+Z?|[^:]+")
+
+
+def lines_back(f, block=1 << 20):
+    """F's lines, last first."""
+    with open(f, "rb") as fh:
+        fh.seek(0, 2)
+        pos, rest = fh.tell(), b""
+        while pos > 0:
+            n = min(block, pos)
+            pos -= n
+            fh.seek(pos)
+            buf = fh.read(n) + rest
+            parts = buf.split(b"\n")
+            rest = parts[0]
+            for ln in reversed(parts[1:]):
+                if ln.strip():
+                    yield ln
+        if rest.strip():
+            yield rest
+
+
+def kind(e):
+    """(kind, sender, text, noise) of a user entry with string content."""
+    c = e["message"]["content"]
+    o = e.get("origin") or {}
+    if e.get("isCompactSummary"):
+        return "compaction", "", c, True
+    m = SKILL.match(c)
+    if m:
+        return "skill", m.group(1) or m.group(2), c, True
+    if o.get("kind") == "task-notification" or c.lstrip().startswith(
+            "<task-notification>"):
+        s = SUMMARY.search(c)
+        s = s.group(1) if s else c
+        return ("task-notification", "", s,
+                "<status>stopped</status>" in c and "previous session" in c)
+    m = TAG.search(c)
+    if m:
+        body = m.group(3)
+        if "[Subagent hand-back]" in body:
+            return ("subagent hand-back", m.group(2),
+                    body.split("report follows:", 1)[-1], False)
+        return "tell", m.group(2), body, False
+    if o.get("kind") == "human" or not e.get("isMeta"):
+        return "typed", "", c, False
+    return o.get("kind") or "other", "", c, False
+
+
+def wake(f):
+    """(idle since, woke at, [(t, kind, sender, text, noise)] after the
+    gap, oldest first); since 0 when no gap: the chat's start woke it."""
+    nxt, inbound = None, []
+    for ln in lines_back(f):
+        if b'"type":"user"' not in ln and b'"type":"assistant"' not in ln:
+            continue
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if e.get("isCompactSummary"):
+            inbound.append((0, e))
+            continue
+        if e.get("type") not in ("user", "assistant") or \
+                e.get("isSidechain"):
+            continue
+        t = sb.ts(e.get("timestamp", ""))
+        if not t:
+            continue
+        if nxt is not None and nxt - t >= GAP:
+            return t, nxt, ins(inbound, nxt)
+        nxt = t if nxt is None else min(nxt, t)
+        if e["type"] == "user" and isinstance(
+                e.get("message", {}).get("content"), str):
+            inbound.append((t, e))
+    return 0, nxt or 0, ins(inbound, 0)
+
+
+def ins(inbound, since):
+    out = []
+    for t, e in reversed(inbound):
+        if t >= since or e.get("isCompactSummary"):
+            out.append((t,) + kind(e))
+    return out
+
+
+def key_hits(key, text, t):
+    """How well wt-told KEY names a tell of TEXT sent at T: its ids in
+    the text, its time near T; 0 when anything in it disagrees."""
+    hits = 0
+    for tok in TOK.findall(key)[1:]:
+        if HEX.match(tok):
+            if tok[:7] not in text:
+                return 0
+        elif NUM.match(tok):
+            if not re.search(rf"(?<!\d){tok}(?!\d)", text):
+                return 0
+        elif EPOCH.match(tok) or sb.ts(tok):
+            at = float(tok) if EPOCH.match(tok) else sb.ts(tok)
+            if not t - 900 <= at <= t + 60:
+                return 0
+        else:
+            continue
+        hits += 1
+    return hits
+
+
+def short_key(k, slug):
+    """K with hashes cut to 7, its unit's slug as `.` and times local."""
+    def tok(x):
+        if HEX.match(x):
+            return x[:7]
+        if x == slug:
+            return "."
+        if EPOCH.match(x) or (sb.ts(x) and "T" in x):
+            return local(float(x) if EPOCH.match(x) else sb.ts(x), True)
+        return x
+    return ":".join(tok(x) for x in TOK.findall(k))
+
+
+def utc(t, day=False):
+    d = datetime.fromtimestamp(t, timezone.utc)
+    return d.strftime("%m-%d %H:%MZ" if day else "%H:%MZ")
+
+
+def local(t, day=False):
+    return datetime.fromtimestamp(t).strftime("%m-%d %H:%M" if day
+                                              else "%H:%M")
+
+
+def dur(s):
+    m = int(s // 60)
+    return f"{m // 1440}d{m % 1440 // 60}h" if m >= 1440 else \
+        f"{m // 60}h{m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+def wrap(s, first="  "):
+    return textwrap.wrap(s, 80, initial_indent=first,
+                         subsequent_indent="    ", break_on_hyphens=False)
+
+
+def transcript(u):
+    sid = u.get("agent", "-").split(":")[-1]
+    fs = sb.transcripts(u["path"])
+    mine = [f for f in fs if sid != "-" and
+            os.path.basename(f).startswith(sid)]
+    return (mine or fs or [None])[-1]
+
+
+def report(u):
+    head = sb.short(f"{u['repo']} {u['session']}", 80)
+    f = transcript(u)
+    if not f:
+        return head + "\n  no transcript in its worktree"
+    since, woke, msgs = wake(f)
+    day = datetime.fromtimestamp(woke).date() != datetime.now().date()
+    lines = [head]
+    if since:
+        sday = day or datetime.fromtimestamp(since).date() != \
+            datetime.fromtimestamp(woke).date()
+        lines.append(f"  idle {utc(since, sday)} → {utc(woke, day)} "
+                     f"({dur(woke - since)}) · local {local(since, sday)}"
+                     f" → {local(woke, day)}")
+    else:
+        lines.append(f"  no idle gap ≥{dur(GAP)}: the chat's start woke it")
+    waker = next((m for m in msgs if not m[4]), None)
+    told = [r[1] for r in sb.rows(sb.TOLD) if len(r) > 1 and
+            os.path.realpath(r[0]) == os.path.realpath(u["path"])]
+    if waker:
+        t, k, who, text, _ = waker
+        by = {"tell": f"tell from {who}", "typed": "typed (jrb)",
+              "skill": f"skill {who}"}.get(k, k)
+        z = datetime.fromtimestamp(t, timezone.utc).strftime("%H:%M:%SZ")
+        lines.append("  " + sb.short(f"woke {z} ({local(t)} local) by {by}",
+                                     78))
+        if k == "tell":
+            best = max(((key_hits(x, text, t), x) for x in told),
+                       default=(0, ""))
+            if best[0]:
+                lines.append("    " + sb.short(
+                    "key " + short_key(best[1], u["session"]), 76))
+        lines += wrap(sb.short(text, 200), "    ")
+    else:
+        lines.append("  woke by nothing inbound (only noise after the gap)")
+    wt = msgs.index(waker) if waker else len(msgs)
+    what = {"task-notification": "stopped agents of the last session"}
+    skipped = [(f"{local(m[0])} " if m[0] else "") +
+               (m[2] or what.get(m[1], m[1]))
+               for m in msgs[:wt] if m[4]]
+    if skipped:
+        lines += wrap("skipped: " + "; ".join(skipped))
+    after = {}
+    for m in msgs[wt + 1:]:
+        after[m[1]] = after.get(m[1], 0) + 1
+    if after:
+        lines += wrap("since: " + ", ".join(
+            f"{n} {k}" for k, n in sorted(after.items(),
+                                         key=lambda x: -x[1])))
+    if told:
+        lines += wrap("told: " + " ".join(
+            short_key(k, u["session"]) for k in told[-4:]))
+    return "\n".join(lines)
+
+
+def main(argv):
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__.strip())
+        return 0
+    refs = argv
+    m = os.fstat(0).st_mode
+    if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
+        refs = [ln.split("\t")[0].strip() for ln in sys.stdin
+                if ln.strip()]
+    if not refs:
+        _, out, _ = sb.run(["wt", "ls", "--refs", "working", "warm"])
+        refs = out.split()
+    units, bad = sb.resolve(refs)
+    print("\n\n".join(report(u) for _, u in units if u))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
