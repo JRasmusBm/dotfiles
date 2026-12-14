@@ -33,7 +33,9 @@
 # A running stack holds a `pool` stack lease. An agent's lapses after
 # POOL_IDLE (10 min) without a devtools or localhost call from its
 # session, and nothing extends it but use; jrb's (started outside
-# Claude) lasts until `dev down` or the session ends. When it is gone
+# Claude) lasts until `dev down` or the session ends; a --tunnel one is
+# shared (`pool wait stack --shared`) and lasts until `dev down`, past
+# any idle spell or Claude session's end. When it is gone
 # the stack goes down (`dev _expire`), so an agent's stack left alone
 # hands back its units and its RAM.
 
@@ -250,7 +252,7 @@ _dev_up() {
   done
   export DEV_TUNNEL
   _s="$(_session)"
-  POOL_OWNER="$_s" pool wait stack
+  POOL_OWNER="$_s" pool wait stack ${DEV_TUNNEL:+--shared}
   _detach_if_inside_run up $_args
   _start_expire "$_s"
   mkdir -p "$(_log_dir)"
@@ -259,7 +261,7 @@ _dev_up() {
   # A failed start hands the lease straight back, not after GRACE.
   trap '_rc=$?; rm -f "$(_up_pidfile)"
     test "$_rc" = 0 || _has_stack "$_s" ||
-      POOL_OWNER="$_s" pool release --quiet || true' EXIT
+      POOL_OWNER="$_s" pool release --quiet --down || true' EXIT
   _tags=''
   _rebuild
   _source_dev_file "$_df"
@@ -367,7 +369,7 @@ _dev_down() {
   echo "session: $_s run window reset, $(echo $_old | wc -w | tr -d ' ') \
 processes stopped"
   _stop_chrome_mcp "$_s"
-  POOL_OWNER="$_s" pool release --quiet || true
+  POOL_OWNER="$_s" pool release --quiet --down || true
 }
 
 _dev_restart() {

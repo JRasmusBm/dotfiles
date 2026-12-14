@@ -5,9 +5,13 @@ out of swap and a freed slot goes to the next agent at once.
 
   pool [ls]            units held, holders, queue (oldest first)
   pool :               fzf a holder or waiter, switch to its session
-  pool wait KIND       queue for a lease (KIND browser or stack) for
+  pool wait KIND [--shared]
+                       queue for a lease (KIND browser or stack) for
                        this session; exit 0 once held. Keeps its place
-                       when asked again. Run it in the background
+                       when asked again. Run it in the background.
+                       --shared: the stack serves someone else (`dev
+                       up --tunnel`), so it never expires and only
+                       `release --down` frees it
   pool take heavy PID [UNITS]
                        queue for a heavy job that PID holds until it
                        exits. Behind this session's own heavy job (a
@@ -16,9 +20,11 @@ out of swap and a freed slot goes to the next agent at once.
                        heavy job per session runs at a time. UNITS:
                        the hook's weight, else weighed from PID's
                        command
-  pool release [--quiet]
+  pool release [--quiet] [--down]
                        drop this session's lease and quit its devtools
-                       Chrome (the MCP restarts it on the next call)
+                       Chrome (the MCP restarts it on the next call);
+                       a shared stack's lease only with --down (`dev
+                       down`), so a session's end leaves it up
   pool touch [SESSION]  renew SESSION's lease
   pool held SESSION [KIND]
                        exit 0 when SESSION holds a lease (of KIND)
@@ -84,7 +90,10 @@ lease but use. A stack lease whose stack is gone after POOL_GRACE
 (180) is dropped. Gone means tmux said so: a caller that can't reach
 the tmux server (another socket dir, no tmux on PATH) drops nothing. jrb's own stacks (CLAUDECODE unset) take their
 units at once, never queue and never expire: `dev down` or the end of
-the session frees them.
+the session frees them. A shared stack (`dev up --tunnel`) serves
+someone else, whose traffic renews nothing: it never expires, and a
+Claude session's end (SessionEnd's `pool release`) leaves it up; only
+`dev down` frees it.
 
 State: $LOCAL_CONFIG/pool/state.json (flock on .lock). History:
 pool/history.tsv, one row per event: epoch event kind owner units
@@ -442,7 +451,8 @@ class Pool:
                     print(f'pool: TERMed pid {h["pid"]}, no CPU for '
                           f'{STALL}s', file=sys.stderr)
                 continue
-            if not h.get('human') and t - h['seen'] > IDLE:
+            if (not h.get('human') and not h.get('shared')
+                    and t - h['seen'] > IDLE):
                 if session_gone(h['owner']):
                     self.drop(h, 'release', 'session gone')
                     continue
@@ -662,7 +672,7 @@ def wait_turn(kind, o, pid=None, tag='', units=None):
         time.sleep(POLL)
 
 
-def cmd_wait(kind):
+def cmd_wait(kind, shared=False):
     if kind not in LEASES:
         sys.exit(f'pool: wait takes {" or ".join(LEASES)}, not {kind}')
     o = owner()
@@ -673,15 +683,24 @@ def cmd_wait(kind):
             if not AGENT and kind == 'stack':
                 # jrb's stack riding an agent's lease is his now.
                 h['human'] = True
+            if shared:
+                h['shared'] = True
             return 0
         if h:
             # A browser lease growing into a stack: give the unit back
             # first, so nothing is held while queued.
             p.drop(h, 'release', 'upgrade to stack')
         if not AGENT:
-            p.take_now(kind, o, human=True)
+            h = p.take_now(kind, o, human=True)
+            if shared:
+                h['shared'] = True
             return 0
     used = wait_turn(kind, o)
+    if shared:
+        with Pool() as p:
+            h = p.lease(o)
+            if h:
+                h['shared'] = True
     print(f'pool: {o} holds a {kind} lease ({used}/{CAP} units). It '
           f'expires after {IDLE // 60} idle minutes (no devtools or '
           'localhost call); `dev down` or `pool release` when done.')
@@ -760,12 +779,14 @@ def command_of(pid):
     return c
 
 
-def cmd_release(quiet=False):
+def cmd_release(quiet=False, down=False):
     o = owner()
     msg = 'held no lease'
     with Pool() as p:
         h = p.lease(o)
-        if h and h.get('human') and AGENT:
+        if h and h.get('shared') and not down:
+            msg = 'holds a shared stack: left alone, `dev down` frees it'
+        elif h and h.get('human') and AGENT:
             msg = "holds jrb's own stack: left alone"
         elif h:
             p.drop(h, 'release')
@@ -972,6 +993,8 @@ def cmd_ls():
         if h['kind'] == 'heavy':
             note = (f'{"mem " if h.get("mem") else ""}pid {h["pid"]} '
                     f'{h.get("tag", "")}')
+        elif h.get('shared'):
+            note = 'shared, held until `dev down`'
         elif h.get('human'):
             note = 'jrb, renewed by focus'
         else:
@@ -999,7 +1022,7 @@ def cmd_legacy_ls():
     with Pool() as p:
         holders = [h for h in p.holders if h['kind'] == 'stack']
     for i, h in enumerate(holders, 1):
-        t = now() if h.get('human') else h['seen']
+        t = now() if h.get('human') or h.get('shared') else h['seen']
         until = time.strftime('%H:%M:%S', time.localtime(t + IDLE))
         print(f'{i}\thold\tdev:{h["owner"]} until {until}')
 
@@ -1434,6 +1457,15 @@ def cmd_test():
     time.sleep(1.1)
     fake('FAKE_PANES', '\n')
     check('tmux says the stack is gone: lease dropped', t3s() == [])
+    fake('FAKE_PANES', 'be\n')
+    run('s1', 'wait', 'stack', '--shared', **t3)
+    time.sleep(1.1)
+    run('x', 'ls', POOL_IDLE='0', **t3)
+    check('shared: an idle shared stack does not expire', t3s() == ['s1'])
+    run('s1', 'release', '--quiet', **t3)
+    check("shared: a session's release leaves it", t3s() == ['s1'])
+    run('s1', 'release', '--quiet', '--down', **t3)
+    check('shared: release --down (dev down) frees it', t3s() == [])
 
     # Cutover: a first run counts what test-slot and heavy-slot hold.
     old = tempfile.mkdtemp(prefix='pool-test.')
@@ -1544,12 +1576,12 @@ def main(a):
         cmd_ls()
     elif cmd == ':':
         return cmd_pick()
-    elif cmd == 'wait' and len(a) == 2:
-        return cmd_wait(a[1])
+    elif cmd == 'wait' and a[2:] in ([], ['--shared']):
+        return cmd_wait(a[1], a[2:] == ['--shared'])
     elif cmd == 'take' and len(a) in (3, 4):
         return cmd_take(*a[1:])
     elif cmd == 'release':
-        cmd_release('--quiet' in a)
+        cmd_release('--quiet' in a, '--down' in a)
     elif cmd == 'touch':
         cmd_touch(a[1:])
     elif cmd == 'held' and len(a) in (2, 3):
