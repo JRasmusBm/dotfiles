@@ -37,17 +37,19 @@ helps or hurts.
   so `head-status on-me` lists it. A config change is made now,
   never "at next restart". Head's doc keeps only asks spanning
   children. Test: could this chat be cleared now with nothing lost?
+- What a child does lives in the `head-child` skill, which every
+  child loads (wt's kickoff and its session start say so). A rule
+  for children changes there: commit, merge, pull, and skill-fresh
+  hands each child the diff at its next prompt. Never tell a rule
+  out to children: one rule told to ~50 chats jams the run-slot
+  queue for everyone.
 - A child's change is picked onto head as soon as it loads: he
   reviews only what is on head, so nothing is "in review" before
-  it's there. The cherry-pick into head is the child's task: it
-  picks its commits onto a local branch off head's current tip,
-  resolves any conflict, checks it loads and its tests pass, then
-  runs `head-status land <sha>` itself; the head session takes no
-  turn for it. Only that code moves head (queued on a per-head lock,
-  fast-forward or replay, push, stack restart); no session pushes
-  head by hand. A conflict exits 1 with head's new tip and files:
-  the child re-picks onto it. A second bounce prints `hotspot`: the
-  change likely can't ship alone (next bullet).
+  it's there. The child lands it (`head-status land <sha>`); the
+  head session takes no turn for it. Only that code moves head
+  (queued on a per-head lock, fast-forward or replay, push, stack
+  restart); no session pushes head by hand. A second bounce prints
+  `hotspot`: the change likely can't ship alone (next bullet).
 - When a change can't ship alone (it needs another unshipped change,
   or half-exposes something), say so. Then ship them together, or
   ship one first.
@@ -65,17 +67,14 @@ helps or hurts.
   An OK on a design call is not that word.
 - Answer his questions with your own view. Change course only on a
   decision.
-- His inbox and Slack are not for children. A child posts nothing
-  and drafts nothing there, not even into his Slack drafts. Nothing
-  a child sends takes a turn here: its pings (an ask, a red check, a
-  permission prompt) show under WAITING ON YOU until its session
-  moves past them, and its `wt-tell` to you (a reply it drafted,
-  "green, try it") is a report `head-status` lists under REPORTS
-  until an overview shows it, under WAITING ON YOU when it names
-  him. A stall is the row's `[stalled: why]`. Only an ask you must
-  answer at once interrupts you (`WT_TELL_TURN=1 wt-tell …`). Handle
-  them on your next run: brief or answer the child's agent and get it
-  ship-ready.
+- Nothing a child sends takes a turn here: its pings show under
+  WAITING ON YOU until its session moves past them, and its
+  `wt-tell` to you (a reply it drafted, "green, try it") is a report
+  `head-status` lists under REPORTS until an overview shows it,
+  under WAITING ON YOU when it names him. A stall is the row's
+  `[stalled: why]`. Only an ask you must answer at once interrupts
+  you (`WT_TELL_TURN=1 wt-tell …`). Handle them on your next run:
+  brief or answer the child's agent and get it ship-ready.
   A turn names only what is new for him.
 
 ## Knowing where things are: `head-status`
@@ -167,23 +166,13 @@ Head's `.jrb/doc.md` keeps only what head-status can't derive:
 - <decision> | <why>
 ```
 
-## What children write
+## Children
 
-head-status reads two things from each child, so brief every child
-to keep them:
-
-- Its `.jrb/doc.md` header: line 1 `# <TICKET>: <title>`, then
-  `Now: <what it's doing>` while building; once it's on head for
-  him to try, `What: <what it does>`, `Try: <where to click → what
-  to see>`, `Open: <question for him, if any>`; and
-  `Workstream: <workstream id>` where its task belongs, which you
-  give the child when you start it (the head's own workstream unless
-  the work fits another). No line: sync puts its task in the inbox
-  workstream (configured in the overlay); a task he moves rewrites
-  the line.
-- Every turn ends with one line:
-  `Status: <state> · <next> · <waiting on>`, e.g.
-  `Status: green, on head · ship word · jrb`.
+head-status reads each child's doc header and its turn-ending
+`Status:` line, as the `head-child` skill tells it to keep them.
+When you start a child, give it its `Workstream:` id (the head's
+own unless the work fits another; no line: sync puts its task in
+the inbox workstream, configured in the overlay).
 
 ## Mechanics
 
@@ -192,15 +181,10 @@ to keep them:
   not him. Its row moves to the board's `# HEAD` and stays there
   until `wt head off`: head never parks or ships itself.
 - Each change: a child ticket under the parent before its commit
-  lands on head, one commit with a test, its subject naming that
-  child. The child makes the commit on its local branch off head
-  and lands it with `head-status land <sha>`. A head commit
-  naming only the parent has no ship path:
-  it looks shipped to anyone trying head, and never reaches prod.
-- Ship: `WT_NO_ATTACH=1 wt fix <child ticket url>`, cherry-pick onto
-  base, PR, ship, then `wt w8 --on merge:#N` (board: SHIPPING).
-- A ship branch never names the parent: ship hooks move the ticket
-  the branch names.
-- After the merge the child moves on the board, not in a doc:
-  `wt rp` (PROD REVIEW, needs live verification), `wt ra` (TO
-  ANNOUNCE), `wt done`.
+  lands on head, then `WT_NO_ATTACH=1 wt fix|feat <child ticket
+  url>` in head's worktree: the child starts off base, its kickoff
+  names `head-child`, and it builds, lands and ships from there. A
+  head commit naming only the parent has no ship path: it looks
+  shipped to anyone trying head, and never reaches prod. A ship
+  branch never names the parent: ship hooks move the ticket the
+  branch names.

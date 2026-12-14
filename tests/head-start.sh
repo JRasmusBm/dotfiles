@@ -3,7 +3,8 @@
 # tests/head-start.sh [HOOK] — claude/head-start.sh tells a session in
 # a head's worktree to load head-branch and shows the cached overview
 # (not the cards) with its age, or a live head-status run without a
-# cache; a child or the main checkout gets nothing. Temp repo, config
+# cache; a head's child is told to run head-child (RAS-195); a
+# worktree on no head or the main checkout gets nothing. Temp repo, config
 # and cache; head-status is a fake.
 
 set -u
@@ -19,11 +20,13 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; _fail=1; fi; }
 _r="$_t/app"
 git init -q "$_r"
 git -C "$_r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m i
-for s in abc-1-head abc-2-child; do
+for s in abc-1-head abc-2-child abc-3-loose abc-4-orphan; do
   git -C "$_r" worktree add -q -b "$s" "$_r/.worktrees/$s"
 done
 mkdir -p "$_t/cfg/worktrees" "$_t/bin"
 echo abc-1-head > "$_t/cfg/worktrees/app.heads"
+printf 'abc-2-child\tabc-1-head\nabc-4-orphan\tabc-0-gone\n' \
+  > "$_t/cfg/worktrees/app.children"
 printf '#!/bin/sh\necho "live overview from $(pwd -P)"\n' \
   > "$_t/bin/head-status"
 chmod +x "$_t/bin/head-status"
@@ -44,7 +47,13 @@ check 'head with a cache: its overview and age, no cards' \
    grep -qx " ABC-2" "$_t/cached" && ! grep -q "^## " "$_t/cached" &&
    ! grep -q "live overview" "$_t/cached"'
 
-check 'a child says nothing' \
-  'test -z "$(run "$_r/.worktrees/abc-2-child")"'
+check 'a child: run head-child, no overview' \
+  'test "$(run "$_r/.worktrees/abc-2-child")" = "This worktree is head \
+branch abc-1-head'"'"'s child: run the head-child skill before your next \
+step, its rules are yours."'
+check 'a worktree on no head says nothing' \
+  'test -z "$(run "$_r/.worktrees/abc-3-loose")"'
+check 'a child of a head no longer marked says nothing' \
+  'test -z "$(run "$_r/.worktrees/abc-4-orphan")"'
 check 'the main checkout says nothing' 'test -z "$(run "$_r")"'
 exit $_fail

@@ -1001,9 +1001,10 @@ overview, documents, milestones and issues."
       ;;
   esac
   if test -n "$_prompt" && test -n "$_head"; then
-    _prompt="$_prompt Head branch $_head started you: your pings and \
-wt-tells reach its agent's head-status, not Rasmus, so ask it what you \
-would ask him; it answers on its next run."
+    # The skill, not this prompt, holds the rules: skill-fresh brings
+    # a change to them to every child that ran it (RAS-195).
+    _prompt="$_prompt Head branch $_head started you: run the \
+head-child skill first, its rules are yours."
   fi
 
   _root="$(_main_root)"
