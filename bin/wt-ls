@@ -4,6 +4,10 @@ row) by status, and the actions on them. Read-only unless an action
 flag is given; nothing is started at boot (RAS-187).
 
   wt ls [FILTER...] [--tsv] [--offline]
+  wt wc [FILTER...] [--tsv] [--offline]   counts only: the quiet line,
+        then one line per status, its total and per-repo breakdown
+        (`dormant 152  (big 140, small 12)`); --tsv: status repo
+        count, one row per status and repo with units
   wt ls FILTER... --revive [--agents]   bring dormant units back:
         their sessions, and with --agents their chats (resumed through
         run-slot, never one already running; a chat that was mid-turn
@@ -136,7 +140,11 @@ def main_root(path):
     """The main checkout of PATH, also when PATH is gone."""
     d = run(["git", "-C", path, "rev-parse", "--git-common-dir"]).strip()
     if d:
-        return os.path.dirname(os.path.realpath(os.path.join(path, d)))
+        d = os.path.realpath(os.path.join(path, d))
+        # A submodule's git dir (.git/modules/x) names its checkout.
+        wt = run(["git", "--git-dir", d, "config", "core.worktree"]).strip()
+        return os.path.realpath(os.path.join(d, wt)) if wt \
+            else os.path.dirname(d)
     if "/.worktrees/" in path:
         return path.split("/.worktrees/")[0]
     return None
@@ -430,6 +438,29 @@ def show(sel, tsv):
         print()
 
 
+def counts(sel, tsv):
+    by = {st: {} for st in ORDER}
+    for u in sel:
+        by[u["status"]][u["repo"]] = by[u["status"]].get(u["repo"], 0) + 1
+    for st in ORDER:
+        by[st] = sorted(by[st].items(), key=lambda x: (-x[1], x[0]))
+    if tsv:
+        for st in ORDER:
+            for repo, c in by[st]:
+                print(f"{st}\t{repo}\t{c}")
+        return
+    quiet, rules = quiet_of()
+    if rules:
+        print("# quiet: " + "; ".join(
+            f"{s} {'default' if sc == 'all' else sc}" for s, sc in rules))
+    w = len(str(len(sel)))
+    for st in ORDER:
+        line = f"{st:<7} {sum(c for _, c in by[st]):>{w}}"
+        if by[st]:
+            line += "  (" + ", ".join(f"{r} {c}" for r, c in by[st]) + ")"
+        print(line)
+
+
 def say(state, u, detail=""):
     print(f"{state}\t{u['session']}" + (f"\t{detail}" if detail else ""))
 
@@ -579,14 +610,15 @@ def clean(sel):
 def main(argv):
     flags = {a for a in argv if a.startswith("--")}
     filters = [a for a in argv if not a.startswith("--")]
-    known = {"--tsv", "--offline", "--revive", "--agents", "--stop",
+    known = {"--wc", "--tsv", "--offline", "--revive", "--agents", "--stop",
              "--kill", "--clean", "--force", "--help"}
     if flags - known or "--help" in flags or filters[:1] in (["help"],):
         print(__doc__, file=sys.stderr)
         return 0 if flags <= known else 2
     actions = flags & {"--revive", "--stop", "--kill", "--clean"}
-    if len(actions) > 1:
-        print("wt ls: one action at a time", file=sys.stderr)
+    if len(actions) + ("--wc" in flags) > 1:
+        print("wt ls: one action at a time; wc takes none",
+              file=sys.stderr)
         return 2
     if actions and not filters:
         print("wt ls: an action needs a filter (`all` for every unit)",
@@ -604,6 +636,9 @@ def main(argv):
         return kill(sel, force)
     if "--clean" in actions:
         return clean(sel)
+    if "--wc" in flags:
+        counts(sel, "--tsv" in flags)
+        return 0
     show(sel, "--tsv" in flags)
     return 0
 

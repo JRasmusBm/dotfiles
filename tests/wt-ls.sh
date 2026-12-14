@@ -107,6 +107,15 @@ _check "filter: a session glob, a repo, a head" \
     && test "$(_ls head:x-10 --tsv | cut -f2 | tr "\n" " ")" = "x-10 x-11 "'
 _check "filter: kinds narrow (status and repo)" \
   'test "$(_ls r idle --tsv | cut -f2)" = x-11'
+_wc="working 1  (r 1);idle    1  (r 1);shell   1  (r 1);"
+_wc="${_wc}dormant 2  (r 2);stale   2  (r 2);"
+_check "wc: one count line per status, per-repo breakdown, no rows" \
+  'test "$(_ls --wc | grep -v "^#" | tr "\n" ";")" = "$_wc"'
+_check "wc: a filter narrows what is counted" \
+  'test "$(_ls --wc idle | grep -c " 0$")" -eq 4'
+_check "wc: --tsv is status repo count" \
+  '_ls --wc --tsv | grep -qx "dormant	r	2" \
+    && test "$(_ls --wc --tsv | wc -l)" -eq 5'
 
 : > "$FAKE/log"
 _check "action: needs a filter" \
