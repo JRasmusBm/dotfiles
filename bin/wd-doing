@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+# wd-alias: do
+# wd-help: what each unit is doing now: its processes, and what for
+"""wd doing (do) — for each unit: what it is doing right now, the
+processes it runs grouped by purpose, and what each is for.
+Deterministic, no LLM, fast: one ps, one lsof (cwds), tmux's panes,
+Claude's session files and transcript tails, the pool's state.
+
+  wd doing [REF...] [--tsv]
+  wt ls board:nf | wd do
+
+Refs from args, else a piped stdin (one per line), else every unit
+with something running. Refs are opaque: each resolves through `wt
+ref`; one it can't place is its stderr line and exit 1, the others
+still print. One block per unit, under 80 columns; nothing running
+reads `idle`. --tsv: ref, then each line as `kind: what`,
+TAB-separated.
+
+A process is the unit's when it sits under the unit's Claude or a
+pane of its tmux session, else when its cwd (or an ancestor's) is in
+the worktree. Editors, shells, MCP servers and stray sleeps are not
+shown. Kinds:
+  agent     each Claude: busy or idle, how long up, what it does now
+            (the transcript's in-flight tool call: Bash and its
+            description, editing or reading a file, a subagent)
+  sub       a subagent still running, and its own in-flight call
+  tests, typecheck, lint, build, deps, git, ci, gh, wait, bash
+            a tool call (Bash) or a pane's job, by what runs in it,
+            with its targets (test files, git subcommand) and the
+            Bash description; age, CPU and memory of its tree
+  dev       the dev stack's processes (servers, caddy, redis)
+  pool      a lease held or a heavy job queued in `pool`
+  said      the agent's `Status:` line, else its last paragraph
+"""
+
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import stat
+import sys
+import textwrap
+import time
+
+_here = os.path.dirname(os.path.realpath(__file__))
+
+
+def _load(name, file):
+    spec = importlib.util.spec_from_loader(name, importlib.machinery.
+        SourceFileLoader(name, os.path.join(_here, file)))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+sb = _load("shibl", "wd-shipblocked")
+bl = _load("blocked", "wd-blocked")
+
+NOW = time.time()
+CONTAINER = re.compile(r"^-?(\S*/)?(zsh|bash|sh|fish)( -[il]+)?$|"
+                       r"^(\S*/)?tmux\b")
+IGNORE = re.compile(r"^(\S*/)?(n?vim|caffeinate|less|man|htop|top|"
+                    r"ugrep|tee|_)\b")
+APP = ".app/Contents/"
+TOOL = "shell-snapshots/"
+RULES = [
+    ("tests", r"\b(vitest|jest|mocha|pytest|playwright|cypress)\b|"
+              r"\b(yarn|npm|pnpm) (run )?test\b|\brun-tests\b|"
+              r"\btests?/[\w./-]+\.(sh|py)\b"),
+    ("typecheck", r"\btsc\b|\bcheck-ts\b|\bmypy\b|\bpyright\b"),
+    ("lint", r"\beslint\b|\b(yarn|npm|pnpm) (run )?lint\b|\bruff\b|"
+             r"\bshellcheck\b"),
+    ("build", r"\b(yarn|npm|pnpm) (run )?build\b|\bvite build\b|"
+              r"\bnext build\b|(^|/)make\b|\b(cargo|go) build\b"),
+    ("deps", r"\b(yarn|npm|pnpm) (install|ci|add)\b|\bpip install\b|"
+             r"\bpoetry install\b|\buv sync\b"),
+    ("pool", r"\bpool (take|wait)\b"),
+    ("ci", r"\bgh (pr checks|run watch)\b"),
+    ("git", r"^(\S*/)?git\s"),
+    ("gh", r"^(\S*/)?gh\s"),
+    ("dev", r"redis-server|\bcaddy\b|postgres|\bdev (up|_expire)\b|"
+            r"\bvite\b|webpack serve|http-server|next dev|nodemon|"
+            r"docker|uvicorn|gunicorn|mcp/server|esbuild --service"),
+    ("wait", r"^(\S*/)?sleep\s+\d"),
+]
+RULES = [(k, re.compile(r)) for k, r in RULES]
+RANK = [k for k, _ in RULES] + ["bash"]
+
+
+def secs(etime):
+    d, _, hms = etime.rpartition("-")
+    p = [int(x) for x in hms.split(":")]
+    while len(p) < 3:
+        p.insert(0, 0)
+    return int(d or 0) * 86400 + p[0] * 3600 + p[1] * 60 + p[2]
+
+
+def dur(s):
+    s = int(s)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 86400}d{s % 86400 // 3600}h"
+
+
+def mem(kb):
+    return f"{kb / 2**20:.1f}G" if kb >= 2**20 else f"{kb // 1024}M"
+
+
+class Snap:
+    """One look at the machine: processes, their cwds, tmux panes,
+    live Claude sessions and the pool."""
+
+    def __init__(self):
+        self.ps = {}
+        _, out, _ = sb.run(["ps", "-axo",
+                            "pid=,ppid=,etime=,%cpu=,rss=,command="])
+        for ln in out.splitlines():
+            p = ln.split(None, 5)
+            if len(p) == 6 and p[0].isdigit():
+                try:
+                    self.ps[int(p[0])] = dict(
+                        ppid=int(p[1]), age=secs(p[2]), cpu=float(p[3]),
+                        rss=int(p[4]), cmd=p[5])
+                except ValueError:
+                    pass
+        self.kids = {}
+        for pid, v in self.ps.items():
+            self.kids.setdefault(v["ppid"], []).append(pid)
+        self.cwd = {}
+        _, out, _ = sb.run(["lsof", "-a", "-d", "cwd", "-u",
+                            str(os.getuid()), "-Fpn"])
+        pid = None
+        for ln in out.splitlines():
+            if ln[:1] == "p" and ln[1:].isdigit():
+                pid = int(ln[1:])
+            elif ln[:1] == "n" and pid:
+                self.cwd[pid] = ln[1:]
+        _, out, _ = sb.run(["tmux", "list-panes", "-a", "-F",
+                            "#{pane_pid}\t#{session_name}"])
+        self.panes = [(int(a), b) for a, _, b in
+                      (ln.partition("\t") for ln in out.splitlines())
+                      if a.isdigit()]
+        self.claude = {}
+        for f in glob.glob(os.path.join(sb.CLAUDE, "sessions", "*.json")):
+            try:
+                with open(f) as fh:
+                    s = json.JSONDecoder().raw_decode(fh.read().lstrip())[0]
+                pid = int(os.path.basename(f)[:-5])
+            except (OSError, ValueError):
+                continue
+            if pid in self.ps and s.get("sessionId"):
+                self.claude[pid] = s
+        self.pool = bl.read_json(os.path.join(sb.CFG, "pool", "state.json"))
+
+    def tree(self, pid):
+        out, todo = [], [pid]
+        while todo:
+            p = todo.pop()
+            if p in self.ps:
+                out.append(p)
+                todo += self.kids.get(p, [])
+        return out
+
+
+def inside(cwd, path):
+    if cwd != path and not cwd.startswith(path + "/"):
+        return False
+    rest = cwd[len(path):]
+    return "/.worktrees/" not in rest
+
+
+def owners(snap, units):
+    """{pid: unit path}: under a unit's Claude or tmux pane first,
+    else the nearest cwd inside a unit's worktree."""
+    by_sess = {u["session"]: u["path"] for u in units}
+    paths = sorted((u["path"] for u in units), key=len, reverse=True)
+    root = {}
+    for pid, s in snap.claude.items():
+        p = by_sess.get((s.get("tmux") or "").split(":")[0]) or next(
+            (x for x in paths if inside(s.get("cwd", ""), x)), None)
+        if p:
+            root[pid] = p
+    panes = {pid for pid, _ in snap.panes}
+    for pid, sess in snap.panes:
+        if sess in by_sess:
+            root.setdefault(pid, by_sess[sess])
+
+    def cwd_unit(pid):
+        c = snap.cwd.get(pid)
+        return next((x for x in paths if c and inside(c, x)), None)
+
+    own = {}
+    for pid in snap.ps:
+        chain, p = [], pid
+        while p in snap.ps and p not in chain and p > 1:
+            chain.append(p)
+            p = snap.ps[p]["ppid"]
+        o = next((root[p] for p in chain if p in root), None)
+        if not o and not any(p in panes or APP in snap.ps[p]["cmd"]
+                             for p in chain):
+            o = next((u for u in map(cwd_unit, chain) if u), None)
+        if o:
+            own[pid] = o
+    return own
+
+
+def argv0(cmd):
+    return os.path.basename(cmd.split(None, 1)[0]) if cmd.strip() else ""
+
+
+def pretty(cmd, path, n=60):
+    """A command made short: interpreters and flags before the script
+    dropped, paths shortened."""
+    t = cmd.split()
+    if t and argv0(cmd) in ("node", "python", "python3", "ruby", "bun",
+                            "deno", "sh", "bash", "zsh") or \
+            re.match(r"python3\.\d+", argv0(cmd)):
+        i = 1
+        while i < len(t) - 1 and t[i].startswith("-") and t[i] != "-":
+            i += 1
+        t = t[i:]
+    out = []
+    for x in t:
+        m = re.search(r"node_modules/(?:\.bin/)?((?:@[^/]+/)?[^/]+)", x)
+        if m:
+            x = m.group(1)
+        elif x.startswith(path + "/"):
+            x = x[len(path) + 1:]
+        elif x.startswith("/"):
+            x = os.path.basename(x) if not out else x.replace(
+                os.path.expanduser("~"), "~")
+        out.append(x)
+    return sb.short(" ".join(out), n)
+
+
+def kind(cmd):
+    return next((k for k, r in RULES if r.search(cmd)), None)
+
+
+def targets(cmd):
+    names = []
+    for x in cmd.split()[1:]:
+        if x.startswith("-") or "=" in x or "$" in x:
+            continue
+        if "/" in x or re.search(r"\.(test|spec)\.|\.(py|sh|ts|js)$", x):
+            b = os.path.basename(x.rstrip("/"))
+            b = re.sub(r"(\.(test|spec))?\.(t|j)sx?$|\.(py|sh)$", "", b)
+            if b and b not in names and not b.endswith(
+                    ("node", "yarn", "npm", "mocha", "jest", "vitest")):
+                names.append(b)
+    if not names:
+        return ""
+    return ", ".join(names[:3]) + (f" +{len(names) - 3}"
+                                   if len(names) > 3 else "")
+
+
+def intent(k, cmd, path):
+    words = cmd.split()
+    if k == "tests":
+        t = targets(cmd)
+        return "running tests" + (f": {t}" if t else
+                                  f" ({pretty(cmd, path, 40)})")
+    if k == "typecheck":
+        m = re.search(r"(?:-p|--project)\s+(\S+)", cmd)
+        return "typechecking" + (f" {pretty(m.group(1), path)}" if m else "")
+    if k == "lint":
+        t = targets(cmd)
+        return "linting" + (f": {t}" if t else "")
+    if k == "build":
+        return "building: " + pretty(cmd, path, 50)
+    if k == "deps":
+        return "installing dependencies"
+    if k == "pool":
+        m = re.search(r"\bpool (take|wait) (\w+)", cmd)
+        return f"waiting for a {m.group(2) if m else ''} pool slot"
+    if k == "ci":
+        return "watching CI: " + pretty(cmd, path, 50)
+    if k in ("git", "gh"):
+        return pretty(cmd, path, 60)
+    if k == "wait":
+        return " ".join(words[:2])
+    return pretty(cmd, path)
+
+
+def eval_of(cmd):
+    """A Bash tool call's own command, out of Claude's zsh -c wrapper
+    (and the pool hook's prefix)."""
+    m = re.search(r"&& eval '(.*?)'(?: < /dev/null)?(?: && pwd -P .*)?$",
+                  cmd, re.S)
+    s = m.group(1) if m else cmd
+    s = s.replace("'\"'\"'", "'").replace("\\012", "\n")
+    return re.sub(r"^pool take heavy \$\$ \d+ \|\| exit 75\n", "", s)
+
+
+def tail(f, size=400_000):
+    try:
+        with open(f, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(f) - size))
+            return fh.read().decode(errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def calls(f):
+    """From a transcript's tail: (pending tool calls [(name, input)],
+    {Bash command: description}, its last tool call's (name, time),
+    whether its last assistant message ended the turn)."""
+    uses, done, bash, last, ended = {}, set(), {}, None, False
+    for ln in tail(f):
+        if '"tool_use"' not in ln and '"tool_result"' not in ln and \
+                '"stop_reason"' not in ln:
+            continue
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        msg = e.get("message") or {}
+        c = msg.get("content")
+        if not isinstance(c, list):
+            continue
+        if e.get("type") == "assistant":
+            ended = msg.get("stop_reason") == "end_turn"
+        for b in c:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use":
+                inp = b.get("input") or {}
+                uses[b.get("id")] = (b.get("name", "?"), inp)
+                last = (b.get("name", "?"), sb.ts(e.get("timestamp")))
+                if b.get("name") == "Bash" and inp.get("command"):
+                    bash[inp["command"]] = inp.get("description") or ""
+            elif b.get("type") == "tool_result":
+                done.add(b.get("tool_use_id"))
+    pend = [v for k, v in uses.items() if k not in done
+            and v[0] != "SubagentHandback"]
+    return pend, bash, last, ended
+
+
+def uncd(cmd):
+    """A command's first line, a leading `cd DIR &&` dropped."""
+    return re.sub(r"^\s*cd \S+\s*(&&|;)\s*", "", cmd.split("\n")[0])
+
+
+def doing(name, inp):
+    """What an in-flight tool call does, in a few words."""
+    f = os.path.basename(inp.get("file_path") or inp.get("path") or "")
+    if name == "Bash":
+        return "Bash: " + (inp.get("description") or sb.short(
+            uncd(inp.get("command", "")).replace(sb.HOME, "~"), 60))
+    if name in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
+        return f"editing {f}"
+    if name == "Read":
+        return f"reading {f}"
+    if name in ("Grep", "Glob"):
+        return f"searching {sb.short(inp.get('pattern', ''), 40)}"
+    if name in ("Agent", "Task"):
+        return f"waiting on subagent \"{inp.get('description', '?')}\""
+    if name == "Skill":
+        return f"loading skill {inp.get('skill', '?')}"
+    if name in ("WebFetch", "WebSearch"):
+        return f"{name}: {sb.short(inp.get('url') or inp.get('query', ''), 50)}"
+    return name.replace("mcp__", "").replace("__", " ")
+
+
+def subagents(f):
+    """[(description, what it does now, its Bash descriptions)] of the
+    subagents still running beside transcript F."""
+    out = []
+    for g in glob.glob(os.path.join(f[:-6], "subagents", "agent-*.jsonl")):
+        try:
+            age = NOW - os.path.getmtime(g)
+        except OSError:
+            continue
+        if age > 3600:
+            continue
+        pend, bash, _, ended = calls(g)
+        if not pend and (ended or age > 120):
+            continue
+        meta = bl.read_json(g[:-6] + ".meta.json")
+        out.append((meta.get("description") or os.path.basename(g)[6:14],
+                    doing(*pend[-1]) if pend else "thinking", bash))
+    return out
+
+
+def res(snap, pids):
+    return (sum(snap.ps[p]["cpu"] for p in pids),
+            sum(snap.ps[p]["rss"] for p in pids))
+
+
+def report(u, snap, own):
+    """[(kind, what)] for unit U."""
+    path = u["path"]
+    mine = [p for p, o in own.items() if o == path]
+    agents, roots = [], []
+    for pid in mine:
+        v = snap.ps[pid]
+        par = v["ppid"]
+        pcmd = snap.ps.get(par, {}).get("cmd", "")
+        if pid in snap.claude:
+            agents.append(pid)
+        elif CONTAINER.match(v["cmd"]) or IGNORE.match(v["cmd"]):
+            continue
+        elif par in snap.claude:
+            if TOOL in v["cmd"]:
+                roots.append(pid)
+        elif own.get(par) != path or CONTAINER.match(pcmd):
+            if argv0(v["cmd"]) == "sleep" and par == 1:
+                continue
+            roots.append(pid)
+    out, bash = [], {}
+    for pid in sorted(agents, key=lambda p: snap.ps[p]["age"]):
+        s = snap.claude[pid]
+        f = os.path.join(sb.tdir(s.get("cwd") or path),
+                         s["sessionId"] + ".jsonl")
+        pend, b, last, _ = calls(f)
+        bash.update(b)
+        st = s.get("status") or "?"
+        now = "; ".join(doing(*x) for x in pend[-2:])
+        subs = subagents(f)
+        if not now and st == "busy" and subs:
+            now = f"waiting on {len(subs)} subagent" + "s"[len(subs) == 1:]
+        elif not now and st == "busy":
+            now = "thinking" + (f" (last: {last[0]} {dur(NOW - last[1])} "
+                                "ago)" if last and last[1] else "")
+        cpu, rss = res(snap, [pid])
+        what = f"{st} {dur(snap.ps[pid]['age'])} up ({cpu:.0f}%, {mem(rss)})"
+        out.append(("agent", what + (f": {now}" if now else "")))
+        for d, w, b in subs:
+            out.append(("sub", f"\"{d}\": {w}"))
+            bash.update(b)
+    grouped = {}
+    for pid in sorted(roots, key=lambda p: -snap.ps[p]["age"]):
+        tree = [p for p in snap.tree(pid) if p == pid or not IGNORE.match(
+            snap.ps[p]["cmd"]) and TOOL not in snap.ps[p]["cmd"]]
+        tool = TOOL in snap.ps[pid]["cmd"]
+        best = min(((kind(snap.ps[p]["cmd"]) or "bash", p) for p in tree
+                    if not (tool and p == pid)) or [("bash", pid)],
+                   key=lambda x: (RANK.index(x[0]), snap.ps[x[1]]["age"]
+                                  * -1))
+        k, p = best
+        cmd = snap.ps[p]["cmd"]
+        cpu, rss = res(snap, tree)
+        meta = f"({dur(snap.ps[pid]['age'])}, {cpu:.0f}%, {mem(rss)})"
+        if TOOL in snap.ps[pid]["cmd"]:
+            ev = eval_of(snap.ps[pid]["cmd"])
+            desc = next((d for c, d in bash.items() if d and (
+                c == ev or c in ev)), "")
+            first = pretty(uncd(ev), path)
+            what = intent(k, eval_of(cmd), path) if k != "bash" else \
+                (desc or first)
+            if k != "bash" and desc:
+                what += f" — {desc}"
+            out.append((k, f"{what} {meta}"))
+        elif k in ("dev", "bash"):
+            g = grouped.setdefault(k, [[], 0, 0.0, 0])
+            g[0].append(pretty(cmd, path, 30))
+            g[1] = max(g[1], snap.ps[pid]["age"])
+            g[2] += cpu
+            g[3] += rss
+        else:
+            out.append((k, f"{intent(k, cmd, path)} {meta}"))
+    for k, (names, age, cpu, rss) in grouped.items():
+        out.append((k, f"{', '.join(names)} ({dur(age)}, {cpu:.0f}%, "
+                       f"{mem(rss)})"))
+    out += pool(snap, u)
+    return out
+
+
+def pool(snap, u):
+    st, out = snap.pool, []
+    for h in st.get("holders", []):
+        if h.get("owner") == u["session"]:
+            out.append(("pool", f"holds a {h.get('kind')} slot "
+                                f"({h.get('units')}u, "
+                                f"{dur(NOW - h.get('since', NOW))})"))
+    q = st.get("queue", [])
+    for i, e in enumerate(q, 1):
+        if e.get("owner") == u["session"]:
+            out.append(("pool", f"{e.get('kind')} job queued, #{i} of "
+                                f"{len(q)} ({dur(NOW - e.get('at', NOW))})"))
+    for e in st.get("behind", []):
+        if e.get("owner") == u["session"]:
+            out.append(("pool", f"{e.get('kind')} job behind its own "
+                                f"({dur(NOW - e.get('at', NOW))})"))
+    return out
+
+
+def busy(lines):
+    return any(k != "agent" or not w.startswith(("idle", "?"))
+               for k, w in lines)
+
+
+def block(u, lines, said):
+    meta = " · ".join(x for x in (u["status"], u["board"],
+                                  u["pr"].replace(":", " ")) if x != "-")
+    out = [sb.short(f"{u['repo']} {u['session']}", 80),
+           "  " + sb.short(meta, 78)]
+    for k, w in lines or [("idle", "nothing running")]:
+        out += textwrap.wrap(f"{k:<9} {w}", 80, initial_indent="  ",
+                             subsequent_indent=" " * 12)
+    if said:
+        out += textwrap.wrap(said, 80, initial_indent=f"  {'said':<9} ",
+                             subsequent_indent=" " * 12)
+    return "\n".join(out)
+
+
+def main(argv):
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__.strip())
+        return 0
+    tsv = "--tsv" in argv
+    refs = [a for a in argv if not a.startswith("--")]
+    m = os.fstat(0).st_mode
+    if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
+        refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
+    default = not refs
+    _, out, _ = sb.run(["wt", "ls", "--refs"])
+    every = out.split()
+    if default:
+        refs = every
+    if not refs:
+        print("wd doing: no units", file=sys.stderr)
+        return 0
+    units, bad = sb.resolve(refs)
+    allu = [u for _, u in units + ([] if default else
+                                   sb.resolve(every)[0]) if u]
+    snap = Snap()
+    own = owners(snap, list({u["path"]: u for u in allu}.values()))
+    for r, u in units:
+        if not u:
+            continue
+        lines = report(u, snap, own)
+        if default and not busy(lines):
+            continue
+        said = sb.short(bl.last_said(u["path"]), 300) if any(
+            k == "agent" for k, _ in lines) else ""
+        if tsv:
+            print("\t".join([r] + ([f"{k}: {w}" for k, w in lines]
+                                   or ["idle: nothing running"])))
+        else:
+            print(block(u, lines, said) + "\n")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
