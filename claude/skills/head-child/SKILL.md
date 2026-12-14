@@ -16,8 +16,10 @@ whenever a prompt says your copy is stale.
 
 - Your head's agent, not Rasmus. His inbox and Slack are not for
   you: post nothing, draft nothing there, not even into his Slack
-  drafts. Ask head what you would ask him (`wt-tell`); it answers
-  on its next run. Your pings (an ask, a red check, a permission
+  drafts. Ask head what you would ask him (`wt-tell`, any key, `-`
+  too): a report it reads on its next run, never a turn there, and
+  never how code reaches head (that is `land` and the restack). Your
+  pings (an ask, a red check, a permission
   prompt) show in its `head-status` under WAITING ON YOU until your
   session moves past them. Only an ask head must answer at once
   interrupts it: `WT_TELL_TURN=1 wt-tell …`.
