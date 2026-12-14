@@ -4,10 +4,17 @@ row) by status, and the actions on them. Read-only unless an action
 flag is given; nothing is started at boot (RAS-187).
 
   wt ls [FILTER...] [--tsv] [--offline]
-  wt wc [FILTER...] [--tsv] [--offline]   counts only: the quiet line,
-        then one line per status, its total and per-repo breakdown
-        (`dormant 152  (big 140, small 12)`); --tsv: status repo
-        count, one row per status and repo with units
+  wt wc [FILTER...] [--by DIMS] [--tsv] [--offline]   counts only:
+        the quiet line, then per status its total, per repo, and
+        indented under it per board section and per topic:
+          dormant 152  (big 140, small 12)
+            board  none 120, IN PROGRESS 20, P0 12
+            topic  other 130, Threads 15, Tooling 7
+        --by repo,board,topic (default all): which breakdowns. Board:
+        the unit's board section, `none` with no row. Topic: the
+        priority (`prio`) its branch or session names a ticket of,
+        by the outcome's text before `:`; `other` when on none.
+        --tsv: status dim value count, one row per nonzero count
   wt ls FILTER... --revive [--agents]   bring dormant units back:
         their sessions, and with --agents their chats (resumed through
         run-slot, never one already running; a chat that was mid-turn
@@ -67,6 +74,8 @@ SAVED = os.path.join(CFG, "tmux-revive.saved")
 CLOSED = os.path.join(CFG, "run-slots", "closed")
 BOARDS = os.path.join(CFG, "worktrees")
 PRS = os.path.join(CFG, "wt-ls.prs")
+PRIO = os.path.join(CFG, "priorities")
+DIMS = ["repo", "board", "topic"]
 STALE_DAYS = float(os.environ.get("WT_LS_STALE_DAYS", "14"))
 ORDER = ["working", "idle", "shell", "dormant", "stale"]
 NOW = time.time()
@@ -509,16 +518,77 @@ def show(sel, tsv):
         print()
 
 
-def counts(sel, tsv):
-    by = {st: {} for st in ORDER}
+def topics():
+    """TICKET -> short outcome, as prio links them: the tickets sync
+    last read (priorities.tickets), else the last snapshot that held
+    the ticket open (priorities.log, so a done one older than a week
+    still counts), when that outcome is still ranked. Files only."""
+    ranked = {}
+    for r in rows(PRIO):
+        t = r[0]
+        if t.strip() and not t.startswith("#") and not t[0].isspace():
+            o = "\t".join(r).strip()
+            ranked[o.casefold()] = short(o)
+    out = {}
+    for r in rows(PRIO + ".log"):
+        if len(r) > 4 and r[3].casefold() in ranked:
+            for t in r[4].split():
+                out[t.upper()] = ranked[r[3].casefold()]
+    for r in rows(PRIO + ".tickets"):
+        if len(r) > 1 and r[0].casefold() in ranked:
+            out[r[1].upper()] = ranked[r[0].casefold()]
+    return out
+
+
+def short(outcome):
+    head = outcome.split(":", 1)[0].strip()
+    return head if head != outcome else " ".join(outcome.split()[:3])
+
+
+TICKETS = re.compile(r"(?<![a-z0-9])([a-z]+-[0-9]+)(?![0-9])", re.I)
+
+
+def topic(u, tps):
+    for n in (u["branch"], u["session"]):
+        for t in TICKETS.findall(n or ""):
+            if t.upper() in tps:
+                return tps[t.upper()]
+    return "other"
+
+
+def wrap(head, items):
+    """HEAD then ITEMS joined by ", ", wrapped at 80 columns under the
+    first item."""
+    lines, cur = [], head
+    for i, it in enumerate(items):
+        last = i == len(items) - 1
+        add = it + ("" if last else ",")
+        if cur.strip() and len(cur) + 1 + len(add) > 80:
+            lines.append(cur)
+            cur = " " * len(head) + add
+        else:
+            cur += ("" if cur.endswith(" ") else " ") + add
+    return lines + [cur]
+
+
+def counts(sel, tsv, dims):
+    tps = topics() if "topic" in dims else {}
+    by = {st: {d: {} for d in dims} for st in ORDER}
     for u in sel:
-        by[u["status"]][u["repo"]] = by[u["status"]].get(u["repo"], 0) + 1
+        vals = {"repo": u["repo"],
+                "board": u["board"] if u["board"] != "-" else "none",
+                "topic": topic(u, tps) if "topic" in dims else ""}
+        for d in dims:
+            b = by[u["status"]][d]
+            b[vals[d]] = b.get(vals[d], 0) + 1
     for st in ORDER:
-        by[st] = sorted(by[st].items(), key=lambda x: (-x[1], x[0]))
+        for d in dims:
+            by[st][d] = sorted(by[st][d].items(), key=lambda x: (-x[1], x[0]))
     if tsv:
         for st in ORDER:
-            for repo, c in by[st]:
-                print(f"{st}\t{repo}\t{c}")
+            for d in dims:
+                for v, c in by[st][d]:
+                    print(f"{st}\t{d}\t{v}\t{c}")
         return
     quiet, rules = quiet_of()
     if rules:
@@ -526,10 +596,16 @@ def counts(sel, tsv):
             f"{s} {'default' if sc == 'all' else sc}" for s, sc in rules))
     w = len(str(len(sel)))
     for st in ORDER:
-        line = f"{st:<7} {sum(c for _, c in by[st]):>{w}}"
-        if by[st]:
-            line += "  (" + ", ".join(f"{r} {c}" for r, c in by[st]) + ")"
+        n = sum(1 for u in sel if u["status"] == st)
+        line = f"{st:<7} {n:>{w}}"
+        if "repo" in dims and by[st]["repo"]:
+            line += "  (" + ", ".join(
+                f"{r} {c}" for r, c in by[st]["repo"]) + ")"
         print(line)
+        for d in dims:
+            if d != "repo" and by[st][d]:
+                print("\n".join(wrap(f"  {d}  ", [
+                    f"{v} {c}" for v, c in by[st][d]])))
 
 
 def say(state, u, detail=""):
@@ -682,6 +758,22 @@ def main(argv):
     if argv[:1] == ["--fetch-prs"] and len(argv) == 3:
         fetch_prs(*argv[1:])
         return 0
+    dims, rest, i = DIMS, [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--by" or a.startswith("--by="):
+            v = a[5:] if "=" in a else (argv[i + 1] if i + 1 < len(argv)
+                                        else "")
+            i += 1 if "=" in a else 2
+            dims = [d for d in DIMS if d in v.split(",")]
+            if not dims or set(v.split(",")) - set(DIMS):
+                print("wt wc: --by takes repo,board,topic",
+                      file=sys.stderr)
+                return 2
+            continue
+        rest.append(a)
+        i += 1
+    argv = rest
     flags = {a for a in argv if a.startswith("--")}
     filters = [a for a in argv if not a.startswith("--")]
     known = {"--wc", "--tsv", "--offline", "--revive", "--agents", "--stop",
@@ -711,7 +803,7 @@ def main(argv):
     if "--clean" in actions:
         return clean(sel)
     if "--wc" in flags:
-        counts(sel, "--tsv" in flags)
+        counts(sel, "--tsv" in flags, dims)
         return 0
     show(sel, "--tsv" in flags)
     return 0

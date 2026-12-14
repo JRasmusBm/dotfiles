@@ -109,13 +109,40 @@ _check "filter: kinds narrow (status and repo)" \
   'test "$(_ls r idle --tsv | cut -f2)" = x-11'
 _wc="working 1  (r 1);idle    1  (r 1);shell   1  (r 1);"
 _wc="${_wc}dormant 2  (r 2);stale   2  (r 2);"
-_check "wc: one count line per status, per-repo breakdown, no rows" \
-  'test "$(_ls --wc | grep -v "^#" | tr "\n" ";")" = "$_wc"'
+_check "wc: --by repo is one count line per status, per repo, no rows" \
+  'test "$(_ls --wc --by repo | grep -v "^#" | tr "\n" ";")" = "$_wc"'
 _check "wc: a filter narrows what is counted" \
-  'test "$(_ls --wc idle | grep -c " 0$")" -eq 4'
-_check "wc: --tsv is status repo count" \
-  '_ls --wc --tsv | grep -qx "dormant	r	2" \
-    && test "$(_ls --wc --tsv | wc -l)" -eq 5'
+  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 4'
+_check "wc: --by rejects an unknown dimension" \
+  '! _ls --wc --by repo,nope >/dev/null'
+
+# Priorities: x-14's ticket from sync's cache, x-12's from an older
+# snapshot, x-13's from a snapshot of an outcome since dropped.
+cat > "$LOCAL_CONFIG/priorities" <<X
+# a comment
+Ship it: the first
+  in label:x
+Second with no colon
+X
+printf 'Ship it: the first\tX-14\topen\tt\n' \
+  > "$LOCAL_CONFIG/priorities.tickets"
+printf '1\tlinear\t2\tSecond with no colon\tX-12 X-99
+1\tlinear\t3\tDropped: gone\tX-13\n' > "$LOCAL_CONFIG/priorities.log"
+_dorm="dormant 2  (r 2);  board  P0 1, SHIPPING 1;"
+_dorm="${_dorm}  topic  Second with no 1, Ship it 1;"
+_check "wc: each status has board and topic lines under it" \
+  'test "$(_ls --wc dormant | grep -A2 "^dormant" | tr "\n" ";")" = "$_dorm"'
+_check "wc: no board row is none, no priority is other" \
+  '_ls --wc stale | grep -qx "  board  IN PROGRESS 1, none 1" \
+    && _ls --wc stale | grep -qx "  topic  other 2"'
+_check "wc: --by picks the breakdowns" \
+  'test "$(_ls --wc dormant --by=topic | grep -A1 "^dormant" | tr "\n" ";")" = \
+    "dormant 2;  topic  Second with no 1, Ship it 1;"'
+_check "wc: --tsv is status dim value count" \
+  '_ls --wc --tsv | grep -qx "dormant	repo	r	2" \
+    && _ls --wc --tsv | grep -qx "dormant	board	P0	1" \
+    && _ls --wc --tsv | grep -qx "stale	topic	other	2" \
+    && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 5'
 
 # A stale PR cache is served at once; a slow gh refreshes it behind.
 cat > "$FAKE/bin/gh" <<'X'
