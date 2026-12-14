@@ -24,7 +24,8 @@ flag is given; nothing is started at boot (RAS-187).
         --by repo,board,topic (default all): which breakdowns. Board:
         the unit's board section, `none` with no row. Topic: the
         unit's topic, `other` when it has none.
-        --tsv: status dim value count, one row per nonzero count.
+        --tsv: status dim value count, one row per nonzero count
+        (unstarted: dim team where the others have repo).
         Piped (no --tsv/--view): the counted refs, as `wt ls` piped.
         Drill into a count: `wt ls dormant board:SHIPPING` (FILTER)
   wt ls FILTER... --revive [--agents]   bring dormant units back:
@@ -80,8 +81,10 @@ ticket number):
   unstarted  a Linear ticket not started (Backlog, Todo), mine or in a
            team of $WT_LS_TEAMS (default RAS), that no unit carries:
            work to pick (`wd start REF`). Its session is the slug a
-           worktree for it would get, repo `linear`, board its Linear
-           state, age since its last update. Read from the cache
+           worktree for it would get, repo `linear` (its ref's; rows
+           and wc show its Linear team, EXP or RAS, there instead,
+           rows ordered by it), board its Linear state, age since its
+           last update. Read from the cache
            $LOCAL_CONFIG/wt-ls.unstarted, never waited on: wt-sync
            refreshes it every minute (`wt-ls --fetch-unstarted`), a
            run finding it 5 minutes old refreshes it in the background;
@@ -549,6 +552,11 @@ def team(u):
     """The unit's Linear team prefix (ras, exp), lowercased, or ""."""
     m = ticket_m(u["branch"], u["session"])
     return m.group(1).casefold() if m else ""
+
+
+def home(u):
+    """The unit's repo; an unstarted ticket's Linear team (EXP)."""
+    return u["status"] == "unstarted" and team(u).upper() or u["repo"]
 
 
 def load_mod():
@@ -1020,7 +1028,8 @@ def test(u, units, f):
 
 
 def sort_key(u):
-    return (ORDER.index(u["status"]), u["rank"],
+    return (ORDER.index(u["status"]),
+            u["status"] == "unstarted" and home(u) or "", u["rank"],
             ticket(u["branch"], u["session"]), u["session"])
 
 
@@ -1060,7 +1069,7 @@ def show(sel, tsv):
             continue
         print(f"# {st.upper()} ({len(group)})")
         for u in group:
-            extra = [u["repo"], u["board"]]
+            extra = [home(u), u["board"]]
             tp = topic_of(u)
             if tp != "other":
                 extra.append(tp)
@@ -1111,7 +1120,7 @@ def wrap(head, items):
 def counts(sel, tsv, dims):
     by = {st: {d: {} for d in dims} for st in ORDER}
     for u in sel:
-        vals = {"repo": u["repo"],
+        vals = {"repo": home(u),
                 "board": u["board"] if u["board"] != "-" else "none",
                 "topic": topic_of(u) if "topic" in dims else ""}
         for d in dims:
@@ -1130,8 +1139,9 @@ def counts(sel, tsv, dims):
     if tsv:
         for st in ORDER:
             for d in dims:
+                dn = "team" if st == "unstarted" and d == "repo" else d
                 for v, c in by[st][d]:
-                    print(f"{st}\t{d}\t{v}\t{c}")
+                    print(f"{st}\t{dn}\t{v}\t{c}")
             if st == "idle":
                 for v, c in whys:
                     print(f"idle\twhy\t{v}\t{c}")

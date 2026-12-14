@@ -449,26 +449,29 @@ if grep -q '"a": null'; then
     "$(_i RAS-7 RAS-7 do-the-thing Todo unstarted '{"name":"me","isMe":true}')" \
     "$(_i X-10 X-10 started Todo unstarted null)"
 else
-  printf '{"data":{"issues":{"nodes":[%s],"pageInfo":{"hasNextPage":false}}}}' \
-    "$(_i RAS-8 RAS-8 later Backlog backlog '{"name":"Kim","isMe":false}')"
+  printf '{"data":{"issues":{"nodes":[%s,%s],"pageInfo":{"hasNextPage":false}}}}' \
+    "$(_i RAS-8 RAS-8 later Backlog backlog '{"name":"Kim","isMe":false}')" \
+    "$(_i EXP-3 EXP-3 other-team Backlog backlog '{"name":"me","isMe":true}')"
 fi
 X
 chmod +x "$FAKE/linear"
 PRIO_LINEAR_CMD="$FAKE/linear" wt-ls --fetch-unstarted
 _check "unstarted: the fetch pages through Linear into the cache" \
   'test "$(grep -o "\"identifier\"" "$LOCAL_CONFIG/wt-ls.unstarted" \
-    | wc -l)" -eq 3'
-_check "unstarted: tickets with no unit, Todo first; a unit's ticket not" \
+    | wc -l)" -eq 4'
+_check "unstarted: no unit's, by team then Todo first, the team as repo" \
   'test "$(_ls unstarted --tsv | cut -f2 | tr "\n" " ")" \
-    = "ras-7-do-the-thing ras-8-later " \
-    && _ls unstarted | grep -q "^ras-8-later .*linear  Backlog  for Kim$"'
+    = "exp-3-other-team ras-7-do-the-thing ras-8-later " \
+    && _ls unstarted | grep -q "^ras-8-later .*RAS  Backlog  for Kim$"'
 _check "unstarted: filters by state, team, and -unstarted drops them" \
   'test "$(_ls unstarted todo --tsv | cut -f2)" = ras-7-do-the-thing \
     && test "$(_ls ras --tsv | wc -l)" -eq 2 \
+    && test "$(_ls unstarted exp --tsv | cut -f2)" = exp-3-other-team \
     && ! _ls -unstarted --tsv | grep -q "^unstarted"'
-_check "unstarted: wc counts them, per repo and board" \
-  '_ls --wc unstarted | grep -qx "unstarted 2  (linear 2)" \
-    && _ls --wc unstarted | grep -qx "  board  Backlog 1, Todo 1"'
+_check "unstarted: wc counts them, per team and board" \
+  '_ls --wc unstarted | grep -qx "unstarted 3  (RAS 2, EXP 1)" \
+    && _ls --wc unstarted | grep -qx "  board  Backlog 2, Todo 1" \
+    && _ls --wc unstarted --tsv | grep -qx "unstarted	team	EXP	1"'
 _ref="$(wt-ls --offline --refs unstarted todo)"
 _check "unstarted: wt ref skips one, naming wd start; --unstarted keeps it" \
   'test "$_ref" = wt1:linear/ras-7-do-the-thing \
