@@ -28,7 +28,8 @@ printf 'X-1\tt1\nX-2\tt1\nX-3\tt2\n' > "$LOCAL_CONFIG/topics.tickets"
 # Wed 2026-12-09 and Thu 12-10 local. X-1 started and shipped on the
 # 10th; X-2 shipped at 23:30Z on the 9th, the 10th locally; X-3
 # started on the 9th; X-4 (no topic) cancelled on the 10th, started
-# on Mon 11-30. Two pages.
+# on Mon 11-30. RAS-1 (my tooling) shipped on the 10th: never counts.
+# Two pages.
 cat > "$_t/linear" <<'X'
 #!/usr/bin/env python3
 import json, os, sys
@@ -36,15 +37,20 @@ b = sys.stdin.read()
 open(os.environ["LOCAL_CONFIG"] + "/bodies", "a").write(b + "\n")
 v = json.loads(b)["variables"]
 n = lambda i, s=None, c=None, x=None: {
-    "identifier": i, "startedAt": s, "completedAt": c, "canceledAt": x}
+    "identifier": i, "startedAt": s, "completedAt": c, "canceledAt": x,
+    "team": i.split("-")[0]}
 p1 = [n("X-1", "2026-12-10T08:00:00.000Z", "2026-12-10T15:00:00.000Z"),
       n("X-2", "2026-12-01T08:00:00.000Z", "2026-12-09T23:30:00.000Z")]
 p2 = [n("X-3", "2026-12-09T10:00:00.000Z"),
       n("X-4", "2026-11-30T10:00:00.000Z", None,
-        "2026-12-10T10:00:00.000Z")]
+        "2026-12-10T10:00:00.000Z"),
+      n("RAS-1", "2026-12-10T08:00:00.000Z", "2026-12-10T15:00:00.000Z")]
+skip = v["f"].get("team", {}).get("key", {}).get("nin", [])
+keep = lambda ns: [{k: x[k] for k in x if k != "team"} for x in ns
+                   if x["team"] not in skip]
 more = v["a"] is None
 print(json.dumps({"data": {"issues": {
-    "nodes": p1 if more else p2,
+    "nodes": keep(p1 if more else p2),
     "pageInfo": {"hasNextPage": more, "endCursor": "c1"}}}}))
 X
 chmod +x "$_t/linear"
@@ -56,6 +62,7 @@ _check "day: one query, local midnight to midnight, mine, paged" \
     && test "$(wc -l < "$LOCAL_CONFIG/bodies")" -eq 2 \
     && echo "$_b" | grep -qF "\"gte\": \"2026-12-09T22:00:00.000Z\", \"lt\": \"2026-12-10T22:00:00.000Z\"" \
     && echo "$_b" | grep -qF "\"isMe\": {\"eq\": true}" \
+    && echo "$_b" | grep -qF "\"team\": {\"key\": {\"nin\": [\"RAS\"]}}" \
     && echo "$_b" | grep -qF "\"canceledAt\": {" \
     && tail -1 "$LOCAL_CONFIG/bodies" | grep -qF "\"a\": \"c1\""'
 _check "day: --by topic indents its topics, other for none" \
