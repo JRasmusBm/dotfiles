@@ -239,6 +239,12 @@ _check "refs: piped, one ref per unit, sorted as the view" \
     && test "$(wt-ls --offline --refs shell)" = "wt1:r/r"'
 _check "wc piped: the refs it counts, as ls piped" \
   'test "$(wt-ls --offline --wc dormant)" = "$(wt-ls --offline dormant)"'
+_check "ls piped into: only those refs, then the filters (wlc | wls)" \
+  'test "$(wt-ls --offline --wc dormant | wt-ls --offline --tsv \
+      | cut -f2 | tr "\n" " ")" = "x-14 x-12 " \
+    && test "$(wt-ls --offline dormant | wt-ls --offline --tsv x-12 \
+      | cut -f2)" = x-12 \
+    && test -z "$(: | wt-ls --offline --tsv)"'
 _check "ref: refs back to their --tsv rows, in order, args or stdin" \
   'test "$(wt-ls --offline --resolve wt1:r/x-14 wt1:r/x-12 \
     | cut -f2 | tr "\n" " ")" = "x-14 x-12 " \

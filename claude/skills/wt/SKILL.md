@@ -38,7 +38,8 @@ what a wc count holds. Any other `NAME[.field.path]:REGEX` runs
 | wd ship`, `wlc task.status:open`; filter there, not in a wd
 subcommand. A new dim is one such file. Piped (or `--refs`), `wt ls` prints one
 opaque ref per unit (`--view` keeps the grouped view: an agent's
-Bash is a pipe, so pass it); never parse one: `wt ref [--field COL] REF...`
+Bash is a pipe, so pass it); refs piped in narrow it (`wlc nf |
+wls`: details of what wc counted); never parse one: `wt ref [--field COL] REF...`
 (or refs on stdin) gives its `--tsv` row or one column. `wd`
 (worktree do) runs a subcommand on refs, as args or piped; `wd`
 lists them. Who gave a ship word and what blocks the unit now:

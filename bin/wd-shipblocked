@@ -89,7 +89,9 @@ NOMERGE = re.compile(r"do.?not.?merge|\bwip\b|\bhold\b", re.I)
 def run(cmd, cwd=None, inp=None, timeout=60):
     try:
         p = subprocess.run(cmd, cwd=cwd, input=inp, capture_output=True,
-                           text=True, timeout=timeout)
+                           text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL if inp is None
+                           else None)
     except (OSError, subprocess.TimeoutExpired):
         return 1, "", ""
     return p.returncode, p.stdout, p.stderr

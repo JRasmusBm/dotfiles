@@ -4,6 +4,8 @@ row) by status, and the actions on them. Read-only unless an action
 flag is given; nothing is started at boot (RAS-187).
 
   wt ls [FILTER...] [--tsv|--refs|--view] [--offline]
+        refs piped in (`wlc nf | wls`): only those units, then the
+        filters; they count as a filter for an action
         piped (stdout not a terminal) or --refs: one ref per unit per
         line (Refs below); --view keeps the grouped view in a pipe
   wt ref [--field COL] [--keyed] [REF...]   each ref's --tsv row (or
@@ -98,6 +100,7 @@ import glob
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -1068,7 +1071,11 @@ def main(argv):
         print("wt ls: one action at a time; wc takes none",
               file=sys.stderr)
         return 2
-    if actions and not filters:
+    piped = None
+    m = os.fstat(0).st_mode
+    if "--resolve" not in flags and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
+        piped = {r.split("\t")[0].strip() for r in sys.stdin if r.strip()}
+    if actions and not filters and piped is None:
         print("wt ls: an action needs a filter (`all` for every unit)",
               file=sys.stderr)
         return 2
@@ -1083,7 +1090,8 @@ def main(argv):
         return 2
     units = collect("--offline" in flags)
     sel = sorted((u for u in units.values()
-                  if matches(u, units, filters)), key=sort_key)
+                  if matches(u, units, filters)
+                  and (piped is None or ref(u) in piped)), key=sort_key)
     rc = 0
     if ext:
         sel, rc = ext_filter(sel, ext)

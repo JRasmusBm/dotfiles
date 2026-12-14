@@ -192,7 +192,8 @@ def sh(*cmd, cwd=None, stdin=None, env=None):
     try:
         return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
                               errors='replace', input=stdin,
-                              env=env).stdout
+                              stdin=subprocess.DEVNULL if stdin is None
+                              else None, env=env).stdout
     except OSError:
         return ''
 
