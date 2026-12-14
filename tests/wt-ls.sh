@@ -156,7 +156,19 @@ _dorm="${_dorm}  topic  Second with no 1, Ship it 1;"
 _check "wc: each status has board and topic lines under it" \
   'test "$(_ls --wc dormant | grep -A2 "^dormant" | tr "\n" ";")" = "$_dorm"'
 _check "view: a moved row shows its origin section, then its topic" \
-  '_ls dormant | grep -q "^x-14 *r  IN PROGRESS  Ship it"'
+  '_ls dormant | grep -Eq "^x-14 +[0-9]+m  r  IN PROGRESS  Ship it"'
+_gd="$_r/.git/worktrees"
+_check "age: every row, the later of git and the live chat; - unknown" \
+  'touch -t 202001010000 "$_gd/x-11/index" "$_gd/x-11/HEAD" \
+    && _ls | grep -Eq "^x-11 +10m  r  " \
+    && test "$(_ls --tsv | cut -f2,12 | grep -Ev "	[0-9]+[mhd]$")" \
+      = "gone-1	-" \
+    && ! _ls | grep -q "idle 10m"; _rc=$?
+  touch "$_gd/x-11/index" "$_gd/x-11/HEAD"; test $_rc -eq 0'
+_check "age: untouched 14 days is stale, its age in the age column" \
+  'touch -t 202001010000 "$_gd/x-14/index" "$_gd/x-14/HEAD" \
+    && _ls stale | grep -Eq "^x-14 +[0-9]{4}d  r  .*untouched$"; _rc=$?
+  touch "$_gd/x-14/index" "$_gd/x-14/HEAD"; test $_rc -eq 0'
 _check "view: a moved row with no origin shows IN PROGRESS, never P0" \
   'mv "$LOCAL_CONFIG/worktrees/r.p0" "$_t/p0" \
     && _ls --tsv | grep -q "^dormant	x-14	.*	IN PROGRESS	" \
