@@ -2,13 +2,13 @@
 # wd-help: close idle units' Claude now to free memory; a tell revives it
 #
 # wd park [--dry-run] [UNIT...]
-#   wd park                  every idle unit (wt ls idle)
+#   wd park                  every warm or idle unit (wt ls warm idle)
 #   wt ls board:nf | wd park
 #   wd park RAS-123 .        a ticket's unit, this pane's unit
 #
 # UNIT: a ref (`wt ls` piped), `.` (this tmux session), a ticket
 # (its slug's prefix) or any `wt ls` filter. Refs from args, else a
-# piped stdin (one per line), else every idle unit. Each unit's
+# piped stdin (one per line), else every warm or idle unit. Each unit's
 # chats close now through `run-slot close NAME`: recorded closed
 # with their session id, so a tell, a `wt w8` deadline or a focus
 # revives them through run-slot's queue. Past the close rule's age
@@ -33,7 +33,7 @@ if test -z "$_args" && { test -p /dev/stdin || test -f /dev/stdin; }; then
   _args="$(cat)"
   test -n "$_args" || { echo "wd park: nothing piped in" >&2; exit 0; }
 fi
-test -n "$_args" || _args="$(wt ls --refs idle)"
+test -n "$_args" || _args="$(wt ls --refs warm idle)"
 _args="$(printf '%s\n' "$_args" | cut -f1 | sed '/^[[:space:]]*$/d')"
 test -n "$_args" || { echo "wd park: no idle unit"; exit 0; }
 

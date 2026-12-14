@@ -48,13 +48,21 @@ ticket number):
   working  holds a run-slot slot: Claude mid-turn (busy), or a start
            run-slot admitted (starting), as `load` and `run-slot ls`
            count them
-  idle     Claude up, waiting for input (IDLE: since its turn ended;
-           `background shells` when some still run), or mid-turn but
-           only waiting (`parked`: run-slot gives it no slot)
+  warm     Claude up, waiting for input, inside run-slot's close
+           rule's age (its turn ended or it started under CLOSE_MIN
+           ago: the prompt cache is warm): `warm 10m→13:23`, idle
+           10 minutes, the rule may close it at 13:23 (`now`: at the
+           next sweep); wc: the earliest and last close
+  idle     Claude up past that age, a keep reason holding it (run-slot
+           close -n -v's): `idle 2h: wt w8 until …`, `asked me`, a
+           tell on its way, a timer, the keep list, focused, a prompt
+           typed, background work; or mid-turn but only waiting
+           (`parked`: run-slot gives it no slot); wc: a why line counts
+           the reasons
   shell    the session is up, no Claude in it
   dormant  not up: saved from a dead tmux server (tmux-revive) or a
            worktree with no session
-  stale    not working or idle, and: PR merged or closed, upstream
+  stale    not working, warm or idle, and: PR merged or closed, upstream
            branch gone, worktree gone, or untouched 14 days
            (WT_LS_STALE_DAYS); a merged PR under PROD REVIEW, TO
            ANNOUNCE or SHIPPING is not stale
@@ -99,10 +107,11 @@ Every row shows its age: how long since the unit was last touched,
 the latest of its worktree's git index or HEAD and its live chat's
 last status change (`-`: neither known).
 --tsv: status session repo branch agent idle board head pr why path
-age, one row per unit, no headings; why has `quiet` for a quiet one
-(`wt quiet`: its tells are held). Working/idle come from Claude's
-session files (status, statusUpdatedAt), the same signal run-slot
-uses. PR state: one `gh pr list` per repo, cached in
+age hold (warm: its close time; idle: its keep reason), one row per
+unit, no headings; why has `quiet` for a quiet one (`wt quiet`: its
+tells are held). Working/warm/idle come from Claude's session files
+(status, statusUpdatedAt) and run-slot's close rule, the signals
+run-slot uses. PR state: one `gh pr list` per repo, cached in
 $LOCAL_CONFIG/wt-ls.prs/: a cache older than 5 minutes is served and
 refreshed in the background, so gh is never waited on once a repo has
 one; --offline never refreshes.
@@ -131,7 +140,12 @@ BOARDS = os.path.join(CFG, "worktrees")
 PRS = os.path.join(CFG, "wt-ls.prs")
 DIMS = ["repo", "board", "topic"]
 STALE_DAYS = float(os.environ.get("WT_LS_STALE_DAYS", "14"))
-ORDER = ["working", "idle", "shell", "dormant", "stale"]
+ORDER = ["working", "warm", "idle", "shell", "dormant", "stale"]
+# An idle chat's run-slot reason (candidate()), as its short label.
+HOLDS = [("asked me", "asked me"), ("focused", "focused"),
+         ("prompt not empty", "typed"), ("background work", "background"),
+         ("tell on its way", "tell"), ("wt w8", "w8"), ("wakeup", "timer"),
+         ("cron", "timer"), ("keep list", "keep"), ("busy", "parked")]
 NOW = time.time()
 NOT_STALE = {"PROD REVIEW", "TO ANNOUNCE", "SHIPPING"}
 
@@ -426,9 +440,34 @@ def load_mod():
 def slot_state(box):
     try:
         m = load_mod()
-        box.update(mod=m, st=m.State())
+        st = m.State()
+        box.update(mod=m, st=st)
+        whys = m.rs.verdicts(st.sessions, m.rs.Snap())
+        box["hold"] = {}
+        for s in st.sessions:
+            box["hold"].setdefault(m.name(s), []).append(
+                (whys[id(s)], s.get("until")))
     except Exception as e:
         box["err"] = e
+
+
+def hold(chats):
+    """A unit's idle chats' (why, until) from run-slot's close rule:
+    ("warm", until) while every one waits out its age (until: when the
+    last may close; None: it closes at the next sweep), else ("idle",
+    why) for the first a keep reason holds."""
+    if not chats:
+        return "idle", "unknown"
+    for why, until in chats:
+        if why and not until:
+            return "idle", why
+    return "warm", max((u for _, u in chats if u), default=None)
+
+
+def short(why):
+    """An idle chat's keep reason as its short label, for wc's breakdown."""
+    return next((k for p, k in HOLDS if why.startswith(p)),
+                why.split(" (")[0])
 
 
 def collect(offline):
@@ -483,7 +522,7 @@ def collect(offline):
             "status": None, "up": sess in live_panes,
             "saved": saved.get(sess, []), "agents": agents.get(sess, []),
             "closed": closed.get(sess), "main": False, "touched": None,
-            "slot": []})
+            "slot": [], "hold": "-"})
 
     for root, repo, wts, bd, (hs, kids), pr, gone in info:
         for path, branch in wts:
@@ -523,6 +562,7 @@ def collect(offline):
     for s, v in slots.items():
         if s in units:
             units[s]["slot"] = v
+    holds = box.get("hold", {})
     for u in units.values():
         live = u["agents"]
         busy = [a for a in live if a.get("status") == "busy"]
@@ -536,14 +576,16 @@ def collect(offline):
             u["agent"] = ",".join(a["sessionId"][:8] for a in busy) \
                 or "starting"
         elif busy and first == "parked":
-            u["status"] = "idle"
+            u["status"], u["hold"] = "idle", "parked"
             u["agent"] = ",".join(a["sessionId"][:8] for a in busy)
-            u["why"].append("parked")
         elif busy:
             u["status"] = "working"
             u["agent"] = ",".join(a["sessionId"][:8] for a in busy)
         elif live:
-            u["status"] = "idle"
+            u["status"], h = hold(holds.get(u["session"]))
+            u["hold"] = ("now" if h is None else time.strftime(
+                "%H:%M", time.localtime(h))) if u["status"] == "warm" \
+                else h
             u["agent"] = ",".join(a["sessionId"][:8] for a in live)
             u["idle"] = ago(t) if t else "?"
             if any(a.get("status") == "shell" for a in live):
@@ -831,7 +873,7 @@ def sort_key(u):
 
 
 COLS = ["status", "session", "repo", "branch", "agent", "idle", "board",
-        "head", "pr", "why", "path", "age"]
+        "head", "pr", "why", "path", "age", "hold"]
 
 
 def cell(u, c):
@@ -877,6 +919,10 @@ def show(sel, tsv):
             tp = topic_of(u)
             if tp != "other":
                 extra.append(tp)
+            if u["status"] == "warm":
+                extra.append(f"closes {u['hold']}")
+            elif u["status"] == "idle":
+                extra.append(f"kept: {u['hold']}")
             if u["agent"] != "-":
                 extra.append(u["agent"])
             for c in ("head", "pr"):
@@ -936,11 +982,21 @@ def counts(sel, tsv, dims):
     for st in ORDER:
         for d in dims:
             by[st][d] = sorted(by[st][d].items(), key=lambda x: (-x[1], x[0]))
+    whys = {}
+    for u in sel:
+        if u["status"] == "idle":
+            k = short(u["hold"])
+            whys[k] = whys.get(k, 0) + 1
+    whys = sorted(whys.items(), key=lambda x: (-x[1], x[0]))
+    warm = sorted(u["hold"] for u in sel if u["status"] == "warm")
     if tsv:
         for st in ORDER:
             for d in dims:
                 for v, c in by[st][d]:
                     print(f"{st}\t{d}\t{v}\t{c}")
+            if st == "idle":
+                for v, c in whys:
+                    print(f"idle\twhy\t{v}\t{c}")
         return
     if collect.room:
         m, st = collect.room
@@ -960,6 +1016,14 @@ def counts(sel, tsv, dims):
             line += "  (" + ", ".join(
                 f"{r} {c}" for r, c in by[st]["repo"]) + ")"
         print(line)
+        if st == "warm" and warm:
+            # "now" sorts after any HH:MM: it is the earliest.
+            first = "now" if "now" in warm else warm[0]
+            print(f"  closes {first} earliest"
+                  + (f", {warm[-1]} last" if len(set(warm)) > 1
+                     and first != warm[-1] else ""))
+        if st == "idle" and whys:
+            print("\n".join(wrap("  why  ", [f"{v} {c}" for v, c in whys])))
         for d in dims:
             if d != "repo" and by[st][d]:
                 print("\n".join(wrap(f"  {d}  ", [
@@ -989,7 +1053,7 @@ def revive(sel, units, agents, force):
                     names.add(c["session"])
     feed = []
     for u in sel:
-        if u["status"] in ("working", "idle"):
+        if u["status"] in ("working", "warm", "idle"):
             say("live", u)
             continue
         if u["status"] == "stale" and not force:

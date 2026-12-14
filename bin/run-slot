@@ -882,7 +882,8 @@ def candidate(s, snap, forced=False, pane_ok=None):
     within ASK_MIN, not
     focused, an empty prompt, no background work, no tell on its way,
     no open `wt w8`, no wakeup or cron still to fire and not on the
-    keep list. forced (a park) skips the age, ask and w8 checks: a
+    keep list. Inside the age it sets s['until'], when the age ends.
+    forced (a park) skips the age, ask and w8 checks: a
     tell revives it, the w8's own included. Sets s['turn'] = (ctx,
     text, end). Without pane_ok (probe's answer for its pane) it
     stops before the pane checks with None: probe them all, then call
@@ -904,8 +905,10 @@ def candidate(s, snap, forced=False, pane_ok=None):
     if forced:
         pass
     elif idle < CLOSE_MIN:
+        s['until'] = max(end, NOW - up * 60) + CLOSE_MIN * 60
         return f'idle {idle:.0f}m < {CLOSE_MIN:g}m'
     elif up < CLOSE_MIN:
+        s['until'] = NOW + (CLOSE_MIN - up) * 60
         return f'started {up:.0f}m ago < {CLOSE_MIN:g}m'
     elif idle < ASK_MIN and asks(text):
         return 'asked me'
@@ -964,6 +967,25 @@ def park(sid, pane, name, cwd):
     return 0
 
 
+def verdicts(ss, snap, forced=False, meanwhile=None):
+    """{id(s): candidate's why or None} for every session in ss, the
+    pane checks of those left probed at once; meanwhile(rest) runs
+    while they do."""
+    whys = {id(s): candidate(s, snap, forced) for s in ss}
+    rest = [s for s in ss if whys[id(s)] is None]
+    probed = probe([pane_of(s) for s in rest])
+    if meanwhile:
+        meanwhile(rest)
+    for s in rest:
+        s['timers'] = timers(s.get('sessionId', ''),
+                             (s.get('startedAt') or 0) / 1000,
+                             s.get('cwd', ''))
+    probed = probed()
+    for s in rest:
+        whys[id(s)] = candidate(s, snap, forced, probed[pane_of(s)])
+    return whys
+
+
 def close(dry, verbose, names=()):
     snap = Snap()
     out = []
@@ -980,24 +1002,18 @@ def close(dry, verbose, names=()):
             else s['_name']
 
     forced = bool(names)
-    whys = {id(s): candidate(s, snap, forced) for s in ss}
-    rest = [s for s in ss if whys[id(s)] is None]
-    rss = rss_mb([s['pid'] for s in rest])
-    probed = probe([pane_of(s) for s in rest])
-    for s in rest:
-        s['timers'] = timers(s.get('sessionId', ''),
-                             (s.get('startedAt') or 0) / 1000,
-                             s.get('cwd', ''))
-    probed = probed()
+    rss = []
+    whys = verdicts(ss, snap, forced, lambda rest: rss.append(
+        rss_mb([s['pid'] for s in rest])))
     pick = []
     for s in ss:
-        why = whys[id(s)] or candidate(s, snap, forced, probed[pane_of(s)])
+        why = whys[id(s)]
         if why:
             if verbose or names:
                 out.append(f'keep\t{label(s)}\t{why}')
         else:
             pick.append(s)
-    rss = rss()
+    rss = rss[0]()
 
     def line(s):
         ctx, _, end = s['turn']

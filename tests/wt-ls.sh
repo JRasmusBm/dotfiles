@@ -137,14 +137,47 @@ _check "filter: a Linear team prefix picks its tickets, any case" \
     && test "$(_ls gone --tsv | cut -f2)" = gone-1'
 _check "filter: kinds narrow (status and repo)" \
   'test "$(_ls r idle --tsv | cut -f2)" = x-11'
-_wc="working 1  (r 1);idle    1  (r 1);shell   1  (r 1);"
+_wc="working 1  (r 1);warm    0;idle    1  (r 1);  why  no turn yet 1;"
+_wc="${_wc}shell   1  (r 1);"
 _wc="${_wc}dormant 2  (r 2);stale   2  (r 2);"
-_check "wc: --by repo is one count line per status, per repo, no rows" \
+_check "wc: --by repo is one count line per status, per repo, its why" \
   'test "$(_ls --wc --by repo | grep -v "^#" | tr "\n" ";")" = "$_wc"'
 _check "wc: a filter narrows what is counted" \
-  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 4'
+  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 5'
 _check "wc: --by rejects an unknown dimension" \
   '! _ls --wc --by repo,nope >/dev/null'
+
+# x-11's chat: its turn ended $1 minutes ago, saying $2.
+_turn() {
+  _d="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$_r/.worktrees/x-11" \
+    | tr -c 'A-Za-z0-9\n' -)"
+  mkdir -p "$_d"
+  printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"text","text":"%s"}]}}\n' \
+    "$(date -u -r $(( $(date +%s) - $1 * 60 )) +%FT%T)" "$2" \
+    > "$_d/sx-11.jsonl"
+}
+_turn 10 "Done."
+_close="$(date -r $(( $(date +%s) + 50 * 60 )) +%H:%M)"
+_check "warm: idle under the close age, with when it may close" \
+  'test "$(_st x-11)" = warm \
+    && _ls --tsv | grep -q "^warm	x-11	.*	$_close\$" \
+    && _ls warm | grep -q "^x-11 .*  closes $_close"'
+_check "warm: a filter of its own; idle no longer picks it" \
+  'test "$(_ls warm --tsv | cut -f2)" = x-11 \
+    && ! _ls idle --tsv | grep -q "	x-11	"'
+_check "wc: warm counts, with the earliest close" \
+  '_ls --wc warm | grep -A1 "^warm" | tail -1 \
+    | grep -q "^  closes $_close earliest$"'
+_turn 70 "Want me to merge it?"
+_check "idle: past the close age, held by a keep reason" \
+  'test "$(_st x-11)" = idle \
+    && _ls --tsv | grep -q "^idle	x-11	.*	asked me\$" \
+    && _ls idle | grep -q "^x-11 .*  kept: asked me"'
+_check "wc: idle's why line counts the keep reasons" \
+  '_ls --wc idle | grep -A1 "^idle" | tail -1 | grep -q "^  why  asked me 1$"'
+_check "wd park: its default takes warm and idle units" \
+  'grep -q "wt ls --refs warm idle" "$_root/bin/wd-park"'
+rm -rf "$CLAUDE_CONFIG_DIR/projects"
 
 # Topics: x-14 and x-12 in one each through the ticket cache; x-13's
 # id names no topic (other).
@@ -184,7 +217,8 @@ _check "wc: --tsv is status dim value count" \
   '_ls --wc --tsv | grep -qx "dormant	repo	r	2" \
     && _ls --wc --tsv | grep -qx "dormant	board	IN PROGRESS	1" \
     && _ls --wc --tsv | grep -qx "stale	topic	other	2" \
-    && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 5'
+    && _ls --wc --tsv | grep -qx "idle	why	no turn yet	1" \
+    && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 6'
 
 _check "filter: board:value, any case, - or _ for space" \
   'test "$(_ls dormant board:SHIPPING --tsv | cut -f2)" = x-12 \
