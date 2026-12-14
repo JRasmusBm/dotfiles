@@ -29,7 +29,8 @@ filter is a status, repo, session glob or `dim:value` (`board:`,
 `topic:`, `repo:`, `head:`; case and `-`/`_`/space alike), the
 same for ls, wc and actions: `wt ls dormant board:shipping` lists
 what a wc count holds. Piped (or `--refs`), `wt ls` prints one
-opaque ref per unit; never parse one: `wt ref [--field COL] REF...`
+opaque ref per unit (`--view` keeps the grouped view: an agent's
+Bash is a pipe, so pass it); never parse one: `wt ref [--field COL] REF...`
 (or refs on stdin) gives its `--tsv` row or one column. `wd`
 (worktree do) runs a subcommand on refs, as args or piped; `wd`
 lists them. Who gave a ship word and what blocks the unit now:
@@ -37,8 +38,7 @@ lists them. Who gave a ship word and what blocks the unit now:
 ship word to units: `wd ship REF... [-- ARGS]` (a /shipp tell). A
 new subcommand is one file, `bin/wd-<name>` (a private one:
 `~/.private/bin/wd-<name>`; never from PATH) with `# wd-help:`
-(and `# wd-alias:`) headers, nothing shared to edit. `--view`
-keeps the grouped view in a pipe (an agent's Bash is one: pass it).
+(and `# wd-alias:`) headers, nothing shared to edit.
 Nothing comes back by itself after a restart: `wt ls <filter>
 --revive [--agents]` (a head brings its children), `--stop`, `--kill`, `--clean`; each needs a filter. `wt quiet
 on|off [scope]` (repo, worktree, ticket, `.`; none: the default)
