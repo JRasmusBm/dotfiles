@@ -115,12 +115,13 @@ def unit_state(u, on):
 SECTION = {
     "OWNER REVIEW": ("jrb", "the ship word (OWNER REVIEW)"),
     "TO ANNOUNCE": ("jrb", "the announcement's send (TO ANNOUNCE)"),
+    "NEEDS FOCUS": ("jrb", "focus, no wt fx note (NEEDS FOCUS)"),
 }
 
 
 def waits(u, offline):
     out = side(u)
-    if u["board"] in SECTION:
+    if u["board"] in SECTION and not any(o == "jrb" for o, _ in out):
         out.append(SECTION[u["board"]])
     gh = sb.github(u, offline)
     if gh.get("error"):

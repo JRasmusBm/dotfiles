@@ -93,6 +93,8 @@ _tsv() { _run --tsv "ref-$1"; }
 
 _check "wt fx waits on jrb, with what" \
   '_tsv 1 | grep -qF "jrb: wt fx: run the setup by hand"'
+_check "NEEDS FOCUS without a note still waits on jrb, once" \
+  'test "$(_tsv 1 | grep -o "jrb:" | wc -l)" -eq 1'
 _check "wt rb waits on the unit, with its state" \
   '_tsv 2 | grep -qF "x-3: wt rb (it: working · IN PROGRESS)"'
 _check "quiet is listed last" '_tsv 2 | grep -q "quiet: [^	]*$"'

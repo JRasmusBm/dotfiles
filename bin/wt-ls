@@ -20,6 +20,7 @@ flag is given; nothing is started at boot (RAS-187).
         the unit's board section, `none` with no row. Topic: the
         unit's topic, `other` when it has none.
         --tsv: status dim value count, one row per nonzero count.
+        Piped (no --tsv/--view): the counted refs, as `wt ls` piped.
         Drill into a count: `wt ls dormant board:SHIPPING` (FILTER)
   wt ls FILTER... --revive [--agents]   bring dormant units back:
         their sessions, and with --agents their chats (resumed through
@@ -974,13 +975,13 @@ def main(argv):
         return kill(sel, force)
     if "--clean" in actions:
         return clean(sel)
-    if "--wc" in flags:
-        counts(sel, "--tsv" in flags, dims)
-        return 0
     if "--refs" in flags or ("--tsv" not in flags and "--view" not in flags
                              and not sys.stdout.isatty()):
         for u in sel:
             print(ref(u))
+        return 0
+    if "--wc" in flags:
+        counts(sel, "--tsv" in flags, dims)
         return 0
     show(sel, "--tsv" in flags)
     return 0
