@@ -1,0 +1,61 @@
+#!/bin/bash
+#
+# wd — worktree do: run a subcommand on worktree refs (`wt ls` refs),
+# given as args or piped on stdin.
+#
+#   wd                      list the subcommands
+#   wd <name|alias> [ARG...]   run one; args and stdin pass through
+#   wt ls board:SHIPPING | wd shibl
+#
+# Adding a subcommand: drop an executable `wd-<name>` next to this
+# file (bin/ is linked whole: no install step, nothing shared to
+# edit). In its first 20 lines, comments declare it:
+#   # wd-help: <one line for the list>
+#   # wd-alias: <short> [<short>...]      (optional)
+# Its own header carries its usage. Refs are opaque: resolve them
+# with `wt ref`, never parse them. Two scripts claiming one name or
+# alias is an error wd reports.
+
+set -u
+_dir="$(dirname "$(realpath "$0")")"
+
+_meta() {  # file key: that header's value
+  head -20 "$1" | sed -n "s/^# wd-$2: *//p" | head -1
+}
+
+_subs() {  # name TAB aliases TAB help, one per subcommand
+  for f in "$_dir"/wd-*; do
+    test -x "$f" || continue
+    printf '%s\t%s\t%s\n' "${f##*/wd-}" "$(_meta "$f" alias)" \
+      "$(_meta "$f" help)"
+  done
+}
+
+_clash="$(_subs | awk -F'\t' '{n = split($1 " " $2, w, " ")
+  for (i = 1; i <= n; i++) if (w[i] != "") print w[i], $1}' |
+  sort | awk '$1 == p {print "wd: " $1 " claimed by wd-" q " and wd-" $2}
+  {p = $1; q = $2}')"
+if test -n "$_clash"; then
+  echo "$_clash" >&2
+  exit 2
+fi
+
+case "${1:-}" in
+  ""|-h|--help|help)
+    echo "wd — worktree do: a subcommand on worktree refs (wt ls refs)," \
+      "as args or piped"
+    echo "usage: wd <subcommand> [ARG...]   (each: wd <it> --help)"
+    _subs | while IFS="$(printf '\t')" read -r n a h; do
+      printf '  %-14s %-8s %s\n' "$n" "$a" "$h"
+    done
+    exit 0 ;;
+esac
+
+_n="$(_subs | awk -F'\t' -v c="$1" '{n = split($1 " " $2, w, " ")
+  for (i = 1; i <= n; i++) if (w[i] == c) {print $1; exit}}')"
+if test -z "$_n"; then
+  echo "wd: no subcommand '$1' (wd lists them)" >&2
+  exit 2
+fi
+shift
+exec "$_dir/wd-$_n" "$@"
