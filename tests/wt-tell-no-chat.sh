@@ -158,6 +158,14 @@ sleep 1
 check "the fresh chat has the tell" "grep -q 'do ci' '$FAKE/claude.log'"
 check "the creator is not revived" "! grep -q '^revive' '$FAKE/slot'"
 
+echo "# a named sender: the fresh chat's prompt carries it"
+reset
+shell_pane
+CLAUDE_MSG_FROM="wd ship (jrb)" tell ci >/dev/null
+sleep 1
+check "in claude-msg's envelope" \
+  "grep -q 'cross-session-message from=.wd ship (jrb).' '$FAKE/claude.log'"
+
 echo "# no chat, no tmux session: wt open makes it, then a fresh chat"
 reset
 tell ci

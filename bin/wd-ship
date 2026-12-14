@@ -11,8 +11,9 @@
 # its stderr line and exit 1, the others still go. Each agent gets a
 # wt-tell, in parallel (GNU parallel, $WD_JOBS at once, default 8):
 # my ship word, verbatim `/shipp ARGS`, to load the shipp skill and
-# follow it. Key `shipp:<day>`: a second run the same day
-# sends nothing to a unit already told (wt-tell says so). A quiet
+# follow it. Key `wd-ship:<day>` (bin/wd's convention): a
+# second run the same day sends nothing to a unit already told
+# (wt-tell says so); `wd told ship` follows up. A quiet
 # unit (`wt quiet`) has it held, as any tell. --dry-run: print the
 # path and the message, send nothing.
 
@@ -41,7 +42,7 @@ fi
 _cmd="/shipp${_args:+ $_args}"
 _msg="Ship word from Rasmus (jrb), verbatim: $_cmd
 He gave it through \`wd ship\`. Load the shipp skill and follow it."
-_key="shipp:$(date +%F)"
+_key="wd-ship:$(date +%F)"
 _t="$(mktemp -d "${TMPDIR:-/tmp}/wd-ship.XXXX")"
 trap 'rm -rf "$_t"' EXIT
 _rc=0

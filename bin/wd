@@ -18,6 +18,14 @@
 # Its own header carries its usage. Refs are opaque: resolve them
 # with `wt ref`, never parse them. Two scripts claiming one name or
 # alias is an error wd reports.
+#
+# A subcommand that tells units' agents (wt-tell) follows one
+# convention, and `wd told [<name>]` follows up on it for free: key
+# `wd-<name>:<day>` (one tell per unit a day) and
+# `CLAUDE_MSG_FROM="wd <name> (jrb)"`, the sender each tell carries
+# into the chat's transcript, where `wd told` finds it:
+#   CLAUDE_MSG_FROM="wd ship (jrb)" wt-tell "$path" \
+#     "wd-ship:$(date +%F)" "" "$msg"
 
 set -u
 _dirs=("$(dirname "$(realpath "$0")")" "$HOME/.private/bin")
