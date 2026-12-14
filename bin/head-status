@@ -6,6 +6,10 @@
                                  is the same)
   head-status <sel>[,<sel>...]   a card per matching child, batched
   head-status --full <sel>...    the overview, then those cards
+  head-status --refs [<sel>...]  the matching children (default all)
+                                 as `wt ls` refs, one per line, for
+                                 wd: `heads stalled --refs | wd sel`
+                                 (a child with no unit: stderr)
   head-status sync               write `--full all` of every head to
                                  its M-w cache, then restack each head
                                  with in-base commits, hook fixes or
@@ -1603,6 +1607,29 @@ def sync():
         list(ex.map(lambda j: sync_one(*j), jobs))
 
 
+def print_refs(st, tickets, have):
+    """<tickets>' units as refs, in that order: wt mints them, so
+    they come from <have>, `wt ls all head:<head>`, matched by
+    session."""
+    have = have.split()
+    sess = sh('wt', 'ref', '--field', 'session',
+              stdin='\n'.join(have)).split()
+    if len(sess) != len(have):
+        sys.exit('head-status: wt ref left some refs unplaced')
+    by = dict(zip(sess, have))
+    bad = 0
+    for t in tickets:
+        c = st['chs'].get(t)
+        r = by.get(c['slug']) if c else None
+        if r:
+            print(r)
+        else:
+            print(f'head-status: {t}: no unit', file=sys.stderr)
+            bad = 1
+    if bad:
+        sys.exit(1)
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != '.']
     if args and args[0] in ('-h', '--help'):
@@ -1617,8 +1644,15 @@ def main():
     if len(args) == 2 and args[0] == 'land':
         land(args[1])
         return
-    full = '--full' in args
-    args = [a for a in args if a != '--full']
+    full, refs = '--full' in args, '--refs' in args
+    args = [a for a in args if a not in ('--full', '--refs')]
+    if refs:  # wt ls (~0.5s) runs beside collect
+        with cf.ThreadPoolExecutor(1) as ex:
+            have = ex.submit(lambda: sh('wt', 'ls', 'all',
+                                        f'head:{locate()[2]}', '--refs'))
+            st = collect()
+            print_refs(st, select(st, args or ['all']), have.result())
+        return
     st = collect()
     if os.environ.get('HEAD_STATUS_SYNC'):
         write(cache_path(st['repo'], f'.children-{st["head"]}'),
