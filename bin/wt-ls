@@ -7,8 +7,9 @@ flag is given; nothing is started at boot (RAS-187).
         piped (stdout not a terminal) or --refs: one ref per unit per
         line (Refs below); --view keeps the grouped view in a pipe
   wt ref [--field COL] [--keyed] [REF...]   each ref's --tsv row (or
-        its COL), refs from args, else stdin, one per line; --keyed:
-        each line starts with its ref and a TAB
+        its COL), refs from args, else stdin, one per line (its first
+        TAB field: `ref<TAB>…` rows pipe in); --keyed: each line
+        starts with its ref and a TAB
   wt wc [FILTER...] [--by DIMS] [--tsv] [--offline]   counts only:
         the quiet line, then per status its total, per repo, and
         indented under it per board section and per topic:
@@ -568,7 +569,7 @@ def resolve(refs, offline, field, keyed):
         print("wt ref: --field takes " + ",".join(COLS), file=sys.stderr)
         return 2
     if not refs and not sys.stdin.isatty():
-        refs = [r.strip() for r in sys.stdin if r.strip()]
+        refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
     if not refs:
         print("wt ref [--field COL] [--keyed] REF... (refs from "
               "`wt ls --refs`)",
