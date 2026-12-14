@@ -209,6 +209,15 @@ _check "filter: a dim: value naming nothing lists the names" \
   '_ls t:zzz --tsv | grep -q "topics: other"'
 _check "filter: wc and actions take the same grammar" \
   '_ls --wc board:shipping --by repo | grep -qx "dormant 1  (r 1)"'
+_check "filter: -FILTER excludes what it alone picks (status, repo, dim)" \
+  'test "$(_ls all -stale --tsv | wc -l)" -eq 5 \
+    && test "$(_ls dormant -x-12 --tsv | cut -f2)" = x-14 \
+    && test -z "$(_ls -r --tsv)" \
+    && test "$(_ls dormant -t:ship-it --tsv | cut -f2)" = x-12 \
+    && test "$(_ls --wc -stale --tsv | cut -f1 | sort -u | tr "\n" " ")" \
+      = "dormant idle shell working "'
+_check "filter: an exclude counts as an action's filter" \
+  '_ls -r --clean >/dev/null && ! grep -qs "wt done" "$FAKE/log"'
 _check "filter: an unknown dim is refused" \
   '! _ls nope:x >/dev/null'
 
@@ -249,6 +258,8 @@ _check "dim ext: \$WT_REF_ROWS holds their keyed wt ref rows" \
 _check "dim ext: one NAME.path widens, different ones narrow" \
   'test "$(_ls fake:hello fake:ship --tsv | wc -l)" -eq 2 \
     && test "$(_ls fake:hello fake.title:ship --tsv | wc -l)" -eq 0'
+_check "dim ext: -NAME:VALUE drops what that dim alone keeps" \
+  'test "$(_ls dormant -fake:hello --tsv | cut -f2)" = x-12'
 _check "dim ext: wc counts what it keeps" \
   '_ls --wc fake.title:✅ --by repo | grep -qx "dormant 1  (r 1)"'
 _check "dim ext: never from PATH; an unknown dim lists the ext ones" \

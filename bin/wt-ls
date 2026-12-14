@@ -73,7 +73,9 @@ of: exact, prefix or word initials (`b:ip`), a word's prefix
 (`t:errors`), a substring, its letters in order (`t:thrd`). A bare
 word is a board, else a topic, by exact, prefix or initials. Filters of one kind
 widen, of different kinds narrow, so a wc line drills down as
-`wt ls dormant board:SHIPPING`. An action needs at least one.
+`wt ls dormant board:SHIPPING`. `-FILTER` excludes what it alone
+picks: `wlc prod -stale`, `-dotfiles`, `-t:threads`. An action needs
+at least one.
 
 Any other dim is an extension: `NAME:VALUE` or `NAME.a.b:VALUE` runs
 the executable `wt-dim-NAME` from wt's own bin dir or ~/.private/bin
@@ -1149,7 +1151,14 @@ def main(argv):
     if "--resolve" in flags:
         return resolve(filters, "--offline" in flags, field,
                        "--keyed" in flags)
+    excl = [a[1:] for a in filters if a[:1] == "-" and a[1:]]
+    filters = [a for a in filters if not (a[:1] == "-" and a[1:])]
     filters, ext, bad = expand(filters)
+    xs = []
+    for x in excl:
+        o, e, b = expand([x])
+        bad = bad or b
+        xs.append((o, e))
     if bad:
         print(f"wt ls: {bad}: filter by "
               + ", ".join(d + ":" for d in FILTER_DIMS + dim_names()),
@@ -1158,12 +1167,19 @@ def main(argv):
     units = collect("--offline" in flags)
     sel = sorted((u for u in units.values()
                   if matches(u, units, filters)
+                  and not any(o and matches(u, units, o) for o, _ in xs)
                   and (piped is None or ref(u) in piped)), key=sort_key)
     rc = 0
     if ext:
         sel, rc = ext_filter(sel, ext)
-        if rc and actions:
-            return rc
+    for _, e in xs:
+        if e:
+            drop, r = ext_filter(sel, e)
+            rc = rc or r
+            drop = {id(u) for u in drop}
+            sel = [u for u in sel if id(u) not in drop]
+    if rc and actions:
+        return rc
     force = "--force" in flags
     if "--revive" in actions:
         return revive(sel, units, "--agents" in flags, force)
