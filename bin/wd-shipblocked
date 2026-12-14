@@ -19,7 +19,7 @@ SHIPPING row (`wt ls board:SHIPPING`). Refs are opaque: each is
 resolved through `wt ref`; one it can't place is its stderr line and
 exit 1, the others still print. One block per unit, under 80
 columns; --tsv: ref giver when evidence blockers (blockers
-`; `-joined) verdict (- without one). --offline: no GitHub, the
+`; `-joined) verdict stuck (- without one). --offline: no GitHub, the
 cache however old. "PR data Nm old": that unit's PR state is a stale
 cache entry (offline, or GitHub failed).
 
@@ -43,8 +43,11 @@ The second line ends with the ship's live ETA (wt-eta), as on its
 `jrb-hook verdict`): none, checking, accepted, or turned down
 (rejected, failed, cancelled) with its reason and time, and whether
 its agent got it: told (by the time its chat shows it), sent and
-unread, or NOT told. A turned-down PR not told leads the list as
-STUCK: nothing will wake its agent.
+unread, or NOT told. Turned down, or none under SHIPPING, puts the
+ball with the agent: told while it sits idle (`STUCK: told HH:MM, idle
+3h since`) or NOT told (`STUCK: NOT told`) leads the list. Waiting on
+a live verdict (checking, accepted), its agent working, or the tell
+sent and unread: not stuck.
 
 Blockers: no PR, PR closed; draft, CI red (the jobs) or pending,
 conflicts, behind base, changes requested, review required, unresolved
@@ -692,34 +695,57 @@ def verdicts(us, offline):
 
 
 def delivery(u, v):
-    """Whether the agent got a turned-down verdict V: (told, text)."""
-    key, at = v[1], int(v[2] or 0)
+    """Whether the agent got a turned-down verdict V: (told, when, text);
+    when: the tell in its chat, 0 when not found there."""
+    none = v[0] == "none"
+    key, at = (None, 0) if none else (v[1], int(v[2] or 0))
+    num = u["pr"].split(":")[0].lstrip("#")
     p = os.path.realpath(u["path"])
     slug = os.path.basename(u["path"])
     for r in rows(SENT):
         if len(r) > 4 and os.path.realpath(r[0]) == p and (
                 r[1] == key or r[1].startswith(f"w8:{slug}:")
                 and int(r[4] or 0) >= at):
-            return True, f"sent {hm(int(r[4]))}, unread"
-    if not any(len(r) > 1 and r[1] == key and os.path.realpath(r[0]) == p
-               for r in rows(TOLD)):
-        return False, "NOT told"
-    pr = u["pr"].split(":")[0]
+            return False, 0, f"sent {hm(int(r[4]))}, unread"
+    if not any(len(r) > 1 and os.path.realpath(r[0]) == p and (
+            r[1].startswith(f"none:{num}:") if none else r[1] == key)
+            for r in rows(TOLD)):
+        return False, 0, "NOT told"
+    said = "no ship request" if none else v[0]
     t = [t for k, t, x in entries(transcripts(u["path"]))
-         if k == "tell" and t >= at and pr in x[1] and v[0] in x[1]]
-    return True, "told" + (f" {hm(t[0])}" if t else "")
+         if k == "tell" and t >= at and f"#{num}" in x[1] and said in x[1]]
+    t = t[-1] if t else 0
+    return True, t, "told" + (f" {hm(t)}" if t else "")
+
+
+def ago(s):
+    s = max(0, int(s))
+    return f"{s // 86400}d" if s >= 86400 else f"{s // 3600}h" \
+        if s >= 3600 else f"{s // 60}m"
 
 
 def verdict_line(u, v):
-    """(stuck, line) for the unit's verdict V."""
+    """(stuck, line) for the unit's verdict V; stuck: why the ball sits
+    with an agent that isn't moving it, '' when it doesn't."""
     if not v:
-        return False, ""
-    if v[0] not in DOWN or len(v) < 3:
-        return False, v[0]
+        return "", ""
+    down = v[0] in DOWN and len(v) >= 3 or \
+        v[0] == "none" and u["board"] == "SHIPPING"
+    if not down:
+        return "", v[0]
     why = (v[3] if len(v) > 3 else "").split(": ")[0]
-    ok, how = delivery(u, v)
-    return not ok, " ".join(x for x in (
-        v[0], why, hm(int(v[2] or 0)), "→", how) if x)
+    at = int(v[2] or 0) if len(v) > 2 else 0
+    ok, t, how = delivery(u, v)
+    line = " ".join(x for x in (v[0], why, hm(at) if at else "", "→", how)
+                    if x)
+    if how == "NOT told":
+        return "NOT told", line
+    if not ok or u["status"] == "working":
+        return "", line
+    fs = transcripts(u["path"])
+    since = max(t, os.path.getmtime(fs[-1]) if fs else 0)
+    told = f"told {hm(t)}" if t else "told"
+    return f"{told}, idle {ago(time.time() - since)} since", line
 
 
 def board_files(u):
@@ -782,7 +808,8 @@ def blockers(u, gh, loc):
 
 def block(r, u, w, bl, gh, vl):
     stuck, verdict = vl
-    head = ("STUCK: " if stuck else "") + f"{u['repo']} {u['session']}"
+    head = (f"STUCK: {stuck} · " if stuck else "") + \
+        f"{u['repo']} {u['session']}"
     old = f"PR data {int(gh['age'] // 60)}m old" if gh.get("age") else "-"
     meta = " · ".join(x for x in (u["pr"].replace(":", " "), old,
                                   u["status"], u["board"], u.get("eta", "-"))
@@ -852,7 +879,8 @@ def main(argv):
         bl = blockers(u, gh, loc)
         if tsv:
             print("\t".join([r, w[0], when(w[1]), w[2],
-                             "; ".join(bl) or "-", vl[1] or "-"]))
+                             "; ".join(bl) or "-", vl[1] or "-",
+                             vl[0] or "-"]))
         else:
             print(block(r, u, w, bl, gh, vl) + "\n")
     return 1 if bad else 0

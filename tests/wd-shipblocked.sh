@@ -242,18 +242,38 @@ _tell 6 'The ship queue rejected PR #12: behind.' \
 printf 'x-5\tfix/x-5\t\tPR #15 merge\t0\t%s\tmerge:#15\n' "$_r" \
   >> "$LOCAL_CONFIG/worktrees/r.waiting"
 _run ref-2 ref-5 ref-1 > "$_t/out"
-_check "turned down, not told: STUCK, listed first" \
-  'head -1 "$_t/out" | grep -qx "STUCK: r x-1"'
+_check "turned down, not told: STUCK" \
+  'grep -qx "STUCK: NOT told · r x-1" "$_t/out"'
 _check "its queue line names the reason and NOT told" \
   'grep -q "^  queue:  rejected cr_missing [0-9: -]* → NOT told$" "$_t/out"'
-_check "turned down and told: told at the tell, no STUCK" \
-  'grep -q "^  queue:  rejected behind [0-9: -]* → told [0-9: -]*[0-9]$" \
-    "$_t/out" && test "$(grep -c STUCK "$_t/out")" = 1'
+_check "turned down, told, idle since: STUCK with the tell's time" \
+  'grep -qx "STUCK: told 12-06 [0-9:]*, idle [0-9]*[mhd] since · r x-2" \
+    "$_t/out" && grep -q "^  queue:  rejected behind [0-9: -]* → told 12-06" \
+    "$_t/out"'
+_check "both STUCK rows lead, the working one after" \
+  'test "$(grep -n "^STUCK" "$_t/out" | cut -d: -f1 | tr "\n" " ")" = "1 7 " &&
+    test "$(grep -c "^[A-Za-z]" "$_t/out")" = 3'
 _check "accepted shows as is" 'grep -qx "  queue:  accepted" "$_t/out"'
 _check "a w8 with no deadline says so" \
   '_tsv 5 5 | grep -q "w8 (merge:#15): PR #15 merge, no deadline"'
-_check "--tsv: the verdict last" \
-  'test "$(_tsv 5 6)" = accepted && test "$(_tsv 6 6)" = -'
+_check "--tsv: the verdict, then why it's stuck" \
+  'test "$(_tsv 5 6,7)" = "accepted	-" && test "$(_tsv 6 6,7)" = "-	-" &&
+    test "$(_tsv 1 7)" = "NOT told"'
+printf 'rejected\tq:c\t1796000000\tbehind: rebase\n' > "$FAKE/verdict-15"
+printf '%s\tq:c\n' "$_r/.worktrees/x-5" >> "$LOCAL_CONFIG/wt-told"
+_check "turned down and told, its agent working: not stuck" \
+  '_tsv 5 6,7 | grep -q "→ told	-$"'
+echo none > "$FAKE/verdict-14"
+_check "none off SHIPPING: shown, not stuck" \
+  'test "$(_tsv 4 6,7)" = "none	-"'
+echo none > "$FAKE/verdict-11"
+_check "none under SHIPPING, not told: STUCK" \
+  'test "$(_tsv 1 6,7)" = "none → NOT told	NOT told"'
+printf '%s\tnone:11:5\n' "$_r/.worktrees/x-1" >> "$LOCAL_CONFIG/wt-told"
+_check "none under SHIPPING, told, idle: STUCK" \
+  '_tsv 1 7 | grep -qx "told, idle [0-9]*[mhd] since"'
+printf 'rejected\tq:a\t1796000000\tcr_missing: no review\n' \
+  > "$FAKE/verdict-11"
 printf '%s\tw8:x-1:5\tc\tm\t1796000100\t0\n' "$_r/.worktrees/x-1" \
   > "$LOCAL_CONFIG/wt-tell-sent"
 _check "its w8 tell sent, not read: sent, unread" \
