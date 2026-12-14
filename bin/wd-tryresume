@@ -1,0 +1,88 @@
+#!/bin/sh
+# wd-alias: tr
+# wd-help: wake each unit with no Claude: cancel it, or carry on
+#
+# wd tryresume [--dry-run] [REF...]
+#   wlc ip dotfiles | wls | wd tryresume
+#   wls shell board:blocked | wd tr -n
+#
+# A unit whose agent stopped (shell, dormant, stale) sits: nothing
+# resumes it. Each one gets a tell, as a snooze wake does: it was
+# stopped with nothing resuming it, under its board section; check
+# what changed (ticket, PR, worktree, another session or fork doing
+# the work), then cancel it (`wt cancel`, saying why) or carry on
+# with what its section calls for, recording any wait so it isn't
+# left unowned again. wt-tell revives the chat (`claude --continue`
+# or its successor) and waits its turn in run-slot, like any tell.
+# Skipped, one stdout line each: a working or idle agent (it is
+# there already) and a main checkout (no worktree chat to revive).
+#
+# Refs from args, else a piped stdin (one per line); none: this help.
+# Each resolves through `wt ref` (opaque, never parsed); one it can't
+# place is its stderr line and exit 1, the others still go. Tells go
+# in parallel (GNU parallel, $WD_JOBS at once, default 8). Key
+# `tryresume:<day>`: a second run the same day sends nothing to a
+# unit already told. A quiet unit (`wt quiet`) has it held.
+# --dry-run: print each unit's verdict and message, send nothing.
+
+set -u
+_dry="" _refs=""
+_nl='
+'
+while test $# -gt 0; do
+  case "$1" in
+    -h|--help) sed -n '4,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    --dry-run|-n) _dry=1 ;;
+    *) _refs="$_refs$1$_nl" ;;
+  esac
+  shift
+done
+if test -z "$_refs" && { test -p /dev/stdin || test -f /dev/stdin; }; then
+  _refs="$(cat)"
+fi
+_refs="$(printf '%s\n' "$_refs" | sed '/^[[:space:]]*$/d')"
+if test -z "$_refs"; then
+  sed -n '4,/^$/s/^# \{0,1\}//p' "$0"
+  exit 0
+fi
+
+_t="$(mktemp -d "${TMPDIR:-/tmp}/wd-tryresume.XXXX")"
+trap 'rm -rf "$_t"' EXIT
+_rc=0
+printf '%s\n' "$_refs" | wt ref --keyed > "$_t/rows" || _rc=1
+cat > "$_t/job" <<'JOB'
+ref="$1" status="$2" board="$3" path="$4"
+case "$status" in
+  working|idle) echo "wd tryresume: skip $ref: $status"; exit 0 ;;
+esac
+case "$path" in
+  */.worktrees/*) ;;
+  *) echo "wd tryresume: skip $ref: main checkout"; exit 0 ;;
+esac
+test "$board" = - && board="no board section"
+msg="$(flow-lead picking-up) You were stopped: this unit sits under \
+$board ($status) with no Claude running, and nothing would ever \
+resume you. Rasmus woke you with \`wd tryresume\` on $(date '+%F %H:%M'). \
+First check what changed since you stopped: the ticket, the PR, this \
+worktree, and whether another session or fork already did or is doing \
+this work. Then decide: cancel (\`wt cancel\`, with one line why), or \
+carry on with what $board calls for (the flow skill's node for this \
+step). If carrying on means waiting, record that wait (\`wt rb\`, \
+\`wt w8\`, \`wt sz\`, \`wt fx\`) so this isn't left unowned again."
+if test -n "$WD_DRY"; then
+  printf '%s\t%s\n%s\n\n' "$ref" "$path" "$msg"
+  exit 0
+fi
+if CLAUDE_MSG_FROM="wd tryresume (jrb)" \
+  wt-tell "$path" "$WD_KEY" "" "$msg"; then
+  echo "wd tryresume: told $ref ($status, $board)"
+else
+  echo "wd tryresume: $ref: not told (wt-tell above)" >&2
+  exit 1
+fi
+JOB
+cut -f1,2,8,12 "$_t/rows" > "$_t/cols"
+WD_KEY="tryresume:$(date +%F)" WD_DRY="$_dry" \
+  parallel --will-cite -j "${WD_JOBS:-8}" --colsep '\t' \
+  sh "$_t/job" {1} {2} {3} {4} < "$_t/cols" || _rc=1
+exit "$_rc"
