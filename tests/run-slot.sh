@@ -306,6 +306,22 @@ printf 'old\tfeat/x\t2026-11-06T17:43\tCI on rebased #8918\t1793979805\n' \
 _check "w8: a chat whose worktree has a wt w8 is not closed" \
   'run-slot close -n -v | grep -q "^keep	old	wt w8 until 2026-11-06 17:43"'
 
+# --- park (wd park): a named chat closes past its w8 and its ask
+_check "park: a named session is closed past its wt w8" \
+  'run-slot close -n old | grep -q "^close	old	"'
+_check "park: a name with no Claude says so" \
+  'run-slot close -n gone | grep -qx "keep	gone	no Claude running"'
+_check "park: unnamed sessions are left alone" \
+  'test -z "$(run-slot close -n gone | grep old)"'
+tmux copy-mode -t =old:cli
+_check "park: never a chat whose prompt isn't free (copy mode)" \
+  'run-slot close old | grep -qx "keep	old	prompt not empty"'
+tmux send-keys -t =old:cli -X cancel
+_wait 'claude-pane-idle "$(tmux display-message -p -t =old:cli "#{pane_id}")"'
+run-slot close old >/dev/null
+_check "park: closed and recorded with its session id" \
+  'test "$(_cmd old)" != claude && run-slot ls | grep -q "^closed	old	%[0-9]*	sold	"'
+
 # --- w8 tells (RAS-28): another tell leaves the agent's wt w8 open and
 # reminds it; the deadline tell ends it and drops the overdue row
 _given

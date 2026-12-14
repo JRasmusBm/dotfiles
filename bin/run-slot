@@ -40,10 +40,14 @@
         tells (wt-sync every minute, and the Stop hook: SID is the
         agent that just stopped and still reads busy)
   run-slot stop      Stop hook: pump, detached
-  run-slot close [-n] [-v]
+  run-slot close [-n] [-v] [NAME...]
         close the stalled sessions the close rule picks (wt-sync,
         every minute); -n prints them instead, -v also why the
-        others stay
+        others stay. NAMEs (tmux sessions; `wd park`): close their
+        chats now, past the rule's age, ask, wt w8 and quiet; never
+        one working, with a prompt typed, focused, with background
+        work, a tell on its way, a wakeup or cron, or on the keep
+        list; each NAME gets a close or keep line
   run-slot revive PANE|SID|.
         bring a closed session back in its pane (shell there), else
         in a new window; `.` is this pane (claude-fresh resume)
@@ -740,14 +744,16 @@ def told(name):
         (f'tell:{name}:', f'revive:{name}:'))), None)
 
 
-def candidate(s, focus):
+def candidate(s, focus, forced=False):
     """Why s stays open, or None to close it: idle, its turn ended and
     its process started CLOSE_MIN minutes ago (a revived chat counts
     from its restart, not its last turn days ago), not asking me
     within ASK_MIN, not
     focused, an empty prompt, no background work, no tell on its way,
     no open `wt w8`, no wakeup or cron still to fire and not on the
-    keep list. Sets s['turn'] = (ctx, text, end)."""
+    keep list. forced (a park) skips the age, ask and w8 checks: a
+    tell revives it, the w8's own included. Sets s['turn'] = (ctx,
+    text, end)."""
     if s.get('kind', 'interactive') != 'interactive':
         return 'not interactive'
     if s.get('status') != 'idle':
@@ -759,12 +765,14 @@ def candidate(s, focus):
     if not end:
         return 'no turn yet'
     idle = (NOW - end) / 60
-    if idle < CLOSE_MIN:
-        return f'idle {idle:.0f}m < {CLOSE_MIN:g}m'
     up = (NOW - (s.get('startedAt') or 0) / 1000) / 60
-    if up < CLOSE_MIN:
+    if forced:
+        pass
+    elif idle < CLOSE_MIN:
+        return f'idle {idle:.0f}m < {CLOSE_MIN:g}m'
+    elif up < CLOSE_MIN:
         return f'started {up:.0f}m ago < {CLOSE_MIN:g}m'
-    if idle < ASK_MIN and asks(text):
+    elif idle < ASK_MIN and asks(text):
         return 'asked me'
     if pane in focus:
         return 'focused'
@@ -778,8 +786,9 @@ def candidate(s, focus):
     t = told(name)
     if t:
         return f'tell on its way ({t})'
-    return (waiting(name) or timers(s.get('sessionId', ''),
-                   (s.get('startedAt') or 0) / 1000) or kept(s))
+    return ((None if forced else waiting(name))
+            or timers(s.get('sessionId', ''),
+                      (s.get('startedAt') or 0) / 1000) or kept(s))
 
 
 def needs_open(sid, name):
@@ -817,16 +826,20 @@ def park(sid, pane, name, cwd):
     return 0
 
 
-def close(dry, verbose):
+def close(dry, verbose, names=()):
     room = Room()
     focus = focused_panes()
     out = []
+    seen = set()
     for s in sessions():
         sid = s.get('sessionId', '')
         name = (s.get('tmux') or s.get('cwd', '')).split(':')[0]
-        why = candidate(s, focus)
+        if names and name not in names:
+            continue
+        seen.add(name)
+        why = candidate(s, focus, bool(names))
         if why:
-            if verbose:
+            if verbose or names:
                 out.append(f'keep\t{name}\t{why}')
             continue
         ctx, _, end = s['turn']
@@ -835,12 +848,14 @@ def close(dry, verbose):
         rss = rss_mb(s['pid'])
         # Paid only if revived before the cache would have expired.
         worst = int(ctx * REVIVE_COST) if NOW - end < CACHE_TTL else 0
-        out.append(f'close\t{name}\t{pane} idle {idle:.0f}m {rss} MB '
-                   f'ctx {ctx} worst {worst}')
+        line = (f'close\t{name}\t{pane} idle {idle:.0f}m {rss} MB '
+                f'ctx {ctx} worst {worst}')
         if dry:
+            out.append(line)
             continue
         with Lock():
             if told(name):
+                out.append(f'keep\t{name}\ttell on its way')
                 continue
             tmux('send-keys', '-t', pane, '-l', '/exit')
             time.sleep(0.3)
@@ -851,13 +866,17 @@ def close(dry, verbose):
                 time.sleep(0.25)
             else:
                 log('close-failed', sid, room, f'{name} {pane} still up')
+                out.append(f'keep\t{name}\tstill up after /exit')
                 continue
             rs = [r for r in rows(CLOSED) if kept_row(r, sid)]
             rs.append([int(NOW), sid, pane, name, s.get('cwd', ''), ctx,
                        int(end), 'closed'])
             write(CLOSED, rs)
+        out.append(line)
         log('close', sid, room, f'{name} {pane} idle={idle:.0f}m '
-            f'rss={rss}MB ctx={ctx} worst={worst}')
+            f'rss={rss}MB ctx={ctx} worst={worst}' + (' forced' if names
+                                                      else ''))
+    out += [f'keep\t{n}\tno Claude running' for n in names if n not in seen]
     if out:
         print('\n'.join(out))
 
@@ -998,7 +1017,7 @@ def main(a):
                          stderr=subprocess.DEVNULL, start_new_session=True)
         return 0
     if cmd == 'close':
-        close('-n' in a, '-v' in a)
+        close('-n' in a, '-v' in a, [x for x in a[1:] if x[:1] != '-'])
         return 0
     if cmd == 'revive' and len(a) == 2:
         return revive(a[1])
