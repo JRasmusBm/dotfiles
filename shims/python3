@@ -1,0 +1,37 @@
+#!/bin/sh
+# Every `python3` (and `#!/usr/bin/env python3`) goes through here
+# (shims/ is first on PATH): pyenv's own shim spends ~80ms in
+# `pyenv exec` before Python starts, on every wt ls and hook.
+#
+# With no PYENV_VERSION and no .python-version from $PWD up, the
+# global version ($PYENV_ROOT/version, one line) runs straight from
+# $PYENV_ROOT/versions/<it>/bin/python3. Anything else (a local or env
+# version, several, `system`, one not installed) goes to pyenv's shim
+# unchanged; without pyenv, to the next python3 on PATH.
+
+_root="${PYENV_ROOT:-$HOME/.pyenv}"
+_v=""
+if test -z "${PYENV_VERSION:-}"; then
+  _d="$PWD"
+  while test -n "$_d" && ! test -f "$_d/.python-version"; do
+    _d="${_d%/*}"
+  done
+  if test -z "$_d" && ! test -f /.python-version; then
+    { read -r _v _rest; read -r _more; } < "$_root/version" 2>/dev/null
+    test -z "${_rest:-}${_more:-}" || _v=""
+  fi
+fi
+test -n "$_v" && test -x "$_root/versions/$_v/bin/python3" \
+  && exec "$_root/versions/$_v/bin/python3" "$@"
+test -x "$_root/shims/python3" && exec "$_root/shims/python3" "$@"
+_ifs="$IFS"
+IFS=:
+for _p in $PATH; do
+  case "$_p" in */shims) continue ;; esac
+  if test -x "$_p/python3"; then
+    IFS="$_ifs"
+    exec "$_p/python3" "$@"
+  fi
+done
+echo "python3: not found" >&2
+exit 127

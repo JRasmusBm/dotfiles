@@ -2355,9 +2355,10 @@ _wt_no_orphan() {
   exit 1
 }
 
-# Snoozed worktrees whose date has come wake up on any wt run.
+# Snoozed worktrees whose date has come wake up on any wt run but a
+# read (ls, wc, ref: wt-sync wakes them within the minute).
 case "${1:-}" in
-  wake|"") : ;;
+  wake|ls|wc|ref|"") : ;;
   *) _wt_wake || true ;;
 esac
 
