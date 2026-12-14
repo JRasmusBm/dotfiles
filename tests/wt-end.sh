@@ -16,7 +16,7 @@ unset TMUX TMUX_PANE CLAUDECODE
 export LOCAL_CONFIG="$_t/cfg" FAKE="$_t/fake" TMUX_TMPDIR="$_t/s"
 mkdir -p "$LOCAL_CONFIG/worktrees" "$FAKE/bin" "$TMUX_TMPDIR"
 for c in tmux notif notify tsp docker-slot wt-tell lin \
-  tmux-session-name-from-path jrb-hook gh; do
+  tmux-session-name-from-path jrb-hook gh fzf; do
   printf '#!/bin/sh\necho "%s $*" >> "$FAKE/calls"\n' "$c" \
     > "$FAKE/bin/$c"
   chmod +x "$FAKE/bin/$c"
@@ -85,5 +85,25 @@ check 'rm of a name that was never a worktree: refused' \
   '! wt_ rm notes && saved notes'
 check 'the main checkout session never ends' \
   '! wt_ rm app && test -f "$FAKE/up-app" && saved app'
+
+# A detached checkout: `wt rm .` from it, stdin closed (as `wd wt`
+# runs it), removes it by its dir, never opening the picker.
+git -C "$_r" worktree add -q --detach "$_r/.worktrees/det1"
+git -C "$_r" branch -q keepme
+printf '%s\n' '' det1 '' >> "$_of"
+_blanks="$(grep -cx '' "$_of")"
+(cd "$_r/.worktrees/det1" && timeout 10 wt rm . </dev/null) \
+  2>>"$_t/err"
+check 'detached rm .: no picker, its row goes' \
+  '! grep -qx det1 "$_of" && ! grep -q "fzf" "$FAKE/calls"'
+check 'blank board slots stay' \
+  'test "$(grep -cx "" "$_of")" = "$_blanks"'
+check 'registry says DETACHED' \
+  'grep -q "^det1	DETACHED	" "$LOCAL_CONFIG/worktrees/app.registry"'
+_i=0; while test -d "$_r/.worktrees/det1" && test $_i -lt 50; do
+  sleep 0.1; _i=$((_i + 1)); done
+check 'its dir goes, no branch deleted' \
+  '! test -d "$_r/.worktrees/det1" && git -C "$_r" rev-parse -q \
+  --verify refs/heads/keepme >/dev/null'
 
 exit "$_fail"
