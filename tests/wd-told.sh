@@ -41,7 +41,7 @@ _unit() {  # n status board
 }
 _unit 1 idle 'IN PROGRESS'
 _unit 2 working 'IN PROGRESS'
-_unit 4 shell 'BLOCKED'
+_unit 4 dormant 'BLOCKED'
 printf 'x-3\tfix/x-3\tabc\t2026-12-14T12:00:00Z\tDone\n' \
   > "$LOCAL_CONFIG/worktrees/r.registry"
 _day="$(date +%F)"

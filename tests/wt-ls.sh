@@ -71,7 +71,8 @@ printf 'x-11\tx-10\n' > "$LOCAL_CONFIG/worktrees/r.children"
 printf '{"fix/x-13": [7, "MERGED"], "fix/x-12": [6, "MERGED"]}' \
   > "$LOCAL_CONFIG/wt-ls.prs/r"
 
-# Live: x-10 a working Claude, x-11 an idle one, r a session only.
+# Live: x-10 a working Claude, x-11 an idle one, r a session only (no
+# Claude: not a unit).
 tmux -f /dev/null new-session -d -s x-10 -c "$_r/.worktrees/x-10" \
   'sleep 600'
 tmux new-session -d -s x-11 -c "$_r/.worktrees/x-11" 'sleep 600'
@@ -114,8 +115,26 @@ _check "wc: a failed slot read says so in the room line, not nothing" \
 rm -f "$_rsd/reserved" "$_rsd/queue"
 _check "status: idle says for how long" \
   '_ls --tsv | grep -q "^idle	x-11	r	fix/x-11	sx-11	10m	"'
-_check "status: a session with no Claude is shell, the main one too" \
-  'test "$(_st r)" = shell'
+_check "main checkout: no Claude in it, not a unit (not listed or counted)" \
+  'test -z "$(_st r)" && ! _ls --wc --tsv | grep -q "	r	.*	r$"'
+sleep 600 & _mpid=$!
+printf '{"sessionId":"sr","cwd":"%s","tmux":"r:%s","status":"idle",
+"statusUpdatedAt":%s}\n' "$_r" \
+  "$(tmux display-message -p -t "=r:" '#{window_id}.#{pane_id}')" \
+  "$(( ($(date +%s) - 600) * 1000 ))" \
+  > "$CLAUDE_CONFIG_DIR/sessions/$_mpid.json"
+_check "main checkout: a Claude running in it lists it" \
+  'test -n "$(_st r)" && test "$(_st r)" != dormant'
+kill $_mpid; wait $_mpid 2>/dev/null
+rm "$CLAUDE_CONFIG_DIR/sessions/$_mpid.json"
+tmux new-session -d -s x-14 -c "$_r/.worktrees/x-14" /bin/sh
+: > "$FAKE/log"
+_check "status: a worktree's session up with no Claude is dormant" \
+  'test "$(_st x-14)" = dormant'
+_check "revive: a dormant unit whose session is up is not respawned" \
+  '_ls x-14 --revive | grep -q "^live	x-14	session up" \
+    && ! grep -q "^row" "$FAKE/log"'
+tmux kill-session -t =x-14
 _check "status: a saved or session-less worktree is dormant" \
   'test "$(_st x-12)" = dormant && test "$(_st x-14)" = dormant'
 _check "status: merged PR is stale, but not under SHIPPING" \
@@ -130,12 +149,12 @@ _check "status: head and child shown" \
     && _ls --tsv | grep -q "^idle	x-11	.*	child:x-10	"'
 _check "view: grouped in status order with counts" \
   'test "$(_ls | grep "^#" | tr "\n" ";")" = \
-    "# WORKING (1);# IDLE (1);# SHELL (1);# DORMANT (2);# STALE (2);"'
+    "# WORKING (1);# IDLE (1);# DORMANT (2);# STALE (2);"'
 _check "view: within a status, board order, then ticket number" \
   'test "$(_ls dormant --tsv | cut -f2 | tr "\n" " ")" = "x-14 x-12 "'
 _check "filter: a session glob, a repo, a head" \
   'test "$(_ls "x-1[01]" --tsv | wc -l)" -eq 2 \
-    && test "$(_ls r --tsv | wc -l)" -eq 7 \
+    && test "$(_ls r --tsv | wc -l)" -eq 6 \
     && test "$(_ls head:x-10 --tsv | cut -f2 | tr "\n" " ")" = "x-10 x-11 "'
 _check "filter: a Linear team prefix picks its tickets, any case" \
   'test "$(_ls x --tsv | wc -l)" -eq "$(_ls "x-*" --tsv | wc -l)" \
@@ -144,12 +163,11 @@ _check "filter: a Linear team prefix picks its tickets, any case" \
 _check "filter: kinds narrow (status and repo)" \
   'test "$(_ls r idle --tsv | cut -f2)" = x-11'
 _wc="working 1  (r 1);warm    0;idle    1  (r 1);  why  no turn yet 1;"
-_wc="${_wc}shell   1  (r 1);"
 _wc="${_wc}dormant 2  (r 2);stale   2  (r 2);unstarted 0;"
 _check "wc: --by repo is one count line per status, per repo, its why" \
   'test "$(_ls --wc --by repo | grep -v "^#" | tr "\n" ";")" = "$_wc"'
 _check "wc: a filter narrows what is counted" \
-  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 6'
+  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 5'
 _check "wc: --by rejects an unknown dimension" \
   '! _ls --wc --by repo,nope >/dev/null'
 
@@ -224,7 +242,7 @@ _check "wc: --tsv is status dim value count" \
     && _ls --wc --tsv | grep -qx "dormant	board	IN PROGRESS	1" \
     && _ls --wc --tsv | grep -qx "stale	topic	other	2" \
     && _ls --wc --tsv | grep -qx "idle	why	no turn yet	1" \
-    && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 6'
+    && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 5'
 
 _check "filter: board:value, any case, - or _ for space" \
   'test "$(_ls dormant board:SHIPPING --tsv | cut -f2)" = x-12 \
@@ -238,7 +256,7 @@ _check "filter: board: prefix or initials (ship, ip)" \
     && test "$(_ls dormant ship --tsv | cut -f2)" = x-12'
 _check "filter: board:none, repo:, head:" \
   'test "$(_ls stale board:none --tsv | cut -f2)" = gone-1 \
-    && test "$(_ls repo:R --tsv | wc -l)" -eq 7 \
+    && test "$(_ls repo:R --tsv | wc -l)" -eq 6 \
     && test "$(_ls head:X-10 --tsv | cut -f2 | tr "\n" " ")" = "x-10 x-11 "'
 _check "filter: pr: state prefix, none, number" \
   'test "$(_ls pr:merged --tsv | cut -f2 | sort | tr "\n" " ")" \
@@ -265,12 +283,12 @@ _check "filter: a dim: value naming nothing lists the names" \
 _check "filter: wc and actions take the same grammar" \
   '_ls --wc board:shipping --by repo | grep -qx "dormant 1  (r 1)"'
 _check "filter: -FILTER excludes what it alone picks (status, repo, dim)" \
-  'test "$(_ls all -stale --tsv | wc -l)" -eq 5 \
+  'test "$(_ls all -stale --tsv | wc -l)" -eq 4 \
     && test "$(_ls dormant -x-12 --tsv | cut -f2)" = x-14 \
     && test -z "$(_ls -r --tsv)" \
     && test "$(_ls dormant -t:ship-it --tsv | cut -f2)" = x-12 \
     && test "$(_ls --wc -stale --tsv | cut -f1 | sort -u | tr "\n" " ")" \
-      = "dormant idle shell working "'
+      = "dormant idle working "'
 _check "filter: an exclude counts as an action's filter" \
   '_ls -r --clean >/dev/null && ! grep -qs "wt done" "$FAKE/log"'
 _check "filter: an unknown dim is refused" \
@@ -327,7 +345,7 @@ _check "dim ext: a failing dim warns, exits 1, keeps what it printed" \
 
 _check "refs: piped, one ref per unit, sorted as the view" \
   'test "$(wt-ls --offline dormant | tr "\n" " ")" = "wt1:r/x-14 wt1:r/x-12 " \
-    && test "$(wt-ls --offline --refs shell)" = "wt1:r/r"'
+    && test "$(wt-ls --offline --refs working)" = "wt1:r/x-10"'
 _check "wc piped: the refs it counts, as ls piped" \
   'test "$(wt-ls --offline --wc dormant)" = "$(wt-ls --offline dormant)"'
 _check "ls piped into: only those refs, then the filters (wlc | wls)" \

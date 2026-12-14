@@ -36,8 +36,9 @@ tmux -f /dev/null new-session -d -s x-10 -c "$_r/.worktrees/x-10" \
 _p10="$(tmux display-message -p -t '=x-10:' '#{pane_id}')"
 
 # Pending: x-10 by its live pane (keyed @default, ctx naming another
-# session), x-11 by its ctx, the main checkout by its path, one with
-# no unit, a junk line. Recent: cleared epoch first, then the row.
+# session), x-11 by its ctx, the main checkout by its path (no Claude
+# there: no unit), one with no unit, a junk line. Recent: cleared
+# epoch first, then the row.
 _n="$(date +%s)"
 _a() { echo $((_n - $1)); }
 {
@@ -63,9 +64,9 @@ _col() { _c="$1"; shift; _ls --tsv "$@" | cut -f"$_c" | tr '\n' ' '; }
 _check "ls: pending then recent, newest first; a junk line skipped" \
   'test "$(_col 3 | cut -c1-2)" = "- " \
     && test "$(_col 13)" = "build CI Claude RAS-1 PR done "'
-_check "ls: a row's unit by its live pane, its ctx, its path" \
+_check "ls: a row's unit by its live pane, its ctx; a bare main: none" \
   'test "$(_col 8)" = "r x-10 x-11 linear-listener x-11 x-10 " \
-    && test "$(_col 9 | cut -d" " -f1-3)" = "wt1:r/r wt1:r/x-10 wt1:r/x-11"'
+    && test "$(_col 9 | cut -d" " -f1-3)" = "- wt1:r/x-10 wt1:r/x-11"'
 _check "ls: repo and board from the unit; none without one" \
   'test "$(_col 6)" = "r r r none r r " \
     && test "$(_ls --tsv | cut -f7 | tr "\n" ,)" \
@@ -124,7 +125,7 @@ _check "wc: --by day counts per arrival date; --by rejects others" \
     && ! notif-ls --wc --by topic 2>/dev/null'
 
 _check "refs: piped, each kept row's unit once, rows without none" \
-  'test "$(notif-ls | tr "\n" " ")" = "wt1:r/r wt1:r/x-10 wt1:r/x-11 " \
+  'test "$(notif-ls | tr "\n" " ")" = "wt1:r/x-10 wt1:r/x-11 " \
     && test "$(notif-ls --wc merge | tr "\n" " ")" = "wt1:r/x-11 "'
 _check "refs piped in: only rows of those units" \
   'test "$(echo wt1:r/x-10 | notif-ls --tsv | cut -f13 | tr "\n" " ")" \

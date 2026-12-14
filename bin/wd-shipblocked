@@ -809,7 +809,7 @@ def blockers(u, gh, loc):
     out += board_files(u)
     if u["status"] in ("warm", "idle"):
         out.append(f"agent idle {u['idle']}")
-    elif u["status"] in ("shell", "dormant", "stale"):
+    elif u["status"] in ("dormant", "stale"):
         out.append(f"no agent running ({u['status']})")
     return out
 

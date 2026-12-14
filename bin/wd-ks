@@ -2,11 +2,11 @@
 # wd-help: kill units' tmux sessions; a repo root's asks y/N first
 #
 # wd ks [-n] [--force] [UNIT...]
-#   wd ks                    pick SHELL units (no Claude) in fzf
+#   wd ks                    pick DORMANT units whose session is up
 #   wd ks :                  pick from every unit whose session is up
 #   wd ks .                  this pane's own session
 #   wd ks RAS-123 wt1:r/foo  a ticket's unit, a ref
-#   wt ls shell dotfiles | wd ks
+#   wt ls dormant dotfiles | wd ks
 #
 # UNIT: a ref (`wt ls` piped), `.` (this tmux session), a session
 # name or a ticket (its slug's prefix); a wider `wt ls` filter only
@@ -36,8 +36,11 @@ while test $# -gt 0; do
 done
 _flags="${_dry:+-n} $_force"
 
-_pick() {  # wt ls filters: fzf over their units, picks back into wd ks
-  _r="$(wt ls --refs "$@")"
+_pick() {  # wt ls filters: fzf over their units up, picks back into wd ks
+  _r="$(wt ls --refs "$@" | wt ref --keyed | awk -F'\t' \
+    -v up="$(tmux list-sessions -F '#S' 2>/dev/null)" '
+    BEGIN { n = split(up, a, "\n"); for (i = 1; i <= n; i++) u[a[i]] }
+    $3 in u { print $1 }')"
   test -n "$_r" || { echo "wd ks: no unit to pick" >&2; exit 0; }
   # shellcheck disable=SC2086
   printf '%s\n' "$_r" | "$(dirname "$(realpath "$0")")/wd" sel ks $_flags
@@ -48,8 +51,8 @@ if test -z "$_args" && { test -p /dev/stdin || test -f /dev/stdin; }; then
   test -n "$_args" || { echo "wd ks: nothing piped in" >&2; exit 0; }
   _args="$_args$_nl"
 fi
-test -n "$_args" || _pick shell
-test "$_args" != ":$_nl" || _pick shell idle working
+test -n "$_args" || _pick dormant
+test "$_args" != ":$_nl" || _pick dormant warm idle working
 
 _here="$(test -z "${TMUX_PANE:-}" \
   || tmux display-message -p -t "$TMUX_PANE" '#S' 2>/dev/null)"
@@ -81,10 +84,8 @@ for _a in $_args; do
     _st="$(printf '%s' "$_l" | cut -f2)"
     _s="$(printf '%s' "$_l" | cut -f3)"
     _p="$(printf '%s' "$_l" | cut -f12)"
-    case "$_st" in
-      shell|idle|working|stale) ;;
-      *) echo "skipped	$_s: not up ($_st)"; continue ;;
-    esac
+    tmux has-session -t "=$_s" 2>/dev/null \
+      || { echo "skipped	$_s: not up ($_st)"; continue; }
     # A root is a main checkout: its git dir is the common one.
     _root=""
     _g="$(git -C "$_p" rev-parse --absolute-git-dir --git-common-dir \

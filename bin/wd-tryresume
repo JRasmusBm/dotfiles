@@ -4,9 +4,9 @@
 #
 # wd tryresume [--dry-run] [REF...]
 #   wlc ip dotfiles | wls | wd tryresume
-#   wls shell board:blocked | wd tr -n
+#   wls dormant board:blocked | wd tr -n
 #
-# A unit whose agent stopped (shell, dormant, stale) sits: nothing
+# A unit whose agent stopped (dormant, stale) sits: nothing
 # resumes it. Each one gets a tell, as a snooze wake does: it was
 # stopped with nothing resuming it, under its board section; check
 # what changed (ticket, PR, worktree, another session or fork doing
