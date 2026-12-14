@@ -406,6 +406,62 @@ _check "hold: c asking again queues behind d" \
 _check "hold: d uses its slot and leaves the queue" \
   'test "$(_g start d)" = 0 && test "$(cut -f3 "$_rs/queue")" = c'
 
+# --- starting: a start's slot frees once its Claude shows a status
+# _sess NAME SID STATUS AGE: a live Claude in tmux session NAME whose
+# status changed AGE seconds ago. _res ID USED: reserved just now.
+_sess() {
+  sleep 600 & _sp="$_sp $!"
+  printf '{"sessionId":"%s","tmux":"%s:@1.%%1","status":"%s",%s}\n' \
+    "$2" "$1" "$3" "\"statusUpdatedAt\":$((($(date +%s) - $4) * 1000))" \
+    > "$CLAUDE_CONFIG_DIR/sessions/$!.json"
+}
+_res() {
+  printf '%s\t%s\t%s\n' "$(($(date +%s) + 110))" "$1" "$2" \
+    >> "$_rs/reserved"
+}
+_room() { run-slot ls | head -1; }
+_sid=0a1b2c3d-0000-4000-8000-00000000abcd
+_given; _sp=
+_res "revive:a:$_sid" 1
+_sess a "$_sid" idle 60
+_check "starting: a revived chat's old idle keeps its slot" \
+  '_room | grep -q "0 busy + 0 parked + 1 starting"'
+_given; _sp=
+_res "revive:a:$_sid" 1
+_sess a "$_sid" idle 0
+_check "starting: idle since the admit frees the slot" \
+  '_room | grep -q "0 busy + 0 parked + 0 starting"'
+_given; _sp=
+_res "revive:$_sid" 1
+_sess other "$_sid" busy 0
+_check "starting: busy counts once, as busy (revive by session id)" \
+  '_room | grep -q "1 busy + 0 parked + 0 starting"'
+_given; _sp=
+_res "tell:b:k:1" 1
+_res "revive:c" 1
+_res "new:d" 1
+_sess b - busy 0
+_sess c - waiting 0
+_sess d - shell 0
+_check "starting: tell, revive and new by tmux session" \
+  '_room | grep -q "1 busy + 0 parked + 0 starting"'
+_given; _sp=
+_res "revive:e" 0
+_res "revive:f" 1
+_sess e - idle 0
+_check "starting: an unclaimed hold and a Claude not yet up keep theirs" \
+  '_room | grep -q "0 busy + 0 parked + 2 starting"'
+_given; _sp=
+_res "revive:g" 1
+_check "starting: the start's memory counts until it shows" \
+  'RUN_SLOT_FREE_GB=10 RUN_SLOT_MIN_GB=9.8 RUN_SLOT_FLOOR=0 _room \
+    | grep -q "^room: 9.5 GB free (min 9.8)"'
+_sess g - idle 0
+_check "starting: and frees with it" \
+  'RUN_SLOT_FREE_GB=10 RUN_SLOT_MIN_GB=9.8 RUN_SLOT_FLOOR=0 _room \
+    | grep -q "^room: room;"'
+kill $_sp 2>/dev/null
+
 # --- wait: prints its place, goes once there is room
 _given
 printf '%s\tx\t1\n' "$(($(date +%s) + 600))" > "$_rs/reserved"
