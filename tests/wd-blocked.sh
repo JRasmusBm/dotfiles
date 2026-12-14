@@ -50,9 +50,9 @@ for _n in 1 2 3 4 5 6 7 8 9; do
   git -C "$_r" worktree add -q -b "fix/x-$_n" "$_r/.worktrees/x-$_n"
 done
 : > "$FAKE/units"
-_unit() {  # slug status board pr why
+_unit() {  # slug status board pr why [path]
   printf 'ref-%s\t%s\tx-%s\tr\tfix/x-%s\t-\t5m\t%s\t-\t%s\t%s\t%s\n' \
-    "$1" "$2" "$1" "$1" "$3" "$4" "$5" "$_r/.worktrees/x-$1" \
+    "$1" "$2" "$1" "$1" "$3" "$4" "$5" "${6:-$_r/.worktrees/x-$1}" \
     >> "$FAKE/units"
 }
 _unit 1 dormant 'NEEDS FOCUS' - -
@@ -64,6 +64,7 @@ _unit 6 dormant 'IN PROGRESS' - -
 _unit 7 shell 'IN PROGRESS' - -
 _unit 8 shell 'IN PROGRESS' - -
 _unit 9 dormant 'IN PROGRESS' - -
+_unit 10 shell 'IN PROGRESS' - - "$_r"
 
 _w="$LOCAL_CONFIG/worktrees/r"
 mkdir -p "$LOCAL_CONFIG/wt-ls.prs"
@@ -71,8 +72,8 @@ printf 'x-1\tfix/x-1\trun the setup by hand\n' > "$_w.needsfocus"
 printf 'x-2\tfix/x-2\tx-3\n' > "$_w.blocked"
 printf 'x-6\tfix/x-6\t2026-12-20T10:00\tdeploy lands\t0\t%s\t\n' "$_r" \
   > "$_w.waiting"
-_said() {  # slug text: that worktree's last assistant message
-  _d="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$_r/.worktrees/x-$1" |
+_said() {  # slug text [path]: that worktree's last assistant message
+  _d="$CLAUDE_CONFIG_DIR/projects/$(printf %s "${3:-$_r/.worktrees/x-$1}" |
     sed 's/[^A-Za-z0-9]/-/g')"
   mkdir -p "$_d"
   printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' \
@@ -84,6 +85,7 @@ _said 8 'Working on it.'
 printf '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' \
   >> "$_d/s.jsonl"
 _said 9 'Halfway.'
+_said 10 'Main work.' "$_r"
 printf '# IN PROGRESS\nfix/x-3\n' > "$_w"
 printf '{"fix/x-3": [13, "OPEN"]}' > "$LOCAL_CONFIG/wt-ls.prs/r"
 _c="$LOCAL_CONFIG/wd-blocked.prs"
@@ -122,13 +124,15 @@ mv "$_c/r.bak" "$_c/r"
 _check "wt w8 waits on time" \
   '_tsv 6 | grep -qF "time: w8: deploy lands, till 2026-12-20 10:00"'
 _check "no args: every unit but the working ones" \
-  'test "$(_run --tsv --offline | cut -f1 | tr "\n" " ")" = "ref-1 ref-2 ref-4 ref-5 ref-6 ref-7 ref-8 ref-9 "'
+  'test "$(_run --tsv --offline | cut -f1 | tr "\n" " ")" = "ref-1 ref-2 ref-4 ref-5 ref-6 ref-7 ref-8 ref-9 ref-10 "'
 _check "no Claude ever ran in it: jrb cancels or wd tr starts one" \
   '_tsv 7 | grep -qE "jrb: no Claude ever ran here, nothing will.*wt cancel, or wt ls x-7 \| wd tr"'
 _check "interrupted by me: says so, and wd tr wakes it" \
   '_tsv 8 | grep -qE "jrb: you interrupted it [0-9]+m ago, nothing resumes it: wt ls x-8 \| wd tr"'
 _check "dormant: when it last ran, and wd tr wakes it" \
   '_tsv 9 | grep -qE "jrb: no Claude since [0-9]+m ago, nothing resumes it: wt ls x-9 \| wd tr"'
+_check "main checkout: cr, as wd tr skips it" \
+  '_tsv 10 | grep -qE "jrb: no Claude since [0-9]+m ago, nothing resumes it: cr in its cli"'
 _check "nobody is gone" '! _run --tsv --offline | grep -q "nobody:"'
 _check "--all keeps the working ones" \
   '_run --tsv --offline --all | grep -q "^ref-3	agent: working"'

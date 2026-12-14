@@ -104,8 +104,10 @@ def interrupted(f):
 
 def no_claude(u):
     """jrb's wait on a unit no Claude runs in: nothing resumes it.
-    `wd tr` wakes one to cancel or carry on."""
-    tr = f"wt ls {u['session']} | wd tr"
+    `wd tr` wakes one to cancel or carry on; it skips a main
+    checkout (no worktree chat to revive), so there it's `cr`."""
+    tr = (f"wt ls {u['session']} | wd tr" if "/.worktrees/" in u["path"]
+          else "cr in its cli")
     ts = sb.transcripts(u["path"])
     if not ts:
         return ("jrb", "no Claude ever ran here, nothing will: its work "
