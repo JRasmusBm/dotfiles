@@ -1362,6 +1362,7 @@ _wt_evict_leftover() {
     || _lo_session=''
   echo "wt: clearing its leftover dir and session" >&2
   _notif_clear "$_lo_dir"
+  _saved_drop "$_lo_session"
   cd "$_lo_root"
   _from_own "$_lo_session" && _switch_to "$_lo_root"
   nohup sh -c '
@@ -1389,6 +1390,25 @@ _close_my_prs() {
       echo "wt: couldn't close PR #$_cp_n" >&2
     fi
   done
+}
+
+# A unit's rows in tmux-revive's saved list: left there, `wt ls`
+# lists the ended unit again, stale with its worktree gone.
+_saved_drop() {
+  test -z "$1" || tmux-revive forget "$1" 2>/dev/null || true
+}
+
+# An ended unit whose worktree had gone already: its saved rows and
+# its session (not the pane's own, never the main checkout's).
+_session_end() {
+  test -n "$1" || return 0
+  test "$1" != "$(tmux-session-name-from-path "$(_main_root)")" \
+    || return 0
+  _saved_drop "$1"
+  _from_own "$1" && return 0
+  tmux has-session -t "=$1" 2>/dev/null || return 0
+  docker-slot out "$1" 2>/dev/null
+  tmux kill-session -t "=$1" 2>/dev/null || true
 }
 
 _wt_evict() {
@@ -1420,6 +1440,22 @@ _wt_evict() {
       # leaves the way `wt retire` takes it, the ticket with it.
       _linear "$_WT_STATE" "$_branch" || true
       _wt_retire "$_branch" "$_WT_STATE"
+      return
+    fi
+    if test -z "$_match"; then
+      _nm_session="$(tmux-session-name-from-path "${_branch##*/}")"
+      _nm_path="$(tmux display-message -p -t "=$_nm_session" \
+        '#{session_path}' 2>/dev/null; awk -F '\t' -v s="$_nm_session" \
+        '$1 == s { print $3 }' "$LOCAL_CONFIG/tmux-revive.saved" \
+        2>/dev/null || true)"
+    fi
+    if test -z "$_match" \
+      && printf '%s\n' "$_nm_path" | $_grep -q '/\.worktrees/[^/]*$'
+    then
+      test -z "${_WT_STATE:-}" || _linear "$_WT_STATE" "$_branch" \
+        || true
+      _session_end "$_nm_session"
+      echo "wt: ended $_nm_session (its worktree was gone)" >&2
       return
     fi
     if test -z "$_match"; then
@@ -1460,9 +1496,8 @@ _wt_evict() {
   _of="$(_order_file)"
 
   _session="$_session_arg"
-  if test -z "$_session" && test -d "$_wt_path"; then
-    _session="$(tmux-session-name-from-path "$_wt_path")"
-  fi
+  test -n "$_session" \
+    || _session="$(tmux-session-name-from-path "$_wt_path")"
   # Never the main checkout's session: it holds the main work.
   test "$_session" != "$(tmux-session-name-from-path "$_root")" \
     || _session=''
@@ -1473,6 +1508,7 @@ _wt_evict() {
   _w8_drop "$_slug"
   _nf_drop "$_slug"
   _notif_clear "$_wt_path"
+  _saved_drop "$_session"
 
   echo "wt: removing $_wt_name ($_branch) in background;" \
     "undo with: wt resume $_slug" >&2
@@ -1543,6 +1579,8 @@ _wt_retire() {
   _snooze_drop "$_rt_name"
   _w8_drop "$_rt_name"
   _nf_drop "$_rt_name"
+  test -n "$_rt_path" \
+    || _session_end "$(tmux-session-name-from-path "$_rt_name")"
   echo "wt: took $1 off the board ($2)" >&2
 }
 

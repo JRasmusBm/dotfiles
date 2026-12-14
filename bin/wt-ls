@@ -49,7 +49,8 @@ flag is given; nothing is started at boot (RAS-187).
         --stall --offline` every minute
   wt ls FILTER... --clean   stale units: a merged PR `wt done`,
         a closed one `wt cancel`, a gone worktree leaves the saved
-        list; untouched or branch-gone ones are named, left to you
+        list and its session ends; untouched or branch-gone ones are
+        named, left to you
 
 Claude's isolated worktrees (.claude/worktrees/*, subagents' and
 others) are never listed or counted, live or gone: they are not
@@ -1343,6 +1344,8 @@ def clean(sel):
         why = u["why"]
         if "worktree gone" in why:
             run(["tmux-revive", "forget", u["session"]])
+            if u["up"] and u["session"] != here_session():
+                tmux("kill-session", "-t", "=" + u["session"])
             say("forgot", u, "worktree gone")
             continue
         cmd = None
