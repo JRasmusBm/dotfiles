@@ -1770,8 +1770,10 @@ _wt_snooze() {
 #   CodeRabbit review of the head with no new threads (`cr`); that
 #   tell ends the wait. Elsewhere refused: nothing tells it. Its
 #   ceiling is 3x the event's p90 (_w8_p90), at most 55 minutes.
-# - `merge` (the ship queue has it): parks the row under # SHIPPING,
-#   ticket Ready to deploy; `wt merged` ends it and moves the row on.
+# - `merge` (the word given, the PR on its way to the ship queue):
+#   parks the row under # SHIPPING, ticket Ready to deploy, until the
+#   queue accepts it or it merges: `wt merged` (wt-pr-watch runs it on
+#   acceptance) ends it and moves the row on.
 # - `deploy`: `wt w8 done` ends it, after the deployed tell.
 # A `merge` or `deploy` wait has no deadline: it ends only on its
 # event. Until then `wt-cold` counts it WAITING and sends no stalled
@@ -2581,17 +2583,20 @@ case "${1:-}" in
   rd) _wt_park 'OWNER REVIEW' 'Ready to deploy' ;;
   sh) _wt_park 'SHIPPING' 'Ready to deploy' ;;
   merged)
-    # Already on its way to production (the repo's hook says so, e.g.
-    # a ship queue deploying it): nothing waits on me but checking it
-    # arrived, so Needs live verification, not Ready to deploy.
+    # Merged, or accepted by the repo's ship queue (its hook says so):
+    # on its way to production, nothing waits on me but checking it
+    # arrived, so Needs live verification, not Ready to deploy, from
+    # the moment the queue accepts it (wt-pr-watch runs this then).
     _require_worktree
     _m_sec="$(_board_section "$(git branch --show-current)" \
       "$(basename "$(git rev-parse --show-toplevel)")")"
-    _m_pr="$(timeout 20 gh pr list --state merged \
+    _m_pr="$(timeout 20 gh pr list --state all \
       --head "$(git branch --show-current)" --limit 1 \
-      --json number --jq '.[0].number' 2>/dev/null)" || _m_pr=""
+      --json number,state \
+      --jq '.[0] | select(.state != "CLOSED") | .number' 2>/dev/null)" \
+      || _m_pr=""
     _m_ship=""
-    test -z "$_m_pr" || _m_ship="$(timeout 30 jrb-hook . shipping \
+    test -z "$_m_pr" || _m_ship="$(timeout 30 jrb-hook . accepted \
       "$_m_pr" 2>/dev/null)" || _m_ship=""
     case "$_m_sec:$_m_ship" in
       'PROD REVIEW':*|'TO ANNOUNCE':*|SHIPPING:) ;;

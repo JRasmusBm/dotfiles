@@ -12,7 +12,8 @@
 # RAS-158: a `wt w8 --on ci:#N` ends on CI green, a `--on cr:#N` on a
 # CodeRabbit review with no new threads; RAS-174: every agent tell,
 # those and a person's review included, only for a row under SHIPPING
-# or OWNER REVIEW). A temp repo with one worktree on
+# or OWNER REVIEW; a SHIPPING row whose PR the ship queue accepted
+# gets `wt merged`). A temp repo with one worktree on
 # branch b; gh and wt-tell are fakes first on PATH (gh answers `pr
 # list` by running its --jq over $FAKE/prs.json, and `api --paginate
 # .../pulls/<path>` over $FAKE/api/<path, / as _>.json, with jq; notify is
@@ -376,5 +377,29 @@ _row SHIPPING
 _run
 check 'moved to SHIPPING: told the failing head' \
   'test "$(told ci:7:s30)" = 1'
+
+echo '# the ship queue accepts a SHIPPING row: wt merged, once it has it'
+# jrb-hook accepted answers y once $FAKE/accepted exists; wt logs.
+printf '#!/bin/sh\ntest "$2" = accepted && test -f "$FAKE/accepted" \\\n  && echo y\n' \
+  > "$FAKE/jrb-hook"
+printf '#!/bin/sh\necho "$PWD $*" >> "$FAKE/wt.log"\n' > "$FAKE/wt"
+chmod +x "$FAKE/jrb-hook" "$FAKE/wt"
+_row SHIPPING
+_pr s40 test:check-services:run
+_run
+check 'not accepted: no wt merged' 'test ! -s "$FAKE/wt.log"'
+touch "$FAKE/accepted"
+_run
+check 'accepted: wt merged in its worktree' \
+  'test "$(cat "$FAKE/wt.log")" = "$(cd "$_wt" && pwd -P) merged"'
+: > "$FAKE/wt.log"
+_row 'OWNER REVIEW'
+_run
+check 'not under SHIPPING: no wt merged' 'test ! -s "$FAKE/wt.log"'
+echo '[]' > "$FAKE/prs.json"
+_row SHIPPING
+_run
+check 'no open PR of the row: none merged either, no wt merged' \
+  'test ! -s "$FAKE/wt.log"'
 
 exit "$_fail"

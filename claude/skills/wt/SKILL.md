@@ -86,8 +86,11 @@ session: never `kill-server` it, and a test's tmux gets its own
   wt-pr-watch's tell on CI green or a CodeRabbit review with no new
   threads ends it, else overdue past its ceiling, 3x its p90 at most
   55m; `merge`/`deploy` have no ceiling: `wt merged` ends a merge,
-  `wt w8 done` a deploy; a merge wait, the one once a ship queue has
-  the PR, parks the row under SHIPPING), `wt w8 <estimate> "<what>"`
+  `wt w8 done` a deploy; a merge wait, the one once the ship word is
+  given, parks the row under SHIPPING until the ship queue accepts
+  the PR: then wt-pr-watch runs `wt merged`, which moves it to PROD
+  REVIEW, Needs live verification, waiting on the deploy; SHIPPING
+  means not yet accepted), `wt w8 <estimate> "<what>"`
   (55m at most: past the hour-long prompt cache a wake costs ~2x;
   never for a shipping PR; `wt w8 done` when it arrives; other tells
   don't end it), `wt sz <when>` (a date or time; nothing else

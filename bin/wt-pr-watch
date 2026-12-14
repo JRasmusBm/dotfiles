@@ -43,6 +43,10 @@
 # claude-notify's stop ping; not while a merge row is pending there, not
 # when blocked or snoozed): a green PR whose agent sits idle still
 # reaches me.
+# A row under # SHIPPING whose PR the ship queue accepted (`jrb-hook
+# accepted`: open, or among my last 50 merged) gets `wt merged`: it
+# leaves SHIPPING for # PROD REVIEW, Needs live verification, the
+# moment the queue has it, not only once it merged.
 # Called by wt-sync every minute. A tell that no Claude took
 # (not up yet, say) isn't recorded, so the next run retries it.
 
@@ -365,3 +369,30 @@ on."
         fi
       done
   done
+
+# A row under # SHIPPING whose PR (open, or merged lately) the repo's
+# ship queue accepted is on its way to production: `wt merged` moves
+# it to # PROD REVIEW, Needs live verification, its merge wait
+# swapped for a deploy wait.
+_shiprows="$(git worktree list --porcelain | awk '
+  /^worktree / { w = substr($0, 10) }
+  /^branch / { sub("refs/heads/", "", $2); print w "\t" $2 }' \
+  | while IFS="$(printf '\t')" read -r _wt _branch; do
+    awk -v b="$_branch" -v s="$(basename "$_wt")" \
+      '/^# / { h = substr($0, 3); next } $0 == b || $0 == s {
+        if (h == "SHIPPING") f = 1; exit } END { exit !f }' \
+      "$_board" 2>/dev/null && printf '%s\t%s\n' "$_wt" "$_branch"
+  done)"
+test -n "$_shiprows" || exit 0
+_merged="$(timeout 20 gh pr list --state merged --author @me --limit 50 \
+  --json number,headRefName --jq '.[] | [.number, .headRefName] | @tsv' \
+  2>/dev/null)" || _merged=""
+printf '%s\n' "$_shiprows" | while IFS="$(printf '\t')" read -r _wt _branch
+do
+  _pr="$(printf '%s\n%s\n' "$_prs" "$_merged" | awk -F'\t' -v b="$_branch" \
+    '$2 == b { print $1; exit }')"
+  test -n "$_pr" || continue
+  test "$(timeout 30 jrb-hook "$_wt" accepted "$_pr" 2>/dev/null)" = y \
+    || continue
+  (cd "$_wt" && wt merged) </dev/null >/dev/null 2>&1
+done
