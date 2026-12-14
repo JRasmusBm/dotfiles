@@ -28,7 +28,7 @@ grouping matched against a topic's link), else `other`.
 
 Files, in $LOCAL_CONFIG:
   topics          id, name, link (optional): the only place a name lives
-  topics.members  ticket or branch, id: local overrides
+  topics.members  branch (or ticket), id: local overrides
   topics.tickets  TICKET, id: the ticket cache
 The first run with no topics file seeds it once from prio: each
 ranked outcome, short, linked to its first grouping, and the tickets
@@ -188,14 +188,19 @@ def refresh(ts, fresh=()):
     d = p.gql('{' + ' '.join(q) + '}')
     cache = {r[0].upper(): r[1] for r in rows(CACHE) if len(r) > 1
              and r[1] not in fresh}
-    bad = []
+    bad, seen = [], {}
     for n, t in enumerate(linked):
         a = d.get(f'g{n}')
         if a is None:
             bad.append(t[1])
             continue
         for tk, _, _ in p.members(p.grouping(t[2])[0], a):
-            cache[tk] = t[0]
+            seen.setdefault(tk, []).append(t[0])
+    # In two linked topics (a label added beside a project): the one it
+    # has stays, so a `topic set` holds.
+    for tk, ids in seen.items():
+        if cache.get(tk) not in ids:
+            cache[tk] = ids[0]
     save(CACHE, sorted([k, v] for k, v in cache.items()))
     if bad:
         raise RuntimeError('no answer for ' + ', '.join(bad))
@@ -303,8 +308,8 @@ def cmd_set(args):
         save(MEMBERS, over)
         print(f'{tk} -> {t[1]} ({linear_id(t[2])})')
         return 0
-    save(MEMBERS, over + [[tk or ref, t[0]]])
-    print(f'{tk or ref} -> {t[1]}')
+    save(MEMBERS, over + [[ref, t[0]]])
+    print(f'{ref} -> {t[1]}')
     return 0
 
 

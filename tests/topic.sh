@@ -91,6 +91,10 @@ _check "set: linked topic moves the ticket in Linear, drops the override" \
       "$PRIO_FAKE.calls" \
     && test "$(_of fix/x-14)" = "Later stuff" \
     && ! grep -q "^X-14	" "$_c/topics.members"'
+_check "sync: a ticket in two linked topics stays where set put it" \
+  'printf "{\"project:abc12345\": [\"X-14 started me t\"], \"label:x\": [\"X-14 started me t\"], \"parent:AB-1\": []}" \
+    > "$_t/two.json" && PRIO_FAKE="$_t/two.json" topic sync \
+    && test "$(_of fix/x-14)" = "Later stuff"'
 _check "set: an unknown topic lists the names, changes nothing" \
   'cp "$_c/topics.members" "$_t/m" \
     && topic set zzz fix/x-60 2>&1 | grep -q "names no topic" \
