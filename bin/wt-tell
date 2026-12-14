@@ -42,6 +42,7 @@
 # it needs me. A w8over:* tell (an `--on` row past its ceiling) leaves
 # the row, marked told, until the event ends it. A quiet worktree
 # (`wt quiet`) gets nothing: the tell is held, `wt quiet off` tells it.
+# WT_QUIET_SEND set (`wt quiet send`): told though it is quiet.
 
 _told="${LOCAL_CONFIG:?}/wt-told"
 # Sent, not yet read: worktree, key, chat, msg id, epoch, pinged (0/1).
@@ -177,6 +178,8 @@ _pending="${RUN_SLOT_PENDING:-}"
 # The sender's pane, kept through a queued run (run-slot pump runs it
 # from elsewhere): told if the tell dies waiting.
 _from="${WT_TELL_FROM-${TMUX_PANE:-}}"
+_send="${WT_QUIET_SEND:-}"
+unset WT_QUIET_SEND
 unset RUN_SLOT_PENDING WT_TELL_FROM
 # A head's child telling its head takes no turn there: its report is a
 # row in <repo>.pings (class report, the newest per child) that
@@ -235,12 +238,13 @@ esac
   -v k="$_key" '$1 == r && $2 == k { t = $5 } END { print t + 0 }' \
   "$_sent")" '+%m-%d %H:%M'), not read yet"
 # Its worktree is quiet (`wt quiet`): held there, told on `wt quiet off`.
-wt-quiet ok "$_root" || exec wt-quiet hold "$_root" "$_key" "$_msg" \
+test -n "$_send" || wt-quiet ok "$_root" || exec wt-quiet hold "$_root" "$_key" "$_msg" \
   "$_prompt" "$_from"
 # $1: a run-slot id, revive per worktree (two tells, one revive) or
 # tell per key. A pumped rerun keeps WT_TELL_NO_REVIVE.
 _rerun() {
   "$@" env WT_TELL_NO_REVIVE="${WT_TELL_NO_REVIVE:-}" \
+    WT_QUIET_SEND="$_send" \
     WT_TELL_SID="${_sid:-}" WT_TELL_FROM="$_from" \
     wt-tell "$_root" "$_key" "$_msg" "$_prompt" >/dev/null
 }

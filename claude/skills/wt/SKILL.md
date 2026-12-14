@@ -54,7 +54,9 @@ Nothing comes back by itself after a restart: `wt ls <filter>
 --revive [--agents]` (a head brings its children), `--stop`, `--kill`, `--clean`; each needs a filter. `wt quiet
 on|off [scope]` (repo, worktree, ticket, `.`; none: the default)
 holds every tell, revive and new chat bound there until `off`; a
-restart sets the default quiet. A `held:` reply from wt-tell is
+restart sets the default quiet. `wt quiet send CAT[,CAT] [scope]`
+delivers held items by category (`held -c` counts them) and leaves
+them quiet. A `held:` reply from wt-tell is
 delivered later, not lost. One tmux server, `default`, holds every
 session: never `kill-server` it, and a test's tmux gets its own
 `TMUX_TMPDIR`.
