@@ -13,7 +13,9 @@
 # CodeRabbit review with no new threads; RAS-174: every agent tell,
 # those and a person's review included, only for a row under SHIPPING
 # or OWNER REVIEW; a SHIPPING row whose PR the ship queue accepted
-# gets `wt merged`). A temp repo with one worktree on
+# gets `wt merged`; a merge or deploy wait its verdict leaves nothing
+# to wait on, turned down whenever, no request, the PR closed, ends
+# with a tell of why). A temp repo with one worktree on
 # branch b; gh and wt-tell are fakes first on PATH (gh answers `pr
 # list` by running its --jq over $FAKE/prs.json, and `api --paginate
 # .../pulls/<path>` over $FAKE/api/<path, / as _>.json, with jq; notify is
@@ -59,7 +61,7 @@ case "$1 $2" in
     echo "lint${t}UNKNOWN STEP${t}2026-11-18T21:28:38.3Z ##[error]  30:1  error  Unsafe any"
     echo "types${t}Run x${t}2026-11-18T17:20:04.8Z ##[error]src/w.test.ts(5,68): error TS2322: Type mismatch"
     echo "types${t}Run x${t}2026-11-18T17:20:05.1Z ##[error]Process completed with exit code 2." ;;
-  "pr view") echo - ;;
+  "pr view") cat "$FAKE/prstate" 2>/dev/null || echo - ;;
   "api --paginate")
     f="$FAKE/api/$(echo "$3" | sed 's|.*/pulls/||; s|/|_|g').json"
     test -f "$f" || f=/dev/null
@@ -379,8 +381,8 @@ check 'moved to SHIPPING: told the failing head' \
   'test "$(told ci:7:s30)" = 1'
 
 echo '# the ship queue accepts a SHIPPING row: wt merged, once it has it'
-# jrb-hook accepted answers y once $FAKE/accepted exists; wt logs.
-printf '#!/bin/sh\ntest "$2" = accepted && test -f "$FAKE/accepted" \\\n  && echo y\n' \
+# jrb-hook verdict answers $FAKE/verdict; wt logs.
+printf '#!/bin/sh\ntest "$2" = verdict && cat "$FAKE/verdict" 2>/dev/null\n' \
   > "$FAKE/jrb-hook"
 printf '#!/bin/sh\necho "$PWD $*" >> "$FAKE/wt.log"\n' > "$FAKE/wt"
 chmod +x "$FAKE/jrb-hook" "$FAKE/wt"
@@ -388,7 +390,7 @@ _row SHIPPING
 _pr s40 test:check-services:run
 _run
 check 'not accepted: no wt merged' 'test ! -s "$FAKE/wt.log"'
-touch "$FAKE/accepted"
+echo accepted > "$FAKE/verdict"
 _run
 check 'accepted: wt merged in its worktree' \
   'test "$(cat "$FAKE/wt.log")" = "$(cd "$_wt" && pwd -P) merged"'
@@ -400,6 +402,60 @@ echo '[]' > "$FAKE/prs.json"
 _row SHIPPING
 _run
 check 'no open PR of the row: none merged either, no wt merged' \
+  'test ! -s "$FAKE/wt.log"'
+
+echo '# the ship queue turns a SHIPPING row down: its merge wait ends'
+_pr s50 test:check-services:pass
+: > "$FAKE/wt.log"
+_wait() {  # <event> <start>
+  printf 'b\tb\t\tw\t%s\t%s\t%s\n' "$2" "$_t/r" "$1" \
+    > "$LOCAL_CONFIG/worktrees/r.waiting"
+}
+_wait merge:#7 1000
+printf 'rejected\tq:r1\t900\tbehind: rebase on base\n' > "$FAKE/verdict"
+_run
+check 'turned down before the wait started: the w8 tell still ends it' \
+  'test "$(told w8:b:1000)" = 1'
+check 'it gives the reason, the fix is the agent'"'"'s' \
+  'grep -q "rejected PR #7: behind: rebase on base. The fix is yours" \
+    "$FAKE/tells"'
+check 'the verdict key is recorded told' \
+  'grep -qxF "$(cd "$_wt" && pwd -P)	q:r1" "$LOCAL_CONFIG/wt-told"'
+check 'no wt merged' 'test ! -s "$FAKE/wt.log"'
+_run
+check 'told once' 'test ! -s "$FAKE/tells"'
+
+echo '# no ship request: a merge wait ends after 2 minutes, told why'
+echo none > "$FAKE/verdict"
+_wait merge:#7 "$(date +%s)"
+_run
+check 'a fresh merge wait: no tell yet' 'test ! -s "$FAKE/tells"'
+_wait merge:#7 2000
+_run
+check 'past 2 minutes: the w8 tell ends it' \
+  'test "$(told w8:b:2000)" = 1 && grep -q "no ship request" "$FAKE/tells"'
+
+echo '# the PR closed outside the queue: the merge wait ends'
+echo '[]' > "$FAKE/prs.json"
+echo CLOSED > "$FAKE/prstate"
+_wait merge:#7 3000
+_run
+check 'closed: the w8 tell ends it' \
+  'test "$(told w8:b:3000)" = 1 && grep -q "PR #7 was closed" "$FAKE/tells"'
+rm "$FAKE/prstate"
+
+echo '# accepted, then cancelled before the merge: the deploy wait ends'
+_pr s60 test:check-services:pass
+_row 'PROD REVIEW'
+_wait deploy:#7 4000
+printf 'cancelled\tq:r4\t4100\tcancelled by a person\n' > "$FAKE/verdict"
+: > "$FAKE/wt.log"
+_run
+check 'PROD REVIEW: the w8 tell ends the deploy wait' \
+  'test "$(told w8:b:4000)" = 1 && grep -q "w8 --on deploy:#7" "$FAKE/tells"'
+echo accepted > "$FAKE/verdict"
+_run
+check 'accepted under PROD REVIEW: no wt merged again' \
   'test ! -s "$FAKE/wt.log"'
 
 exit "$_fail"

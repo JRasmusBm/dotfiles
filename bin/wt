@@ -1772,8 +1772,10 @@ _wt_snooze() {
 #   ceiling is 3x the event's p90 (_w8_p90), at most 55 minutes.
 # - `merge` (the word given, the PR on its way to the ship queue):
 #   parks the row under # SHIPPING, ticket Ready to deploy, until the
-#   queue accepts it or it merges: `wt merged` (wt-pr-watch runs it on
-#   acceptance) ends it and moves the row on.
+#   queue gives its verdict or it merges: `wt merged` (wt-pr-watch
+#   runs it on acceptance) ends it and moves the row on; turned down
+#   (rejected, failed, cancelled), wt-pr-watch's tell of the reason
+#   ends it.
 # - `deploy`: `wt w8 done` ends it, after the deployed tell.
 # A `merge` or `deploy` wait has no deadline: it ends only on its
 # event. Until then `wt-cold` counts it WAITING and sends no stalled
@@ -2596,11 +2598,11 @@ case "${1:-}" in
       --jq '.[0] | select(.state != "CLOSED") | .number' 2>/dev/null)" \
       || _m_pr=""
     _m_ship=""
-    test -z "$_m_pr" || _m_ship="$(timeout 30 jrb-hook . accepted \
+    test -z "$_m_pr" || _m_ship="$(timeout 30 jrb-hook . verdict \
       "$_m_pr" 2>/dev/null)" || _m_ship=""
     case "$_m_sec:$_m_ship" in
       'PROD REVIEW':*|'TO ANNOUNCE':*|SHIPPING:) ;;
-      *:y) _wt_park 'PROD REVIEW' 'Needs live verification' ;;
+      *:accepted) _wt_park 'PROD REVIEW' 'Needs live verification' ;;
       *) _wt_park 'SHIPPING' 'Ready to deploy' ;;
     esac
     # The merge a `wt w8 --on merge:#N` waits on.
@@ -2614,7 +2616,7 @@ case "${1:-}" in
     # still has a deploy ahead leaves the agent waiting with nothing
     # to wake it: wait on the deploy here instead of trusting every
     # agent to remember.
-    if test "$_m_ship" = y && ! awk -F '\t' -v s="$(basename \
+    if test "$_m_ship" = accepted && ! awk -F '\t' -v s="$(basename \
       "$(git rev-parse --show-toplevel)")" '$1 == s { f = 1 }
       END { exit !f }' "$(_waiting_file)" 2>/dev/null; then
       _wt_w8 --on "deploy:#$_m_pr" \

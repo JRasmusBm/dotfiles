@@ -43,10 +43,14 @@
 # claude-notify's stop ping; not while a merge row is pending there, not
 # when blocked or snoozed): a green PR whose agent sits idle still
 # reaches me.
-# A row under # SHIPPING whose PR the ship queue accepted (`jrb-hook
-# accepted`: open, or among my last 50 merged) gets `wt merged`: it
-# leaves SHIPPING for # PROD REVIEW, Needs live verification, the
-# moment the queue has it, not only once it merged.
+# A row under # SHIPPING or # PROD REVIEW gets the ship queue's
+# latest verdict on its PR (`jrb-hook verdict`: open, or among my last
+# 50 merged). Accepted under SHIPPING: `wt merged`, it leaves for PROD
+# REVIEW, Needs live verification, the moment the queue has it, not
+# only once it merged. Its `wt w8 --on merge|deploy:#N` left with
+# nothing to wait on ends with a tell of why, whichever came first:
+# turned down (rejected, failed, cancelled: the fix is the agent's),
+# no ship request 2 minutes into a merge wait, the PR closed.
 # Each run also writes my open PRs' state to wd shibl's cache
 # ($LOCAL_CONFIG/pr-state/<repo>): wd shibl and wd bl read it.
 # Called by wt-sync every minute. A tell that no Claude took
@@ -374,29 +378,80 @@ on."
       done
   done
 
-# A row under # SHIPPING whose PR (open, or merged lately) the repo's
-# ship queue accepted is on its way to production: `wt merged` moves
-# it to # PROD REVIEW, Needs live verification, its merge wait
-# swapped for a deploy wait.
+# A row under # SHIPPING or # PROD REVIEW and the ship queue's latest
+# verdict on its PR (open, or merged lately): accepted under SHIPPING
+# is on its way to production, `wt merged` moves it to PROD REVIEW,
+# Needs live verification, its merge wait swapped for a deploy wait.
+# A merge or deploy wait the verdict leaves nothing to wait on ends,
+# told why, whichever came first: turned down (rejected, failed,
+# cancelled; its key recorded told, so the repo's own tell of it stays
+# quiet), no ship request 2 minutes into a merge wait, the PR closed.
 _shiprows="$(git worktree list --porcelain | awk '
   /^worktree / { w = substr($0, 10) }
   /^branch / { sub("refs/heads/", "", $2); print w "\t" $2 }' \
   | while IFS="$(printf '\t')" read -r _wt _branch; do
-    awk -v b="$_branch" -v s="$(basename "$_wt")" \
+    _sec="$(awk -v b="$_branch" -v s="$(basename "$_wt")" \
       '/^# / { h = substr($0, 3); next } $0 == b || $0 == s {
-        if (h == "SHIPPING") f = 1; exit } END { exit !f }' \
-      "$_board" 2>/dev/null && printf '%s\t%s\n' "$_wt" "$_branch"
+        print h; exit }' "$_board" 2>/dev/null)"
+    test "$_sec" = SHIPPING || test "$_sec" = 'PROD REVIEW' \
+      && printf '%s\t%s\t%s\n' "$_wt" "$_branch" "$_sec"
   done)"
 test -n "$_shiprows" || exit 0
 _merged="$(timeout 20 gh pr list --state merged --author @me --limit 50 \
   --json number,headRefName --jq '.[] | [.number, .headRefName] | @tsv' \
   2>/dev/null)" || _merged=""
-printf '%s\n' "$_shiprows" | while IFS="$(printf '\t')" read -r _wt _branch
+# _w8_ship <worktree> — start, event and PR of its merge or deploy
+# wait.
+_w8_ship() {
+  awk -F'\t' -v s="$(basename "$1")" '$1 == s && $7 ~ /^(merge|deploy):#/ {
+    split($7, e, ":#"); print $5 "\t" e[1] "\t" e[2]; exit }' \
+    "$_board.waiting" 2>/dev/null
+}
+_t="$(printf '\t')"
+printf '%s\n' "$_shiprows" | while IFS="$_t" read -r _wt _branch _sec
 do
+  IFS="$_t" read -r _start _ev _wpr <<EOF
+$(_w8_ship "$_wt")
+EOF
   _pr="$(printf '%s\n%s\n' "$_prs" "$_merged" | awk -F'\t' -v b="$_branch" \
     '$2 == b { print $1; exit }')"
-  test -n "$_pr" || continue
-  test "$(timeout 30 jrb-hook "$_wt" accepted "$_pr" 2>/dev/null)" = y \
-    || continue
-  (cd "$_wt" && wt merged) </dev/null >/dev/null 2>&1
+  if test -z "$_pr"; then
+    test -n "$_wpr" && test "$_ev" = merge || continue
+    test "$(timeout 20 gh pr view "$_wpr" --json state --jq .state \
+      2>/dev/null)" = CLOSED || continue
+    _v="closed${_t}closed:$_wpr" _pr="$_wpr"
+  else
+    _v="$(timeout 30 jrb-hook "$_wt" verdict "$_pr" 2>/dev/null)" \
+      || continue
+  fi
+  IFS="$_t" read -r _st _key _at _why <<EOF
+$_v
+EOF
+  case "$_st:$_sec" in
+    accepted:SHIPPING)
+      (cd "$_wt" && wt merged) </dev/null >/dev/null 2>&1
+      continue ;;
+    rejected:*|failed:*|cancelled:*)
+      _msg="The ship queue $_st PR #$_pr: ${_why:-no reason given}. \
+The fix is yours." ;;
+    none:*)
+      test "$_ev" = merge \
+        && test "$(date +%s)" -ge "$((${_start:-0} + 120))" || continue
+      _key="none:$_pr:$_start"
+      _msg="The ship queue has no ship request for PR #$_pr: nothing \
+answers your merge wait. Ship it to production (then wait on the \
+merge again), or tell me why not." ;;
+    closed:*)
+      _msg="PR #$_pr was closed outside the ship queue: nothing \
+answers your merge wait. Reopen and ship it, or wt cancel if it is \
+not wanted." ;;
+    *) continue ;;
+  esac
+  test -n "$_start" && test "$_wpr" = "$_pr" || continue
+  wt-tell "$_wt" "w8:$(basename "$_wt"):$_start" \
+    "#$_pr $_st by the ship queue, no agent session" \
+    "$(flow-lead shipping) $_msg This ends your wt w8 --on \
+$_ev:#$_pr: nothing ships until you fix it and ship it again, then \
+wait on the merge again." \
+    && echo "$_wt	$_key" >> "$_told"
 done
