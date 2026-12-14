@@ -1,0 +1,53 @@
+#!/bin/sh
+# wd-help: mark each unit done (wt done: ticket Done, row, worktree)
+#
+# wd done [--dry-run] [REF...]
+#   wt ls board:RA | wd done
+#   wd done "$(wt ls --refs board:PROD-REVIEW | head -1)"
+#
+# Refs from args, else a piped stdin (one per line); none: this help
+# (no default set: done is mine to aim). Each ref resolves through
+# `wt ref --field path` (opaque, never parsed), then runs `wt done .`
+# from that worktree: everything wt done does (the Linear ticket to
+# Done, the live gate in a `wt.live` repo, the board row, worktree,
+# branch and session removed; `wt resume` undoes it). By path, so the
+# caller's own session stays up. A ref it can't place, or one wt done
+# refuses, is its stderr line and exit 1; the others still go.
+# --dry-run: print each ref and its path, change nothing.
+
+set -u
+_dry="" _refs=""
+_nl='
+'
+while test $# -gt 0; do
+  case "$1" in
+    -h|--help) sed -n '4,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    --dry-run|-n) _dry=1 ;;
+    *) _refs="$_refs$1$_nl" ;;
+  esac
+  shift
+done
+if test -z "$_refs" && { test -p /dev/stdin || test -f /dev/stdin; }; then
+  _refs="$(cat)"
+fi
+_refs="$(printf '%s\n' "$_refs" | sed '/^[[:space:]]*$/d')"
+if test -z "$_refs"; then
+  sed -n '4,/^$/s/^# \{0,1\}//p' "$0"
+  exit 0
+fi
+
+_rc=0
+while IFS= read -r _r; do
+  _p="$(wt ref --field path "$_r")" || { _rc=1; continue; }
+  if test -n "$_dry"; then
+    printf '%s\t%s\n' "$_r" "$_p"
+  elif (cd "$_p" && wt done . </dev/null); then
+    echo "wd done: $_r"
+  else
+    echo "wd done: $_r: not done (wt done above)" >&2
+    _rc=1
+  fi
+done <<EOF
+$_refs
+EOF
+exit "$_rc"
