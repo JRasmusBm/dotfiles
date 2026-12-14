@@ -102,6 +102,9 @@ _check "status: a start run-slot admitted counts as working" \
   'test "$(_st x-14)" = working'
 _check "wc: the room line first, run-slot's verdict for a new start" \
   '_ls --wc | head -1 | grep -q "^# room: \(open\|blocked\): .* GB free$"'
+_check "wc: a failed slot read says so in the room line, not nothing" \
+  'RUN_SLOTS=x _ls --wc | head -1 \
+    | grep -q "^# room: unknown, slots not read (ValueError: "'
 rm -f "$_rsd/reserved" "$_rsd/queue"
 _check "status: idle says for how long" \
   '_ls --tsv | grep -q "^idle	x-11	r	fix/x-11	sx-11	10m	"'
