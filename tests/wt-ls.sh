@@ -115,6 +115,10 @@ _check "filter: a session glob, a repo, a head" \
   'test "$(_ls "x-1[01]" --tsv | wc -l)" -eq 2 \
     && test "$(_ls r --tsv | wc -l)" -eq 7 \
     && test "$(_ls head:x-10 --tsv | cut -f2 | tr "\n" " ")" = "x-10 x-11 "'
+_check "filter: a Linear team prefix picks its tickets, any case" \
+  'test "$(_ls x --tsv | wc -l)" -eq "$(_ls "x-*" --tsv | wc -l)" \
+    && test "$(_ls X --tsv | wc -l)" -eq "$(_ls x --tsv | wc -l)" \
+    && test "$(_ls gone --tsv | cut -f2)" = gone-1'
 _check "filter: kinds narrow (status and repo)" \
   'test "$(_ls r idle --tsv | cut -f2)" = x-11'
 _wc="working 1  (r 1);idle    1  (r 1);shell   1  (r 1);"
