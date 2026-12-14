@@ -205,6 +205,7 @@ mkdir -p "$HOME/.private/bin"
 cat > "$HOME/.private/bin/wt-dim-fake" <<'X'
 #!/bin/sh
 cat >> "$FAKE/dim"
+cut -f1,3 "$WT_REF_ROWS" >> "$FAKE/rows"
 printf 'wt1:r/x-12\t{"title":"Ship ✅","n":{"a":[1,2]},"o":null}\n'
 printf 'wt1:r/x-14\thello there\n'
 test -z "${DIM_FAIL:-}" || exit 3
@@ -225,11 +226,13 @@ _check "dim ext: a bad regex is a substring; null or missing is empty" \
   'test "$(_ls "fake:hello th(" --tsv | wc -l)" -eq 0 \
     && test "$(_ls "fake:o th" --tsv | cut -f2)" = x-14 \
     && test -z "$(_ls fake.o:. --tsv)" && test -z "$(_ls fake.z:. --tsv)"'
-: > "$FAKE/dim"
+: > "$FAKE/dim"; : > "$FAKE/rows"
 _check "dim ext: one call, on the units the built-ins kept only" \
   'test "$(_ls dormant fake:. --tsv | cut -f2 \
       | tr "\n" " ")" = "x-14 x-12 " \
     && test "$(tr "\n" " " < "$FAKE/dim")" = "wt1:r/x-14 wt1:r/x-12 "'
+_check "dim ext: \$WT_REF_ROWS holds their keyed wt ref rows" \
+  'test "$(tr "\t\n" ": " < "$FAKE/rows")" = "wt1:r/x-14:x-14 wt1:r/x-12:x-12 "'
 _check "dim ext: one NAME.path widens, different ones narrow" \
   'test "$(_ls fake:hello fake:ship --tsv | wc -l)" -eq 2 \
     && test "$(_ls fake:hello fake.title:ship --tsv | wc -l)" -eq 0'

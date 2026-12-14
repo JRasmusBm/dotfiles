@@ -73,12 +73,13 @@ Any other dim is an extension: `NAME:VALUE` or `NAME.a.b:VALUE` runs
 the executable `wt-dim-NAME` from wt's own bin dir or ~/.private/bin
 (never $PATH), once per run and only when such a filter is given,
 on the units the other filters kept: their refs on stdin, one per
-line; it prints `ref<TAB>value`, the value JSON or a string. VALUE
-is a case-insensitive regex (a substring when it isn't one) on the
-value, or on its field a.b (a list takes an index); a non-string as
-compact JSON, a unit it printed nothing for or a missing field as
-"": `wt ls task.title:✅`, `wt wc task.status:open`. The raw
-values: `wt ls | wt-dim-NAME`.
+line, their `wt ref --keyed` rows in the file $WT_REF_ROWS (so it
+needs no `wt ref`); it prints `ref<TAB>value`, the value JSON or a
+string. VALUE is a case-insensitive regex (a substring when it isn't
+one) on the value, or on its field a.b (a list takes an index); a
+non-string as compact JSON, a unit it printed nothing for or a
+missing field as "": `wt ls task.title:✅`, `wt wc task.status:open`.
+The raw values: `wt ls | wt-dim-NAME`.
 
 Refs (`wt ls … | consumer`): one unit per line, an opaque token
 (today `wt1:<repo>/<session>`); consumers never parse one, they ask
@@ -104,6 +105,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -629,29 +631,34 @@ def ext_filter(sel, ext):
     dim's executable failed). One call per dim; filters on one
     NAME.path widen, on different ones narrow."""
     vals, rc = {}, 0
-    for exe in dict.fromkeys(e[1] for e in ext):
-        if not sel:
-            break
-        try:
-            p = subprocess.run([exe], input="".join(
-                ref(u) + "\n" for u in sel), stdout=subprocess.PIPE,
-                text=True)
-        except OSError as e:
-            print(f"wt ls: {exe}: {e}", file=sys.stderr)
-            return [], 1
-        if p.returncode:
-            print(f"wt ls: {os.path.basename(exe)} exited "
-                  f"{p.returncode}", file=sys.stderr)
-            rc = 1
-        m = vals.setdefault(exe, {})
-        for ln in p.stdout.splitlines():
-            r, sep, v = ln.partition("\t")
-            if not sep:
-                continue
+    with tempfile.NamedTemporaryFile("w", prefix="wt-ref-rows.") as rows:
+        rows.write("".join(ref(u) + "\t" + "\t".join(
+            cell(u, c) for c in COLS) + "\n" for u in sel))
+        rows.flush()
+        env = dict(os.environ, WT_REF_ROWS=rows.name)
+        for exe in dict.fromkeys(e[1] for e in ext):
+            if not sel:
+                break
             try:
-                m[r] = json.loads(v)
-            except ValueError:
-                m[r] = v
+                p = subprocess.run([exe], input="".join(
+                    ref(u) + "\n" for u in sel), stdout=subprocess.PIPE,
+                    text=True, env=env)
+            except OSError as e:
+                print(f"wt ls: {exe}: {e}", file=sys.stderr)
+                return [], 1
+            if p.returncode:
+                print(f"wt ls: {os.path.basename(exe)} exited "
+                      f"{p.returncode}", file=sys.stderr)
+                rc = 1
+            m = vals.setdefault(exe, {})
+            for ln in p.stdout.splitlines():
+                r, sep, v = ln.partition("\t")
+                if not sep:
+                    continue
+                try:
+                    m[r] = json.loads(v)
+                except ValueError:
+                    m[r] = v
     keys = {}
     for k, exe, path, v in ext:
         keys.setdefault(k, []).append((exe, path, v))
