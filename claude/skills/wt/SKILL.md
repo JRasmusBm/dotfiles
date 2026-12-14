@@ -18,7 +18,9 @@ skill is only what changes your decisions.
 
 The board is `$LOCAL_CONFIG/worktrees/<repo>`: sections under `# Foo`
 headings. `wt` commands move rows and the branch's Linear ticket with
-them; never edit rows by hand or use raw `git worktree`.
+them; never edit rows by hand or use raw `git worktree`. A head (`wt
+head`) lives in `# HEAD`, its ticket In Progress: it never ships
+itself, so no move takes it out (its children move as usual).
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
 status (working, idle, shell, dormant, stale) with its board row,
 head and PR; `wt wc [filter] [--by repo,board,topic]` only counts
