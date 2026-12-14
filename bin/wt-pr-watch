@@ -47,6 +47,8 @@
 # accepted`: open, or among my last 50 merged) gets `wt merged`: it
 # leaves SHIPPING for # PROD REVIEW, Needs live verification, the
 # moment the queue has it, not only once it merged.
+# Each run also writes my open PRs' state to wd shibl's cache
+# ($LOCAL_CONFIG/pr-state/<repo>): wd shibl and wd bl read it.
 # Called by wt-sync every minute. A tell that no Claude took
 # (not up yet, say) isn't recorded, so the next run retries it.
 
@@ -59,6 +61,8 @@ _early="$LOCAL_CONFIG/wt-ci-early"
 _fastre="^(${WT_CI_FAST:-types|lint})$"
 _board="$LOCAL_CONFIG/worktrees/$(basename "$(git rev-parse --show-toplevel)")"
 _me="$(timeout 20 gh api user --jq .login 2>/dev/null)" || exit 0
+# My open PRs' state, for wd shibl and wd bl to read, not ask GitHub.
+wd-shipblocked --fetch . >/dev/null 2>&1
 # latestReviews, not reviews/comments/commits: those exceed GraphQL's
 # node limit across ~30 PRs. Empty fields are "-": read with a tab IFS
 # collapses consecutive tabs. A check reads "<job> (<workflow>)":
