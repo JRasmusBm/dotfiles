@@ -13,7 +13,8 @@ flag is given; nothing is started at boot (RAS-187).
         TAB field: `ref<TAB>…` rows pipe in); --keyed: each line
         starts with its ref and a TAB
   wt wc [FILTER...] [--by DIMS] [--tsv] [--offline]   counts only:
-        the quiet line, then per status its total, per repo, and
+        the room line (run-slot's verdict for a new start, as `load`
+        prints it), the quiet line, then per status its total, per repo, and
         indented under it per board section and per topic:
           dormant 152  (big 140, small 12)
             board  none 120, IN PROGRESS 20, SHIPPING 12
@@ -44,9 +45,12 @@ never listed or counted, live or gone: they are not units of work
 
 Statuses (in this order; within one, board section order, then the
 ticket number):
-  working  Claude mid-turn (its session file says busy)
+  working  holds a run-slot slot: Claude mid-turn (busy), or a start
+           run-slot admitted (starting), as `load` and `run-slot ls`
+           count them
   idle     Claude up, waiting for input (IDLE: since its turn ended;
-           `background shells` when some still run)
+           `background shells` when some still run), or mid-turn but
+           only waiting (`parked`: run-slot gives it no slot)
   shell    the session is up, no Claude in it
   dormant  not up: saved from a dead tmux server (tmux-revive) or a
            worktree with no session
@@ -60,7 +64,9 @@ tickets), a session (glob), `all`, or `dim:value`
 for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
 children), `pr:merged` (open, closed, `none`: no PR, or a number:
-`pr:625`); a dim takes any prefix (`t:Threads`). Values ignore
+`pr:625`), `slot:busy` (run-slot's view per session: busy,
+starting, parked, queued, idle, closed; `load` explains them); a dim
+takes any prefix (`t:Threads`). Values ignore
 case, and space, `-` and `_` match alike: `board:in-progress` =
 `board:"IN PROGRESS"`. A board or topic value picks by the first
 of: exact, prefix or word initials (`b:ip`), a word's prefix
@@ -397,7 +403,31 @@ def team(u):
     return m.group(1).casefold() if m else ""
 
 
+def load_mod():
+    """bin/load: run-slot's state per session and its gate line."""
+    import importlib.util
+    from importlib.machinery import SourceFileLoader
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "load")
+    ld = SourceFileLoader("load", f)
+    m = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader("load", ld))
+    ld.exec_module(m)
+    return m
+
+
+def slot_state(box):
+    try:
+        m = load_mod()
+        box.update(mod=m, st=m.State())
+    except Exception as e:
+        box["err"] = e
+
+
 def collect(offline):
+    import threading
+    box = {}
+    th = threading.Thread(target=slot_state, args=(box,))
+    th.start()
     live_panes = {}
     for ln in tmux("list-sessions", "-F",
                    "#S\t#{session_path}").splitlines():
@@ -443,7 +473,8 @@ def collect(offline):
             "rank": 10 ** 6, "head": "-", "pr": "-", "why": [],
             "status": None, "up": sess in live_panes,
             "saved": saved.get(sess, []), "agents": agents.get(sess, []),
-            "closed": closed.get(sess), "main": False, "touched": NOW})
+            "closed": closed.get(sess), "main": False, "touched": NOW,
+            "slot": []})
 
     for root, repo, wts, bd, (hs, kids), pr, gone in info:
         for path, branch in wts:
@@ -476,10 +507,25 @@ def collect(offline):
             if r:
                 u["root"], u["repo"] = r, os.path.basename(r)
 
+    th.join()
+    slots = box["st"].slots if "st" in box else {}
+    collect.room = box.get("mod") and (box["mod"], box["st"])
+    for s, v in slots.items():
+        if s in units:
+            units[s]["slot"] = v
     for u in units.values():
         live = u["agents"]
         busy = [a for a in live if a.get("status") == "busy"]
-        if busy:
+        first = u["slot"][0] if u["slot"] else None
+        if first in ("busy", "starting"):
+            u["status"] = "working"
+            u["agent"] = ",".join(a["sessionId"][:8] for a in busy) \
+                or "starting"
+        elif busy and first == "parked":
+            u["status"] = "idle"
+            u["agent"] = ",".join(a["sessionId"][:8] for a in busy)
+            u["why"].append("parked")
+        elif busy:
             u["status"] = "working"
             u["agent"] = ",".join(a["sessionId"][:8] for a in busy)
         elif live:
@@ -512,7 +558,7 @@ def collect(offline):
     return units
 
 
-FILTER_DIMS = ["board", "topic", "repo", "head", "pr"]
+FILTER_DIMS = ["board", "topic", "repo", "head", "pr", "slot"]
 
 
 def norm(v):
@@ -731,6 +777,8 @@ def matches(u, units, filters):
                     in named("board", v, units, loose=True)
             elif d == "topic":
                 ok = norm(topic_of(u)) in named("topic", v, units, loose=True)
+            elif d == "slot":
+                ok = any(x.startswith(v) for x in u["slot"])
             elif d == "pr":
                 n, _, st = u["pr"].partition(":")
                 ok = (st or "none").startswith(v) or v.lstrip("#") \
@@ -881,6 +929,9 @@ def counts(sel, tsv, dims):
                 for v, c in by[st][d]:
                     print(f"{st}\t{d}\t{v}\t{c}")
         return
+    if collect.room:
+        m, st = collect.room
+        print(f"# room: {m.gate(st)}, {st.room.free_after:.1f} GB free")
     quiet, rules = quiet_of()
     if rules:
         print("# quiet: " + "; ".join(

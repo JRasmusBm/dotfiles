@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""load — why isn't my agent running, and what's using the Mac?
+
+  load [-w] [--view]
+                  one screen (--view: in a pipe too): run-slot's gate verdict for a new start,
+                  its slots, memory (and what idle chats hold), the
+                  worktrees using the Mac (CPU, RAM, slot), the queue
+                  (a revive and its pending tells as one row), what
+                  quiet mode holds, the pool; -w: every 2 s
+  load [SLOT|FILTER...] | consumer
+                  piped (or --refs): the units' refs, as `wt ls`
+                  piped, for `wls`/`wd`: a SLOT word is `slot:SLOT`,
+                  anything else a `wt ls` filter; no SLOT given:
+                  idle (`load | wd park`: idle chats holding RAM)
+
+Slots, per tmux session, from run-slot's own state: busy (working,
+holds a slot), starting (admitted, reserved), parked (busy but only
+waiting: holds none), queued (a start, revive or tell waits for
+room), idle (Claude up, not busy), closed (run-slot closed it).
+
+Read-only. Limits and the verdict come from run-slot itself (its Room
+and the gate's own check), `pool ls` and wt-quiet's held rows. wt-ls
+imports State and gate() from here, so `wt wc` and this agree.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+import time
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+W = 80
+TOP = 8
+SLOTS = ['busy', 'starting', 'parked', 'queued', 'idle', 'closed']
+UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-')
+
+
+def module(name):
+    loader = importlib.machinery.SourceFileLoader(
+        name.replace('-', '_'), os.path.join(BIN, name))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    m = importlib.util.module_from_spec(spec)
+    loader.exec_module(m)
+    return m
+
+
+rs = module('run-slot')
+wq = module('wt-quiet')
+
+
+def bg(*cmd):
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True)
+
+
+def out(p):
+    return p.communicate()[0].strip()
+
+
+def fit(s, n):
+    return s if len(s) <= n else s[:n - 1] + '…'
+
+
+def ago(t):
+    s = int(rs.NOW - float(t))
+    return f'{s}s' if s < 60 else f'{s // 60}m' if s < 3600 \
+        else f'{s // 3600}h'
+
+
+def gb(n):
+    return f'{n:.1f} GB'
+
+
+def target(id_, cmd):
+    """(session, key prefix) a queue, pending or reserved row is for:
+    wt-tell's worktree and key, else the ID's (`tell:S:KEY`,
+    `revive:S[:SID]`, `new:S`, `revive:SID`)."""
+    if 'wt-tell' in cmd:
+        i = cmd.index('wt-tell')
+        slug = os.path.basename(cmd[i + 1]) if len(cmd) > i + 1 else ''
+        key = cmd[i + 2] if len(cmd) > i + 2 else ''
+        return slug, key.split(':')[0]
+    p = id_.split(':')
+    return (p[1] if len(p) > 1 else id_,
+            p[2] if p[0] == 'tell' and len(p) > 2 else '')
+
+
+def snapshot():
+    """One ps: {pid: (ppid, rss KB, cpu %, command)}."""
+    ps = {}
+    for ln in (rs.sh('ps', '-axo', 'pid=,ppid=,rss=,%cpu=,command=')
+               or '').splitlines():
+        p = ln.split(None, 4)
+        if len(p) == 5:
+            try:
+                ps[int(p[0])] = (int(p[1]), int(p[2]), float(p[3]), p[4])
+            except ValueError:
+                pass
+    return ps
+
+
+class State:
+    """run-slot's view, read once: its Room (built on this ps
+    snapshot) and each tmux session's slots, first the one that
+    matters most (SLOTS order)."""
+
+    def __init__(self):
+        rs.NOW = time.time()
+        self.ps = snapshot()
+        procs = rs.procs
+        rs.procs = lambda: {p: (v[0], v[3]) for p, v in self.ps.items()}
+        try:
+            self.sessions = rs.sessions()
+            sessions = rs.sessions
+            rs.sessions = lambda: self.sessions
+            try:
+                self.working, self.parked = rs.busy()
+                busy = rs.busy
+                rs.busy = lambda skip=(): (self.working, self.parked)
+                try:
+                    self.room = rs.Room()
+                finally:
+                    rs.busy = busy
+            finally:
+                rs.sessions = sessions
+        finally:
+            rs.procs = procs
+        self.queue = rs.queue()
+        self.pending = rs.rows(rs.PENDING)
+        self.slots = self._slots()
+
+    def sess(self, id_, cmd=()):
+        """The tmux session a run-slot row is for (a SID by its
+        live or closed chat)."""
+        s = target(id_, list(cmd))[0]
+        if not UUID.match(s):
+            return s
+        if not hasattr(self, '_sid'):
+            self._sid = {r[1]: r[3] for r in rs.rows(rs.CLOSED)
+                         if len(r) > 3}
+            self._sid.update((x.get('sessionId'), name(x))
+                             for x in self.sessions)
+        return self._sid.get(s, s)
+
+    def _slots(self):
+        sess = self.sess
+        out = {}
+
+        def add(s, slot):
+            if s and slot not in out.setdefault(s, []):
+                out[s].append(slot)
+        for s in self.working:
+            add(name(s), 'busy')
+        for r in self.room.res:
+            add(sess(r[1]), 'starting')
+        for s in self.parked:
+            add(name(s), 'parked')
+        for r in self.queue:
+            add(sess(r[2], rs.json.loads(r[3]) if len(r) > 3 else []),
+                'queued')
+        for s in self.sessions:
+            if s.get('status') != 'busy':
+                add(name(s), 'idle')
+        for r in rs.rows(rs.CLOSED):
+            if len(r) > 7 and r[7] == 'closed':
+                add(r[3], 'closed')
+        for v in out.values():
+            v.sort(key=SLOTS.index)
+        return out
+
+    def tree(self, pid):
+        """(cpu %, rss KB) of pid and every process under it."""
+        kids = self.kids()
+        cpu = rss = 0
+        todo = [pid]
+        while todo:
+            p = todo.pop()
+            if p in self.ps:
+                rss += self.ps[p][1]
+                cpu += self.ps[p][2]
+            todo += kids.get(p, [])
+        return cpu, rss
+
+    def kids(self):
+        if not hasattr(self, '_kids'):
+            self._kids = {}
+            for p, v in self.ps.items():
+                self._kids.setdefault(v[0], []).append(p)
+        return self._kids
+
+    def worktrees(self):
+        """[(cpu %, rss KB, session, slot)] per worktree root, its tmux
+        panes' process trees summed: Claude, builds, the dev stack."""
+        panes = rs.tmux('list-panes', '-a', '-F',
+                        '#{pane_pid}\t#{session_name}\t'
+                        '#{pane_current_path}') or ''
+        by = {}
+        for ln in panes.splitlines():
+            p = ln.split('\t')
+            if len(p) != 3 or not p[0].isdigit():
+                continue
+            root = worktree_root(p[2])
+            key = root or p[1]
+            c, r = self.tree(int(p[0]))
+            v = by.setdefault(key, [0.0, 0, p[1]])
+            v[0] += c
+            v[1] += r
+        rows = []
+        for root, (c, r, s) in by.items():
+            s = os.path.basename(root).replace('.', '_') \
+                if root.startswith('/') else s
+            rows.append((c, r, s, (self.slots.get(s) or ['-'])[0]))
+        return sorted(rows, key=lambda x: (-x[0], -x[1]))
+
+
+def name(s):
+    return (s.get('tmux') or '').split(':')[0]
+
+
+def worktree_root(path):
+    m = re.match(r'(.*/\.worktrees/[^/]+)', path)
+    if m:
+        return m.group(1)
+    d = path
+    while d not in ('/', ''):
+        if os.path.exists(os.path.join(d, '.git')):
+            return d
+        d = os.path.dirname(d)
+    return None
+
+
+def gate(st):
+    """The verdict for a new start: run-slot's own ok() and why()."""
+    room = st.room
+    split = (f'{room.busy} busy, {len(room.res)} starting'
+             + (f', {room.parked} parked' if room.parked else ''))
+    if not room.ok('start'):
+        return f'blocked: {room.why("start")}: {split}'
+    return (f'open: {rs.CAP - room.working} slots, '
+            f'{gb(room.free_after - room.min_gb)} over the bar'
+            + (f', behind {len(st.queue)} queued' if st.queue else ''))
+
+
+def slots(st):
+    room = st.room
+    lines = [f'slots    {room.working}/{rs.CAP}: {room.busy} busy, '
+             f'{len(room.res)} starting, {room.parked} parked '
+             f'(holds none)']
+    for r in sorted(room.res, key=lambda r: float(r[0])):
+        slug, key = st.sess(r[1]), target(r[1], [])[1]
+        left = int(float(r[0]) - rs.NOW)
+        lines.append(f'  start  {fit(slug, W - 26):{W - 26}}  '
+                     f'{fit(key, 8):8} {left:>3}s')
+    return lines
+
+
+def memory(st):
+    room = st.room
+    bar = room.min_gb
+    floor = (f' (floor: under {rs.FLOOR} running)'
+             if bar != rs.MIN_GB else '')
+    calm = '' if room.calm() else ' (blocks starts)'
+    idle = [s for s in st.sessions if s.get('status') != 'busy']
+    kb = sum(st.tree(s['pid'])[1] for s in idle)
+    return [f'memory   {gb(room.free_after)} free, bar {bar:g} GB{floor}, '
+            f'pressure {room.pressure}{calm}',
+            f'  idle   {len(idle)} chats hold {gb(kb / 2**20)} '
+            f'(`load | wd park` frees it)']
+
+
+def top(st):
+    rows = st.worktrees()[:TOP]
+    if not rows:
+        return []
+    lines = ['top       cpu    ram  slot      worktree']
+    for c, r, s, slot in rows:
+        lines.append(f'       {c:>5.0f}% {r / 2**20:>5.1f}G  {slot:9} '
+                     f'{fit(s, W - 34)}')
+    return lines
+
+
+def queue(st):
+    groups = {}
+    for i, r in enumerate(st.queue, 1):
+        cmd = rs.json.loads(r[3]) if len(r) > 3 else []
+        slug, key = st.sess(r[2], cmd), target(r[2], cmd)[1]
+        kind = r[2].split(':')[0] if r[2].startswith('revive:') else r[1]
+        g = groups.setdefault(slug, {'pos': i, 'kinds': [], 'keys': [],
+                                     'ts': float(r[0])})
+        if kind not in g['kinds']:
+            g['kinds'].append(kind)
+        if key and key not in g['keys']:
+            g['keys'].append(key)
+        g['ts'] = min(g['ts'], float(r[0]))
+    loose = 0
+    for r in st.pending:
+        cmd = rs.json.loads(r[2])
+        slug, key = st.sess(r[1], cmd), target(r[1], cmd)[1]
+        if slug in groups:
+            if key and key not in groups[slug]['keys']:
+                groups[slug]['keys'].append(key)
+        else:
+            loose += 1
+    if not st.queue and not loose:
+        return ['queue    empty']
+    lines = [f'queue    {len(st.queue)} waiting'
+             + (f', {len(groups)} chats' if len(groups) != len(st.queue)
+                else '')
+             + (f'; {loose} tells pending delivery' if loose else '')]
+    for slug, g in sorted(groups.items(), key=lambda x: x[1]['pos']):
+        lines.append(f'  {g["pos"]:>2} {fit("+".join(g["kinds"]), 11):11} '
+                     f'{fit(slug, W - 39):{W - 39}} '
+                     f'{fit(",".join(g["keys"]), 14):14} '
+                     f'{ago(g["ts"]):>4}')
+    return lines
+
+
+def held():
+    n = {}
+    for r in wq.held():
+        n[wq.cat(r)] = n.get(wq.cat(r), 0) + 1
+    if not n:
+        return []
+    return [fit('held     ' + ', '.join(
+        f'{k} {c}' for c, k in sorted(n.items(), key=lambda x: -x[1]))
+        + ' (quiet: wt quiet send CAT)', W)]
+
+
+def pool(p):
+    lines = out(p).splitlines()
+    if not lines:
+        return ['pool     unknown']
+    q = sum(1 for ln in lines if ln.lstrip().startswith('#'))
+    return [f'pool     {lines[0].split(":", 1)[-1].strip()} units in use, '
+            f'{q} queued']
+
+
+def screen():
+    pp = bg(os.path.join(BIN, 'pool'), 'ls')
+    st = State()
+    return '\n'.join([gate(st), *slots(st), *memory(st), *top(st),
+                      *queue(st), *held(), *pool(pp)])
+
+
+def refs(args):
+    args = [a for a in args if a != '--refs']
+    if not any(a in SLOTS for a in args):
+        args.append('idle')
+    args = [f'slot:{a}' if a in SLOTS else a for a in args]
+    os.execv(os.path.join(BIN, 'wt-ls'), ['wt-ls', '--refs', *args])
+
+
+def main(a):
+    if a in (['-h'], ['--help'], ['help']):
+        print(__doc__, file=sys.stderr)
+        return 0
+    view = '--view' in a
+    a = [x for x in a if x != '--view']
+    if '--refs' in a or not (view or sys.stdout.isatty()):
+        return refs(a)
+    if a == ['-w']:
+        try:
+            while True:
+                s = screen()
+                print('\033[H\033[2J' + s, flush=True)
+                time.sleep(2)
+        except KeyboardInterrupt:
+            return 0
+    if a:
+        print(__doc__, file=sys.stderr)
+        return 2
+    print(screen())
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
