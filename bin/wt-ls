@@ -3,7 +3,11 @@
 row) by status, and the actions on them. Read-only unless an action
 flag is given; nothing is started at boot (RAS-187).
 
-  wt ls [FILTER...] [--tsv] [--offline]
+  wt ls [FILTER...] [--tsv|--refs|--view] [--offline]
+        piped (stdout not a terminal) or --refs: one ref per unit per
+        line (Refs below); --view keeps the grouped view in a pipe
+  wt ref [--field COL] [REF...]   each ref's --tsv row (or its COL),
+        refs from args, else stdin, one per line
   wt wc [FILTER...] [--by DIMS] [--tsv] [--offline]   counts only:
         the quiet line, then per status its total, per repo, and
         indented under it per board section and per topic:
@@ -14,7 +18,8 @@ flag is given; nothing is started at boot (RAS-187).
         the unit's board section, `none` with no row. Topic: the
         priority (`prio`) its branch or session names a ticket of,
         by the outcome's text before `:`; `other` when on none.
-        --tsv: status dim value count, one row per nonzero count
+        --tsv: status dim value count, one row per nonzero count.
+        Drill into a count: `wt ls dormant board:SHIPPING` (FILTER)
   wt ls FILTER... --revive [--agents]   bring dormant units back:
         their sessions, and with --agents their chats (resumed through
         run-slot, never one already running; a chat that was mid-turn
@@ -46,9 +51,20 @@ ticket number):
            (WT_LS_STALE_DAYS); a merged PR under PROD REVIEW, TO
            ANNOUNCE or SHIPPING is not stale
 
-FILTER: a status, a repo, a session (glob), `head:<head>` (it and its
-children), `all`. Filters of one kind widen, of different kinds
-narrow. An action needs at least one.
+FILTER: a status, a repo, a session (glob), `all`, or `dim:value`
+for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
+`topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
+children). Values ignore case, and space, `-` and `_` match alike:
+`board:in-progress` = `board:"IN PROGRESS"`. Filters of one kind
+widen, of different kinds narrow, so a wc line drills down as
+`wt ls dormant board:SHIPPING`. An action needs at least one.
+
+Refs (`wt ls … | consumer`): one unit per line, an opaque token
+(today `wt1:<repo>/<session>`); consumers never parse one, they ask
+`wt ref` for its --tsv row or `--field path|session|agent|…`. A ref
+it can't place (unknown, gone, not a ref) is a stderr line and exit
+1; the others still print. The format may change under a new
+version prefix; old refs keep resolving.
 --tsv: status session repo branch agent idle board head pr why path,
 one row per unit, no headings; why has `quiet` for a quiet one
 (`wt quiet`: its tells are held). Working/idle come from Claude's
@@ -441,18 +457,87 @@ def collect(offline):
     return units
 
 
-def matches(u, units, filters):
+FILTER_DIMS = ["board", "topic", "repo", "head"]
+
+
+def norm(v):
+    """board:in-progress = board:in_progress = board:"IN PROGRESS"."""
+    return " ".join(re.split(r"[\s_-]+", v.casefold())).strip()
+
+
+def bad_filter(filters):
+    """The first `dim:value` filter naming no known dim, else None."""
+    for f in filters:
+        d, sep, _ = f.partition(":")
+        if sep and d not in FILTER_DIMS:
+            return f
+    return None
+
+
+def ref(u):
+    """The unit's ref, an opaque token consumers hand to `wt ref`.
+    The format lives here and in unref() only; a new one takes a new
+    version prefix, and unref() keeps decoding the old ones."""
+    return f"wt1:{u['repo']}/{u['session']}"
+
+
+def unref(r):
+    """(repo, session) a ref names, or None."""
+    v, sep, rest = r.partition(":")
+    if v == "wt1" and sep:
+        repo, sep, sess = rest.partition("/")
+        if sep and sess:
+            return repo, sess
+    return None
+
+
+def resolve(refs, offline, field):
+    """`wt ref [--field COL] [REF...]` (none: stdin, one per line):
+    each ref's --tsv row (or its COL), in the order given."""
+    if field and field not in COLS:
+        print("wt ref: --field takes " + ",".join(COLS), file=sys.stderr)
+        return 2
+    if not refs and not sys.stdin.isatty():
+        refs = [r.strip() for r in sys.stdin if r.strip()]
+    if not refs:
+        print("wt ref [--field COL] REF... (refs from `wt ls --refs`)",
+              file=sys.stderr)
+        return 2
+    units = collect(offline)
+    rc = 0
+    for r in refs:
+        k = unref(r)
+        u = units.get(k[1]) if k else None
+        if not u or u["repo"] != k[0]:
+            print(f"wt ref: {r}: " + ("no such unit" if k else "not a ref"),
+                  file=sys.stderr)
+            rc = 1
+            continue
+        print(cell(u, field) if field else
+              "\t".join(cell(u, c) for c in COLS))
+    return rc
+
+
+def matches(u, units, filters, tps=None):
     if not filters or "all" in filters:
         return True
     kinds = {}
     for f in filters:
-        if f in ORDER:
+        d, sep, v = f.partition(":")
+        if sep:
+            k, v = d, norm(v)
+            if d == "head":
+                ok = v in (norm(u["session"]), norm(u["head"][6:])
+                           if u["head"].startswith("child:") else "")
+            elif d == "board":
+                ok = norm(u["board"] if u["board"] != "-" else "none") == v
+            elif d == "topic":
+                ok = norm(topic(u, tps or {})) == v
+            else:
+                ok = norm(u["repo"]) == v
+        elif f in ORDER:
             ok = u["status"] == f
             k = "status"
-        elif f.startswith("head:"):
-            h = f[5:]
-            ok = u["session"] == h or u["head"] == "child:" + h
-            k = "head"
         elif any(x["repo"] == f for x in units.values()):
             ok = u["repo"] == f
             k = "repo"
@@ -782,10 +867,16 @@ def main(argv):
         rest.append(a)
         i += 1
     argv = rest
+    field = None
+    if "--field" in argv:
+        i = argv.index("--field")
+        field = argv[i + 1] if i + 1 < len(argv) else "?"
+        del argv[i:i + 2]
     flags = {a for a in argv if a.startswith("--")}
     filters = [a for a in argv if not a.startswith("--")]
     known = {"--wc", "--tsv", "--offline", "--revive", "--agents", "--stop",
-             "--kill", "--clean", "--force", "--help"}
+             "--kill", "--clean", "--force", "--help", "--refs", "--view",
+             "--resolve"}
     if flags - known or "--help" in flags or filters[:1] in (["help"],):
         print(__doc__, file=sys.stderr)
         return 0 if flags <= known else 2
@@ -798,9 +889,17 @@ def main(argv):
         print("wt ls: an action needs a filter (`all` for every unit)",
               file=sys.stderr)
         return 2
+    if "--resolve" in flags:
+        return resolve(filters, "--offline" in flags, field)
+    bad = bad_filter(filters)
+    if bad:
+        print(f"wt ls: {bad}: filter by "
+              + ", ".join(d + ":" for d in FILTER_DIMS), file=sys.stderr)
+        return 2
     units = collect("--offline" in flags)
+    tps = topics() if any(f.startswith("topic:") for f in filters) else None
     sel = sorted((u for u in units.values()
-                  if matches(u, units, filters)), key=sort_key)
+                  if matches(u, units, filters, tps)), key=sort_key)
     force = "--force" in flags
     if "--revive" in actions:
         return revive(sel, units, "--agents" in flags, force)
@@ -812,6 +911,11 @@ def main(argv):
         return clean(sel)
     if "--wc" in flags:
         counts(sel, "--tsv" in flags, dims)
+        return 0
+    if "--refs" in flags or ("--tsv" not in flags and "--view" not in flags
+                             and not sys.stdout.isatty()):
+        for u in sel:
+            print(ref(u))
         return 0
     show(sel, "--tsv" in flags)
     return 0

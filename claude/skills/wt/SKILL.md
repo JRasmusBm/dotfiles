@@ -24,9 +24,16 @@ itself, so no move takes it out (its children move as usual).
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
 status (working, idle, shell, dormant, stale) with its board row,
 head and PR; `wt wc [filter] [--by repo,board,topic]` only counts
-them, per status, then per repo, board section and priority. Nothing comes back by itself after a restart: `wt ls
-<filter> --revive [--agents]` (a head brings its children),
-`--stop`, `--kill`, `--clean`; each needs a filter. `wt quiet
+them, per status, then per repo, board section and priority. A
+filter is a status, repo, session glob or `dim:value` (`board:`,
+`topic:`, `repo:`, `head:`; case and `-`/`_`/space alike), the
+same for ls, wc and actions: `wt ls dormant board:shipping` lists
+what a wc count holds. Piped (or `--refs`), `wt ls` prints one
+opaque ref per unit; never parse one: `wt ref [--field COL] REF...`
+(or refs on stdin) gives its `--tsv` row or one column. `--view`
+keeps the grouped view in a pipe (an agent's Bash is one: pass it).
+Nothing comes back by itself after a restart: `wt ls <filter>
+--revive [--agents]` (a head brings its children), `--stop`, `--kill`, `--clean`; each needs a filter. `wt quiet
 on|off [scope]` (repo, worktree, ticket, `.`; none: the default)
 holds every tell, revive and new chat bound there until `off`; a
 restart sets the default quiet. A `held:` reply from wt-tell is
