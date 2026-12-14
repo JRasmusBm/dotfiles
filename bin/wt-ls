@@ -474,6 +474,9 @@ def boards(v, units, _c={}):
         _c[v] = {v} if v in names else {
             n for n in names if n.startswith(v)
             or "".join(w[0] for w in n.split()) == v.replace(" ", "")}
+        if not _c[v]:
+            print(f"wt ls: board:{v}: no board; boards: "
+                  + ", ".join(sorted(names)), file=sys.stderr)
     return _c[v]
 
 
