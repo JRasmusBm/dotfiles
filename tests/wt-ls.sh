@@ -83,7 +83,7 @@ printf 'x-12\tcli\t%s\tsx12\t1\t1\ngone-1\tcli\t%s\tsg\t-\t1\n' \
   "$_r/.worktrees/x-12" "$_r/.worktrees/gone-1" \
   > "$LOCAL_CONFIG/tmux-revive.saved"
 
-_ls() { wt-ls --offline "$@" 2>&1; }
+_ls() { wt-ls --offline --view "$@" 2>&1; }
 _st() { _ls --tsv | awk -F '\t' -v s="$1" '$2 == s { print $1 }'; }
 
 _check "status: working and idle from the session files" \
@@ -151,6 +151,39 @@ _check "wc: --tsv is status dim value count" \
     && _ls --wc --tsv | grep -qx "dormant	board	P0	1" \
     && _ls --wc --tsv | grep -qx "stale	topic	other	2" \
     && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 5'
+
+_check "filter: board:value, any case, - or _ for space" \
+  'test "$(_ls dormant board:SHIPPING --tsv | cut -f2)" = x-12 \
+    && test "$(_ls board:in-progress --tsv | wc -l)" -eq \
+      "$(_ls "board:IN PROGRESS" --tsv | wc -l)" \
+    && test "$(_ls board:in_progress stale --tsv | cut -f2)" = x-13'
+_check "filter: board:none, repo:, head:" \
+  'test "$(_ls stale board:none --tsv | cut -f2)" = gone-1 \
+    && test "$(_ls repo:R --tsv | wc -l)" -eq 7 \
+    && test "$(_ls head:X-10 --tsv | cut -f2 | tr "\n" " ")" = "x-10 x-11 "'
+_check "filter: topic:, and dims narrow each other" \
+  'test "$(_ls topic:ship-it --tsv | cut -f2)" = x-14 \
+    && test "$(_ls topic:other board:p0 --tsv | wc -l)" -eq 0'
+_check "filter: wc and actions take the same grammar" \
+  '_ls --wc board:shipping --by repo | grep -qx "dormant 1  (r 1)"'
+_check "filter: an unknown dim is refused" \
+  '! _ls nope:x >/dev/null'
+
+_check "refs: piped, one ref per unit, sorted as the view" \
+  'test "$(wt-ls --offline dormant | tr "\n" " ")" = "wt1:r/x-14 wt1:r/x-12 " \
+    && test "$(wt-ls --offline --refs shell)" = "wt1:r/r"'
+_check "ref: refs back to their --tsv rows, in order, args or stdin" \
+  'test "$(wt-ls --offline --resolve wt1:r/x-14 wt1:r/x-12 \
+    | cut -f2 | tr "\n" " ")" = "x-14 x-12 " \
+    && test "$(wt-ls --offline idle | wt-ls --offline --resolve | cut -f1,2)" \
+      = "idle	x-11"'
+_check "ref: --field prints one column" \
+  'wt-ls --offline --resolve --field path wt1:r/x-12 \
+    | grep -qx "/.*/r/.worktrees/x-12"'
+_check "ref: an unknown ref fails on stderr, the rest still resolve" \
+  '! wt-ls --offline --resolve wt1:r/nope x-11 wt1:r/x-11 >/dev/null 2>&1 \
+    && test "$(wt-ls --offline --resolve wt1:q/x-11 wt1:r/x-11 2>&1 \
+      | cut -f2 | tr "\n" ";")" = "wt ref: wt1:q/x-11: no such unit;x-11;"'
 
 # A stale PR cache is served at once; a slow gh refreshes it behind.
 cat > "$FAKE/bin/gh" <<'X'
