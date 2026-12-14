@@ -33,7 +33,7 @@ case "$1" in
 esac
 X
 # gh: every PR the query asks for by number is $FAKE/pr.json; no
-# branch has one.
+# branch has one; a search for my open PRs finds just it.
 cat > "$FAKE/bin/gh" <<'X'
 #!/bin/sh
 echo "gh $*" >> "$FAKE/log"
@@ -42,6 +42,10 @@ python3 -c '
 import json, re, sys
 pr = json.load(open(sys.argv[1]))
 q = sys.argv[2]
+if "search(" in q:
+    print(json.dumps({"data": {"viewer": {"login": "me"},
+                               "search": {"nodes": [pr]}}}))
+    sys.exit()
 repo = {a: pr for a in re.findall(r"(u\d+):pullRequest\(", q)}
 repo.update({a: {"nodes": []}
              for a in re.findall(r"(u\d+):pullRequests\(", q)})
@@ -101,7 +105,7 @@ printf 'x-6\tfix/x-6\t2026-12-20T10:00\tdeploy lands\t0\t%s\n' "$_r" \
   > "$LOCAL_CONFIG/worktrees/r.waiting"
 _base=$(git -C "$_r" rev-parse HEAD)
 cat > "$FAKE/pr.json" <<X
-{"state":"OPEN","headRefOid":"$_base","isDraft":true,"mergeable":"CONFLICTING",
+{"number":15,"headRefName":"fix/x-5","state":"OPEN","headRefOid":"$_base","isDraft":true,"mergeable":"CONFLICTING",
 "mergeStateStatus":"DIRTY","reviewDecision":"CHANGES_REQUESTED",
 "labels":{"nodes":[{"name":"do-not-merge"},{"name":"bug"}]},
 "latestReviews":{"nodes":[
@@ -124,6 +128,8 @@ _commit 5  # one past the PR's head
 git -C "$_r" branch -q --set-upstream-to=main fix/x-6
 _commit 6; _commit 6  # two past its upstream, no PR
 
+# A background cache refresh started just now: runs don't start one.
+mkdir -p "$LOCAL_CONFIG/pr-state" && : > "$LOCAL_CONFIG/pr-state/r.lock"
 _run() { "$_root/bin/wd" shipblocked "$@" 2> "$_t/err" < /dev/null; }
 _tsv() { _run --tsv "ref-$1" | cut -f"$2"; }
 
@@ -172,6 +178,36 @@ _run --offline ref-5 > /dev/null
 _check "--offline asks GitHub nothing" 'test ! -s "$FAKE/log"'
 _check "a batch asks GitHub once" \
   '_run ref-5 ref-6 > /dev/null && test "$(grep -c graphql "$FAKE/log")" = 1'
+
+_cache="$LOCAL_CONFIG/pr-state/r"
+_age() { python3 -c 'import os, sys, time
+t = time.time() - int(sys.argv[2]) * 60; os.utime(sys.argv[1], (t, t))' \
+  "$_cache" "$1"; }
+_check "--fetch writes my open PRs to the repo's cache" \
+  '"$_root/bin/wd-shipblocked" --fetch "$_r" &&
+  python3 -c "import json, sys; d = json.load(open(sys.argv[1]))
+assert d[\"15\"][\"branch\"] == \"fix/x-5\"" "$_cache"'
+: > "$FAKE/log"
+_check "a fresh cache: the same blockers, GitHub not asked" \
+  'test "$(_tsv 5 5)" = "$(cat "$_t/b5")" && test ! -s "$FAKE/log"'
+_check "no data age on a fresh cache" '! _run ref-5 | grep -q "PR data"'
+_age 20
+_check "a stale cache: GitHub asked" \
+  '_tsv 5 5 > /dev/null && grep -q graphql "$FAKE/log"'
+: > "$FAKE/log"
+_check "offline, a stale cache stands with its age" \
+  '_run --offline ref-5 | grep -q "#15 open · PR data 20m old" &&
+  test ! -s "$FAKE/log"'
+_age 0
+_check "a branch GitHub found no PR for is remembered" \
+  'grep -qF "\"fix/x-6\": \"-\"" "$_cache.gone"'
+_check "a remembered branch: no PR, not asked" \
+  '_tsv 6 5 | grep -q "^no PR;" && test ! -s "$FAKE/log"'
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))
+d["16"] = dict(d["15"], branch="fix/x-6"); json.dump(d, open(sys.argv[1], "w"))' \
+  "$_cache"
+_check "no PR in wt ref: its branch's open PR from the cache" \
+  '_run ref-6 | grep -q "#16 open" && test ! -s "$FAKE/log"'
 
 _human 3 '/shipp' >> "$(ls "$CLAUDE_CONFIG_DIR"/projects/*x-2/s.jsonl)"
 _check "a word appended since the last run counts" \

@@ -1,24 +1,61 @@
 #!/bin/sh
 #
-# claude-pane-idle <pane> — succeed when <pane> runs Claude with an
-# empty prompt in vim INSERT mode, not in tmux copy mode, so keys
-# sent to it land as a new prompt and touch nothing typed.
+# claude-pane-idle <pane id>... — print each pane that runs Claude with
+# an empty prompt in vim INSERT mode, not in tmux copy mode, so keys
+# sent to it land as a new prompt and touch nothing typed; succeed
+# when every one does. One tmux call however many panes.
 
-_p="$1"
-test -n "$_p" || { sed -n '3,5s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+test $# -gt 0 || { sed -n '3,6s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+_n=$#
+_sep="$(printf '\001')"
+_fmt="$_sep#{pane_in_mode} #{pane_current_command}"
+_all=""
 
-set -- $(tmux display-message -p -t "$_p" \
-  '#{pane_in_mode} #{pane_current_command}' 2>/dev/null) || exit 1
-test "${1:-}" = 0 || exit 1
-claude-pane runs "$_p" "${2:-}" || exit 1
+for _p do
+  shift
+  set -- "$@" display-message -p -t "$_p" "$_fmt" ';' \
+    capture-pane -p -e -t "$_p" -S -80 ';'
+  _all="$_all $_p"
+done
 
-tmux capture-pane -p -e -t "$_p" -S -80 | LC_ALL=C awk '
-  { r = $0; s = $0; gsub(/\033\[[0-9;]*m/, "", s) }
-  s ~ /^❯/ { p = r }
-  s ~ /-- INSERT --/ { i = 1 }
-  END {
+# A pane gone since aborts the chain: then one call each.
+_out="$(tmux "$@" 2>/dev/null)" || _out="$(for _p in $_all; do
+  tmux display-message -p -t "$_p" "$_fmt" 2>/dev/null || echo "$_sep"
+  tmux capture-pane -p -e -t "$_p" -S -80 2>/dev/null
+done)"
+
+# "<pane> 0": idle. "<pane> <command>": idle if Claude runs under
+# that command (a wrapper script, which tmux shows as its shell).
+_cand="$(printf '%s\n' "$_out" | LC_ALL=C awk -v panes="$_all" \
+  -v sep="$_sep" '
+  function done() {
+    if (!k) return
     sub(/^(\033\[[0-9;]*m)*❯(\302\240| )*/, "", p)
     sub(/\033\[2m.*/, "", p)
     gsub(/\033\[[0-9;]*m|[[:space:]]/, "", p)
-    exit !(p == "" && i)
-  }'
+    if (m == "0" && p == "" && i)
+      print pane[k], ((c ~ /^(claude$|[0-9].*\.[0-9].*\.[0-9])/) ? 0 : c)
+  }
+  BEGIN { split(panes, pane, " ") }
+  index($0, sep) == 1 {
+    done()
+    k++; p = ""; i = 0
+    m = substr($0, 2); sub(/ .*/, "", m)
+    c = substr($0, 2); sub(/^[^ ]* ?/, "", c); sub(/ .*/, "", c)
+    next
+  }
+  { r = $0; s = $0; gsub(/\033\[[0-9;]*m/, "", s) }
+  s ~ /^❯/ { p = r }
+  s ~ /-- INSERT --/ { i = 1 }
+  END { done() }')"
+
+_k=0
+while read -r _p _c; do
+  test -n "$_p" || continue
+  test "$_c" = 0 || claude-pane runs "$_p" "$_c" </dev/null || continue
+  echo "$_p"
+  _k=$((_k + 1))
+done <<EOF
+$_cand
+EOF
+test "$_k" = "$_n"
