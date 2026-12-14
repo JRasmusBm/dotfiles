@@ -53,7 +53,8 @@ ticket number):
            (WT_LS_STALE_DAYS); a merged PR under PROD REVIEW, TO
            ANNOUNCE or SHIPPING is not stale
 
-FILTER: a status, a repo, a session (glob), `all`, or `dim:value`
+FILTER: a status, a repo, a Linear team prefix (`ras`, `exp`: its
+tickets), a session (glob), `all`, or `dim:value`
 for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
 children); a dim takes any prefix (`t:Threads`). Values ignore
@@ -360,12 +361,23 @@ def touched(path, root):
     return max(ts) if ts else NOW
 
 
-def ticket(*names):
+def ticket_m(*names):
     for n in names:
         m = re.search(r"(?:^|/)([a-z]+)-(\d+)(?:-|$)", n or "", re.I)
         if m:
-            return int(m.group(2))
-    return 10 ** 9
+            return m
+    return None
+
+
+def ticket(*names):
+    m = ticket_m(*names)
+    return int(m.group(2)) if m else 10 ** 9
+
+
+def team(u):
+    """The unit's Linear team prefix (ras, exp), lowercased, or ""."""
+    m = ticket_m(u["branch"], u["session"])
+    return m.group(1).casefold() if m else ""
 
 
 def collect(offline):
@@ -614,6 +626,9 @@ def matches(u, units, filters):
         elif any(x["repo"] == f for x in units.values()):
             ok = u["repo"] == f
             k = "repo"
+        elif any(team(x) == f.casefold() for x in units.values()):
+            ok = team(u) == f.casefold()
+            k = "team"
         elif not any(c in f for c in "*?[") and named(
                 "board", norm(f), units):
             ok = norm(u["board"] if u["board"] != "-" else "none") \
