@@ -24,13 +24,16 @@ itself, so no move takes it out (its children move as usual).
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
 status (working, warm, idle, shell, dormant, stale) with its board
 row, head and PR (warm: idle under run-slot's close age, closes at a
-time; idle: past it, a keep reason holds it, e.g. a w8); `wt wc [filter] [--by repo,board,topic]` only counts
-them, per status, then per repo, board section and topic. Topics
+time; idle: past it, a keep reason holds it, e.g. a w8), and who
+has the ball (`who`: moving, parked or needs, with a reason: an IN
+PROGRESS row nothing moves is `needs: stalled`); `wt wc [filter]
+[--by repo,status,board,topic]` only counts them by that group, its
+reasons, then per repo, status and topic (`wlc needs`). Topics
 are `topic`'s (`topic` lists them; `mv`, `link` to a Linear project,
 label or parent); `wt settopic T` moves the pane's unit, another's
 via `wd wt settopic T -- REF`. A
-filter is a status, repo, session glob or `dim:value` (`board:`,
-`topic:`, `repo:`, `head:`, `pr:merged|open|closed|none|625`; case and `-`/`_`/space alike; a board by prefix or
+filter is a status, group, repo, session glob or `dim:value` (`board:`,
+`who:`, `topic:`, `repo:`, `head:`, `pr:merged|open|closed|none|625`; case and `-`/`_`/space alike; a board by prefix or
 initials: `board:ship`, `board:nf`, or bare: `wls dormant ship`), the
 same for ls, wc and actions: `wt ls dormant board:shipping` lists
 what a wc count holds. `-FILTER` excludes what it alone picks:

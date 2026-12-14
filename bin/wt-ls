@@ -14,17 +14,19 @@ flag is given; nothing is started at boot (RAS-187).
         starts with its ref and a TAB
   wt wc [FILTER...] [--by DIMS] [--tsv] [--offline]   counts only:
         the room line (run-slot's verdict for a new start, as `load`
-        prints it), the quiet line, then per status its total, per repo, and
-        indented under it per board section and per topic:
-          dormant 152  (big 140, small 12)
-            board  none 120, IN PROGRESS 20, SHIPPING 12
-            topic  other 130, Threads 15, Tooling 7
-        --by repo,board,topic (default all): which breakdowns. Board:
-        the unit's board section, `none` with no row. Topic: the
-        unit's topic, `other` when it has none.
-        --tsv: status dim value count, one row per nonzero count.
+        prints it), the quiet line, then per group (Who has the ball)
+        its total, per repo, and indented under it its reasons and
+        the breakdowns:
+          needs you 46  (big 40, small 6)
+            why    stalled 31, cleanup 9, off board 6
+            status dormant 33, stale 9, shell 4
+            topic  other 30, Tooling 16
+        --by repo,status,board,topic (default repo,status,topic):
+        which breakdowns. Board: the unit's board section, `none` with
+        no row. Topic: the unit's topic, `other` when it has none.
+        --tsv: group dim value count, one row per nonzero count.
         Piped (no --tsv/--view): the counted refs, as `wt ls` piped.
-        Drill into a count: `wt ls dormant board:SHIPPING` (FILTER)
+        Drill into a count: `wt ls needs who:stalled` (FILTER)
   wt ls FILTER... --revive [--agents]   bring dormant units back:
         their sessions, and with --agents their chats (resumed through
         run-slot, never one already running; a chat that was mid-turn
@@ -67,13 +69,32 @@ ticket number):
            (WT_LS_STALE_DAYS); a merged PR under PROD REVIEW, TO
            ANNOUNCE or SHIPPING is not stale
 
-FILTER: a status, a repo, a Linear team prefix (`ras`, `exp`: its
-tickets), a session (glob), `all`, or `dim:value`
+Who has the ball (the --tsv `who` column, group:reason; the first
+that fits):
+  moving   it progresses by itself: mid-turn (working), queued (busy,
+           no slot yet), background (a shell or monitor running), w8
+           (an open `wt w8`), timer (a wakeup or cron), tell (one on
+           its way), pr watch (SHIPPING with an open PR: wt-pr-watch
+           tells or starts its agent on CI, review and merge events)
+  parked   waits on what lifts by itself: snoozed, blocked (`wt rb`
+           lifts on its blocker's merge), team review, paused, head
+           (moves through its children), main (a main checkout)
+  needs    (`needs you`) waits on me: cleanup (stale), ship word
+           (OWNER REVIEW), focus (NEEDS FOCUS), announce (TO
+           ANNOUNCE), asked you (its turn ended asking, warm too),
+           typed, focused, keep, w8 overdue (told, still open),
+           stalled (none of the above: whatever its board row says,
+           nothing moves it), off board (stalled with no row)
+
+FILTER: a status, a group (moving, needs, parked), a repo, a Linear
+team prefix (`ras`, `exp`: its tickets), a session (glob), `all`, or
+`dim:value`
 for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
 children), `pr:merged` (open, closed, `none`: no PR, or a number:
 `pr:625`), `slot:busy` (run-slot's view per session: busy,
-starting, parked, queued, idle, closed; `load` explains them); a dim
+starting, parked, queued, idle, closed; `load` explains them),
+`who:stalled` (a group or reason, by prefix: `who:needs-you`); a dim
 takes any prefix (`t:Threads`). Values ignore
 case, and space, `-` and `_` match alike: `board:in-progress` =
 `board:"IN PROGRESS"`. A board or topic value picks by the first
@@ -107,7 +128,7 @@ Every row shows its age: how long since the unit was last touched,
 the latest of its worktree's git index or HEAD and its live chat's
 last status change (`-`: neither known).
 --tsv: status session repo branch agent idle board head pr why path
-age hold (warm: its close time; idle: its keep reason), one row per
+age hold (warm: its close time; idle: its keep reason) who, one row per
 unit, no headings; why has `quiet` for a quiet one (`wt quiet`: its
 tells are held). Working/warm/idle come from Claude's session files
 (status, statusUpdatedAt) and run-slot's close rule, the signals
@@ -152,7 +173,8 @@ SAVED = os.path.join(CFG, "tmux-revive.saved")
 CLOSED = os.path.join(CFG, "run-slots", "closed")
 BOARDS = os.path.join(CFG, "worktrees")
 PRS = os.path.join(CFG, "wt-ls.prs")
-DIMS = ["repo", "board", "topic"]
+DIMS = ["repo", "status", "board", "topic"]
+WC_DIMS = ["repo", "status", "topic"]
 STALE_DAYS = float(os.environ.get("WT_LS_STALE_DAYS", "14"))
 ORDER = ["working", "warm", "idle", "shell", "dormant", "stale"]
 # An idle chat's run-slot reason (candidate()), as its short label.
@@ -162,6 +184,17 @@ HOLDS = [("asked me", "asked me"), ("focused", "focused"),
          ("cron", "timer"), ("keep list", "keep"), ("busy", "parked")]
 NOW = time.time()
 NOT_STALE = {"PROD REVIEW", "TO ANNOUNCE", "SHIPPING"}
+# Who has the ball (wc's groups, the who: dim), most actionable first.
+GROUPS = ["needs", "moving", "parked"]
+GROUP_NAMES = {"needs": "needs you"}
+# Board sections that wait on something that lifts or wakes by itself
+# (`wt rb` lifts on its blocker's merge, `wt sz` wakes on its date, a
+# head moves through its children), and those only I move.
+PARKED = {"SNOOZED": "snoozed", "BLOCKED": "blocked",
+          "TEAM REVIEW": "team review", "PAUSED": "paused",
+          "HEAD": "head"}
+ON_ME = {"OWNER REVIEW": "ship word", "NEEDS FOCUS": "focus",
+         "TO ANNOUNCE": "announce"}
 
 
 def run(cmd, cwd=None, timeout=30):
@@ -449,11 +482,21 @@ def slot_state(box):
         m = load_mod()
         st = m.State()
         box.update(mod=m, st=st)
-        whys = m.rs.verdicts(st.sessions, m.rs.Snap())
-        box["hold"] = {}
+        snap = m.rs.Snap()
+        whys = m.rs.verdicts(st.sessions, snap)
+        box["hold"], box["asked"], box["told"] = {}, set(), set()
         for s in st.sessions:
-            box["hold"].setdefault(m.name(s), []).append(
+            n = m.name(s)
+            box["hold"].setdefault(n, []).append(
                 (whys[id(s)], s.get("until")))
+            # A warm chat's verdict stops at its age: whether its
+            # turn asked me, or a tell is on its way, is read here.
+            _, text, end = s.get("turn") or (None, "", None)
+            if end and NOW - end < m.rs.ASK_MIN * 60 and \
+                    m.rs.asks(text or ""):
+                box["asked"].add(n)
+            if m.rs.told(n, snap.ids):
+                box["told"].add(n)
     except Exception as e:
         box["err"] = e
 
@@ -469,6 +512,58 @@ def hold(chats):
         if why and not until:
             return "idle", why
     return "warm", max((u for _, u in chats if u), default=None)
+
+
+def w8s():
+    """{session: True for an open `wt w8`, False for one overdue and
+    told (wt-sync's 8th column: wt-cold calls it stalled)}."""
+    out = {}
+    for f in glob.glob(os.path.join(BOARDS, "*.waiting")):
+        for r in rows(f):
+            if len(r) > 2:
+                out[r[0]] = not (len(r) > 7 and r[7] == "told")
+    return out
+
+
+def who(u, asked, told, w8):
+    """(group, reason): who has the ball. moving: it progresses by
+    itself (mid-turn, or a wait that wakes it); needs: it waits on me;
+    parked: on a date, a person or another unit. First match wins."""
+    st, why = u["status"], u["why"]
+    k = short(u["hold"]) if st == "idle" else ""
+    s, up = u["session"], st in ("warm", "idle")
+    if st == "working":
+        return "moving", "mid-turn"
+    if k == "parked":
+        return "moving", "queued"
+    if "background shells" in why or k in ("background", "shell"):
+        return "moving", "background"
+    if w8.get(s):
+        return "moving", "w8"
+    if k == "timer":
+        return "moving", "timer"
+    if k == "tell" or (up and s in told):
+        return "moving", "tell"
+    if u["main"]:
+        return "parked", "main"
+    if st == "stale":
+        return "needs", "cleanup"
+    if u["board"] in PARKED:
+        return "parked", PARKED[u["board"]]
+    if u["board"] in ON_ME:
+        return "needs", ON_ME[u["board"]]
+    if k == "asked me" or (st == "warm" and s in asked):
+        return "needs", "asked you"
+    if k in ("typed", "focused", "keep"):
+        return "needs", k
+    if s in w8:
+        return "needs", "w8 overdue"
+    # wt-pr-watch tells (or starts) its agent on CI, review and merge
+    # events while the row is under SHIPPING.
+    if u["board"] == "SHIPPING" and u["pr"].endswith(":open"):
+        return "moving", "pr watch"
+    # Not moving and nothing will wake it: IN PROGRESS in name only.
+    return "needs", "off board" if u["board"] == "-" else "stalled"
 
 
 def short(why):
@@ -570,6 +665,7 @@ def collect(offline):
         if s in units:
             units[s]["slot"] = v
     holds = box.get("hold", {})
+    asked, told, w8 = box.get("asked", set()), box.get("told", set()), w8s()
     for u in units.values():
         live = u["agents"]
         busy = [a for a in live if a.get("status") == "busy"]
@@ -618,10 +714,11 @@ def collect(offline):
             stale = [w for w in u["why"] if w != "background shells"]
             u["status"] = "stale" if stale and not u["main"] else (
                 "shell" if u["up"] else "dormant")
+        u["who"] = who(u, asked, told, w8)
     return units
 
 
-FILTER_DIMS = ["board", "topic", "repo", "head", "pr", "slot"]
+FILTER_DIMS = ["board", "topic", "repo", "head", "pr", "slot", "who"]
 
 
 def names(dim, units):
@@ -785,6 +882,10 @@ def test(u, units, f):
             ok = norm(topic_of(u)) in named("topic", v, units, loose=True)
         elif d == "slot":
             ok = any(x.startswith(v) for x in u["slot"])
+        elif d == "who":
+            g, r = u["who"]
+            ok = any(norm(x).startswith(v)
+                     for x in (g, r, GROUP_NAMES.get(g, g)))
         elif d == "pr":
             n, _, st = u["pr"].partition(":")
             ok = (st or "none").startswith(v) or v.lstrip("#") \
@@ -794,6 +895,9 @@ def test(u, units, f):
     elif f in ORDER:
         ok = u["status"] == f
         k = "status"
+    elif f in GROUPS:
+        ok = u["who"][0] == f
+        k = "who"
     elif any(x["repo"] == f for x in units.values()):
         ok = u["repo"] == f
         k = "repo"
@@ -822,13 +926,15 @@ def sort_key(u):
 
 
 COLS = ["status", "session", "repo", "branch", "agent", "idle", "board",
-        "head", "pr", "why", "path", "age", "hold"]
+        "head", "pr", "why", "path", "age", "hold", "who"]
 
 
 def cell(u, c):
     v = u[c]
     if c == "why":
         v = ",".join(v) or "-"
+    elif c == "who":
+        v = ":".join(v)
     return str(v)
 
 
@@ -857,7 +963,7 @@ def show(sel, tsv):
             continue
         print(f"# {st.upper()} ({len(group)})")
         for u in group:
-            extra = [u["repo"], u["board"]]
+            extra = [u["repo"], u["board"], ": ".join(u["who"])]
             tp = topic_of(u)
             if tp != "other":
                 extra.append(tp)
@@ -906,32 +1012,26 @@ def wrap(head, items):
 
 
 def counts(sel, tsv, dims):
-    by = {st: {d: {} for d in dims} for st in ORDER}
+    """Per group (who has the ball): its total, per repo, and under it
+    per reason, then the --by breakdowns."""
+    dims = ["why"] + dims
+    by = {g: {d: {} for d in dims} for g in GROUPS}
     for u in sel:
-        vals = {"repo": u["repo"],
+        vals = {"why": u["who"][1], "repo": u["repo"],
+                "status": u["status"],
                 "board": u["board"] if u["board"] != "-" else "none",
                 "topic": topic_of(u) if "topic" in dims else ""}
         for d in dims:
-            b = by[u["status"]][d]
+            b = by[u["who"][0]][d]
             b[vals[d]] = b.get(vals[d], 0) + 1
-    for st in ORDER:
+    for g in GROUPS:
         for d in dims:
-            by[st][d] = sorted(by[st][d].items(), key=lambda x: (-x[1], x[0]))
-    whys = {}
-    for u in sel:
-        if u["status"] == "idle":
-            k = short(u["hold"])
-            whys[k] = whys.get(k, 0) + 1
-    whys = sorted(whys.items(), key=lambda x: (-x[1], x[0]))
-    warm = sorted(u["hold"] for u in sel if u["status"] == "warm")
+            by[g][d] = sorted(by[g][d].items(), key=lambda x: (-x[1], x[0]))
     if tsv:
-        for st in ORDER:
+        for g in GROUPS:
             for d in dims:
-                for v, c in by[st][d]:
-                    print(f"{st}\t{d}\t{v}\t{c}")
-            if st == "idle":
-                for v, c in whys:
-                    print(f"idle\twhy\t{v}\t{c}")
+                for v, c in by[g][d]:
+                    print(f"{g}\t{d}\t{v}\t{c}")
         return
     if collect.room:
         m, st = collect.room
@@ -944,25 +1044,17 @@ def counts(sel, tsv, dims):
         print("# quiet: " + "; ".join(
             f"{s} {'default' if sc == 'all' else sc}" for s, sc in rules))
     w = len(str(len(sel)))
-    for st in ORDER:
-        n = sum(1 for u in sel if u["status"] == st)
-        line = f"{st:<7} {n:>{w}}"
-        if "repo" in dims and by[st]["repo"]:
+    for g in GROUPS:
+        n = sum(1 for u in sel if u["who"][0] == g)
+        line = f"{GROUP_NAMES.get(g, g):<9} {n:>{w}}"
+        if "repo" in dims and by[g]["repo"]:
             line += "  (" + ", ".join(
-                f"{r} {c}" for r, c in by[st]["repo"]) + ")"
+                f"{r} {c}" for r, c in by[g]["repo"]) + ")"
         print(line)
-        if st == "warm" and warm:
-            # "now" sorts after any HH:MM: it is the earliest.
-            first = "now" if "now" in warm else warm[0]
-            print(f"  closes {first} earliest"
-                  + (f", {warm[-1]} last" if len(set(warm)) > 1
-                     and first != warm[-1] else ""))
-        if st == "idle" and whys:
-            print("\n".join(wrap("  why  ", [f"{v} {c}" for v, c in whys])))
         for d in dims:
-            if d != "repo" and by[st][d]:
-                print("\n".join(wrap(f"  {d}  ", [
-                    f"{v} {c}" for v, c in by[st][d]])))
+            if d != "repo" and by[g][d]:
+                print("\n".join(wrap(f"  {d:<6} ", [
+                    f"{v} {c}" for v, c in by[g][d]])))
 
 
 def say(state, u, detail=""):
@@ -1115,7 +1207,7 @@ def main(argv):
     if argv[:1] == ["--fetch-prs"] and len(argv) == 3:
         fetch_prs(*argv[1:])
         return 0
-    dims, rest, i = DIMS, [], 0
+    dims, rest, i = WC_DIMS, [], 0
     while i < len(argv):
         a = argv[i]
         if a == "--by" or a.startswith("--by="):
@@ -1124,7 +1216,7 @@ def main(argv):
             i += 1 if "=" in a else 2
             dims = [d for d in DIMS if d in v.split(",")]
             if not dims or set(v.split(",")) - set(DIMS):
-                print("wt wc: --by takes repo,board,topic",
+                print("wt wc: --by takes " + ",".join(DIMS),
                       file=sys.stderr)
                 return 2
             continue
