@@ -1,0 +1,22 @@
+#!/bin/sh
+# dirlock take|drop PATH — a mutex around a shell read-modify-write.
+#
+#   dirlock take "$f.lock"; ...rewrite $f...; dirlock drop "$f.lock"
+#
+# take waits until it creates the directory PATH (mkdir is atomic: one
+# holder at a time); a lock older than 2 minutes is a dead holder's and
+# is broken. drop removes it. Hold it for the file edit only, never
+# across a network call or a command that may take the same lock, and
+# drop it on exit (trap).
+
+set -u
+case "${1:-}" in
+  take)
+    until mkdir "$2" 2>/dev/null; do
+      test -z "$(find "$2" -maxdepth 0 -mmin +2 2>/dev/null)" \
+        || rmdir "$2" 2>/dev/null
+      sleep 0.1
+    done ;;
+  drop) rmdir "$2" 2>/dev/null || true ;;
+  *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

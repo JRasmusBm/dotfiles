@@ -57,6 +57,17 @@ _recent() {
   echo "$(_inbox).recent"
 }
 
+# The inbox is rewritten whole here and appended to by notify: one
+# edit at a time (dirlock), or a concurrent edit's rows come back.
+_ilock() {
+  trap 'dirlock drop "$(_inbox).lock"' EXIT
+  dirlock take "$(_inbox).lock"
+}
+_iunlock() {
+  dirlock drop "$(_inbox).lock"
+  trap - EXIT
+}
+
 # A row written while agents ran on their own servers (RAS-33) may
 # key its pane %N@default: that is pane %N. Every program reading
 # rows starts with this, so its first rule skips a line that is no row
@@ -186,12 +197,14 @@ _notif_drop() {
   awk -F'\t' -v k="$_d_key" -v m="$_d_mode" "$_d_match"'
     hit() { found = 1 } END { exit !found }' "$_f" || return 0
   _now="$(date +%s)"
+  _ilock
   awk -F'\t' -v k="$_d_key" -v m="$_d_mode" "$_d_match"'
     hit() { print }' "$_f" \
     | sed "s/^/$_now	/" | tee -a "$(_inbox).log" >> "$(_recent)"
   _tmp="$(mktemp)"
   awk -F'\t' -v k="$_d_key" -v m="$_d_mode" "$_d_match"'
     !hit()' "$_f" > "$_tmp" && mv "$_tmp" "$_f"
+  _iunlock
   _tmp="$(mktemp)"
   tail -200 "$(_recent)" > "$_tmp" && mv "$_tmp" "$(_recent)"
   tmux refresh-client -S 2>/dev/null || true
@@ -278,6 +291,7 @@ _notif_rekey() {
   _r_ctx="$(tmux display-message -p -t "$_r_new" '#S:#W.#P')"
   _f="$(_inbox)"
   _tmp="$(mktemp)"
+  _ilock
   awk -F'\t' -v k="$1" -v n="$_r_new" -v c="$_r_ctx" \
     -v s="${3:-}" -v sid="${4:-}" "$_KEY"'
     (k != "" && key() == k) || (sid != "" && $9 == sid) {
@@ -285,6 +299,7 @@ _notif_rekey() {
     }
     { print }
   ' OFS='\t' "$_f" > "$_tmp" && mv "$_tmp" "$_f"
+  _iunlock
   tmux refresh-client -S 2>/dev/null || true
 }
 
@@ -479,6 +494,7 @@ _notif_later() {
       ;;
   esac
   _tmp="$(mktemp)"
+  _ilock
   awk -F'\t' -v k="$_l_key" -v now="$_now" "$_KEY"'
     key() != k { print; next }
     { $1 = now; $7 = "sticky"; held[++n] = $0 }
@@ -492,6 +508,7 @@ _notif_later() {
         -t "$_l_key" '#{pane_current_path}')" \
       "$_l_key" sticky >> "$_f"
   fi
+  _iunlock
   tmux refresh-client -S 2>/dev/null || true
   tmux display-message "Snoozed" 2>/dev/null || true
 }

@@ -136,7 +136,9 @@ if [ "$_class" = fyi ]; then
     | tee -a "$_inbox.log" >> "$_inbox.recent"
   exit 0
 fi
+dirlock take "$_inbox.lock"
 printf '%s\n' "$_row" >> "$_inbox"
+dirlock drop "$_inbox.lock"
 focus-log notif-in "${_ctx%%:*}" "$_title" 2>/dev/null || true
 # Update the status-bar counter (`notif count`) right away.
 if [ -n "$TMUX_PANE" ]; then
