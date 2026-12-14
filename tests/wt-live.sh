@@ -12,8 +12,8 @@ _bin="${1:-$_root/bin}"
 _t="$(mktemp -d /tmp/wlive.XXXX)"
 test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
 unset TMUX TMUX_PANE CLAUDECODE
-export LOCAL_CONFIG="$_t/cfg" FAKE="$_t/fake"
-mkdir -p "$LOCAL_CONFIG/worktrees" "$FAKE/bin"
+export LOCAL_CONFIG="$_t/cfg" FAKE="$_t/fake" TMUX_TMPDIR="$_t/s"
+mkdir -p "$LOCAL_CONFIG/worktrees" "$FAKE/bin" "$TMUX_TMPDIR"
 for c in tmux notif notify tsp docker-slot wt-tell lin \
   tmux-session-name-from-path jrb-hook gh; do
   printf '#!/bin/sh\necho "%s $*" >> "$FAKE/calls"\n' "$c" \

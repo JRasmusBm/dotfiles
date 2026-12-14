@@ -464,11 +464,16 @@ _ls x-11 --kill >/dev/null
 _check "kill: saves the session first, then kills it" \
   'grep -qx "tmux-revive save x-11" "$FAKE/log" \
     && ! tmux has-session -t =x-11'
+mkdir -p "$_r/.worktrees/gone-2"
+tmux new-session -d -s gone-2 -c "$_r/.worktrees/gone-2" /bin/sh
+rmdir "$_r/.worktrees/gone-2"
 : > "$FAKE/log"
 _ls stale --clean >/dev/null
 _check "clean: merged PR is wt done, gone worktree leaves the list" \
   'grep -qx "wt done fix/x-13" "$FAKE/log" \
     && grep -qx "tmux-revive forget gone-1" "$FAKE/log"'
+_check "clean: a gone worktree's session still up ends" \
+  '! tmux has-session -t =gone-2 2>/dev/null'
 
 # Unstarted tickets: the fetch through prio's Linear client (a fake
 # paging twice), then what wt ls makes of the cache. X-10 has a unit.
