@@ -415,6 +415,15 @@ _viewed() {
   test -n "$(tmux list-clients -t "=$_vs" 2>/dev/null)"
 }
 
+# Called from a pane of session $1 (the one being removed)? Only
+# then does its client need moving off it: from another session
+# (`cd <wt> && wt done .`, wd wt), the caller stays where it is.
+_from_own() {
+  test -n "$1" && test -n "${TMUX:-}" || return 1
+  test "$(tmux display-message -p -t "${TMUX_PANE:-}" \
+    '#{session_name}' 2>/dev/null)" = "$1"
+}
+
 _switch_to() {
   _viewed || return 0
   _target="$1"
@@ -1179,7 +1188,7 @@ _wt_evict_current() {
     _WT_STATE=''
   fi
   cd "$_root"
-  _switch_to "$_root"
+  _from_own "$_cur_session" && _switch_to "$_root"
   _wt_evict "$_branch" "$_wt_path" "$_cur_session"
 }
 
@@ -1226,7 +1235,7 @@ _wt_evict_leftover() {
   echo "wt: clearing its leftover dir and session" >&2
   _notif_clear "$_lo_dir"
   cd "$_lo_root"
-  _switch_to "$_lo_root"
+  _from_own "$_lo_session" && _switch_to "$_lo_root"
   nohup sh -c '
     rm -rf "$1"
     test -z "$2" || tmux kill-session -t "=$2" 2>/dev/null
