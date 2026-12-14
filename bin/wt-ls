@@ -116,11 +116,12 @@ Every row shows its age: how long since the unit was last touched,
 the latest of its worktree's git index or HEAD and its live chat's
 last status change (`-`: neither known).
 --tsv: status session repo branch agent idle board head pr why path
-age hold (warm: its close time; idle: its keep reason), one row per
-unit, no headings; why has `quiet` for a quiet one (`wt quiet`: its
-tells are held). Working/warm/idle come from Claude's session files
-(status, statusUpdatedAt) and run-slot's close rule, the signals
-run-slot uses. PR state: one `gh pr list` per repo, cached in
+age hold (warm: its close time; idle: its keep reason) eta (a
+SHIPPING or PROD REVIEW row's `live ~21:40, 25m late`, wt-eta; shown
+on its row too), one row per unit, no headings; why has `quiet` for
+a quiet one (`wt quiet`: its tells are held). Working/warm/idle come
+from Claude's session files (status, statusUpdatedAt) and run-slot's
+close rule, the signals run-slot uses. PR state: one `gh pr list` per repo, cached in
 $LOCAL_CONFIG/wt-ls.prs/: a cache older than 5 minutes is served and
 refreshed in the background, so gh is never waited on once a repo has
 one; --offline never refreshes.
@@ -151,6 +152,7 @@ def module(name):
 
 
 lf = module("ls-filter")
+eta_m = module("wt-eta")
 norm, like = lf.norm, lf.like
 HOME = os.path.expanduser("~")
 CFG = os.environ.get("LOCAL_CONFIG") or os.path.join(
@@ -171,6 +173,7 @@ HOLDS = [("asked me", "asked me"), ("focused", "focused"),
          ("cron", "timer"), ("keep list", "keep"), ("busy", "parked")]
 NOW = time.time()
 NOT_STALE = {"PROD REVIEW", "TO ANNOUNCE", "SHIPPING"}
+SHIP_ETA = {"SHIPPING", "PROD REVIEW"}
 
 
 def run(cmd, cwd=None, timeout=30):
@@ -588,9 +591,10 @@ def collect(offline):
             "status": None, "up": sess in live_panes,
             "saved": saved.get(sess, []), "agents": agents.get(sess, []),
             "closed": closed.get(sess), "main": False, "touched": None,
-            "slot": [], "hold": "-"})
+            "slot": [], "hold": "-", "eta": "-"})
 
     for root, repo, wts, bd, (hs, kids), pr, gone in info:
+        etas = eta_m.labels(repo)
         for path, branch in wts:
             u = unit(session_name(path))
             u.update(repo=repo, root=root, branch=branch or "(detached)",
@@ -609,6 +613,8 @@ def collect(offline):
                 u["pr"] = f"#{n}:{st.lower()}"
             if branch in gone:
                 u["why"].append("branch gone")
+            if u["board"] in SHIP_ETA and slug in etas:
+                u["eta"] = etas[slug]
     for s, p in live_panes.items():
         u = unit(s)
         if u["path"] == "-":
@@ -883,7 +889,7 @@ def sort_key(u):
 
 
 COLS = ["status", "session", "repo", "branch", "agent", "idle", "board",
-        "head", "pr", "why", "path", "age", "hold"]
+        "head", "pr", "why", "path", "age", "hold", "eta"]
 
 
 def cell(u, c):
@@ -928,7 +934,7 @@ def show(sel, tsv):
                 extra.append(f"kept: {u['hold']}")
             if u["agent"] != "-":
                 extra.append(u["agent"])
-            for c in ("head", "pr"):
+            for c in ("head", "pr", "eta"):
                 if u[c] != "-":
                     extra.append(u[c])
             if u["why"]:
