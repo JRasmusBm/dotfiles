@@ -364,14 +364,17 @@ def worktrees(root):
 
 
 def gone_upstream(root):
-    out = set()
+    """Branches whose upstream ref is gone: %(upstream:track) without
+    its ahead/behind walk."""
+    have, up = set(), {}
     for ln in run(["git", "-C", root, "for-each-ref", "--format",
-                   "%(refname:short)\t%(upstream:track)",
-                   "refs/heads"]).splitlines():
-        b, _, tr = ln.partition("\t")
-        if tr == "[gone]":
-            out.add(b)
-    return out
+                   "%(refname)\t%(upstream)", "refs/heads",
+                   "refs/remotes"]).splitlines():
+        r, _, u = ln.partition("\t")
+        have.add(r)
+        if u and r.startswith("refs/heads/"):
+            up[r[11:]] = u
+    return {b for b, u in up.items() if u not in have}
 
 
 def touched(path, root):
@@ -456,13 +459,14 @@ def collect(offline):
             roots[r] = True
     roots = [r for r in roots if os.path.isdir(r)]
 
-    def per_repo(root):
+    def per_repo(root, gone):
         repo = os.path.basename(root)
         return root, repo, worktrees(root), board(repo), heads(repo), \
-            prs(repo, root, offline), gone_upstream(root)
+            prs(repo, root, offline), gone.result()
 
-    with ThreadPoolExecutor(8) as ex:
-        info = list(ex.map(per_repo, roots))
+    with ThreadPoolExecutor(16) as ex:
+        gone = [ex.submit(gone_upstream, r) for r in roots]
+        info = list(ex.map(per_repo, roots, gone))
 
     units = {}
 
