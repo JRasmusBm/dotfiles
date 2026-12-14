@@ -1,0 +1,115 @@
+#!/bin/sh
+#
+# tests/wd-blocked.sh — scenarios for `wd blocked`, against a temp
+# repo with worktrees, board side files and synthetic transcripts.
+# wt (ref, ls) and gh are fakes. Nothing real is touched.
+
+set -u
+_root="$(cd "$(dirname "$0")/.." && pwd)"
+_t="$(mktemp -d /tmp/wbl.XXXX)"
+export LOCAL_CONFIG="$_t/cfg" HOME="$_t/home" CLAUDE_CONFIG_DIR="$_t/cc" \
+  FAKE="$_t/fake" GIT_CONFIG_NOSYSTEM=1
+test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
+mkdir -p "$FAKE/bin" "$HOME" "$LOCAL_CONFIG/worktrees"
+export PATH="$FAKE/bin:$PATH"
+
+_pass=0 _fail=0
+_check() {
+  if eval "$2"; then _pass=$((_pass + 1)); echo "ok   $1"
+  else _fail=$((_fail + 1)); echo "FAIL $1"; fi
+}
+
+# wt ref: rows from $FAKE/units (ref TAB row), refs as args or on
+# stdin (a path matches its row's last column); wt ls: every ref.
+cat > "$FAKE/bin/wt" <<'X'
+#!/bin/sh
+case "$1" in
+  ref) shift; rc=0
+    { test $# -gt 0 && printf '%s\n' "$@" || cat; } | while read -r r; do
+      l=$(awk -F'\t' -v r="$r" '$1 == r || $NF == r' "$FAKE/units" |
+        head -1)
+      if test -n "$l"; then printf '%s\n' "$l" | cut -f2-
+      else echo "wt ref: $r: no such unit" >&2; fi
+    done ;;
+  ls) cut -f1 "$FAKE/units" ;;
+esac
+X
+cat > "$FAKE/bin/gh" <<'X'
+#!/bin/sh
+case "$1 $2" in
+  "api graphql") cat "$FAKE/pr.json" ;;
+  *) echo '[]' ;;
+esac
+X
+chmod +x "$FAKE/bin/"*
+
+_r="$_t/r"
+git init -q -b main "$_r"
+git -C "$_r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m 0
+for _n in 1 2 3 4 5 6; do
+  git -C "$_r" worktree add -q -b "fix/x-$_n" "$_r/.worktrees/x-$_n"
+done
+: > "$FAKE/units"
+_unit() {  # slug status board pr why
+  printf 'ref-%s\t%s\tx-%s\tr\tfix/x-%s\t-\t5m\t%s\t-\t%s\t%s\t%s\n' \
+    "$1" "$2" "$1" "$1" "$3" "$4" "$5" "$_r/.worktrees/x-$1" \
+    >> "$FAKE/units"
+}
+_unit 1 dormant 'NEEDS FOCUS' - -
+_unit 2 idle 'BLOCKED' - quiet
+_unit 3 working 'IN PROGRESS' - -
+_unit 4 idle 'OWNER REVIEW' '#14:open' -
+_unit 5 idle 'IN PROGRESS' - -
+_unit 6 dormant 'IN PROGRESS' - -
+
+_w="$LOCAL_CONFIG/worktrees/r"
+printf 'x-1\tfix/x-1\trun the setup by hand\n' > "$_w.needsfocus"
+printf 'x-2\tfix/x-2\tx-3\n' > "$_w.blocked"
+printf 'x-6\tfix/x-6\t2026-12-20T10:00\tdeploy lands\t0\t%s\t\n' "$_r" \
+  > "$_w.waiting"
+_said() {  # slug text: that worktree's last assistant message
+  _d="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$_r/.worktrees/x-$1" |
+    sed 's/[^A-Za-z0-9]/-/g')"
+  mkdir -p "$_d"
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' \
+    "$2" > "$_d/s.jsonl"
+}
+_said 2 'Done here.\n\nStatus: waits on x-3 merging.'
+_said 5 'Built it.\n\nShould I open the PR?'
+echo dirt > "$_r/.worktrees/x-5/new"
+cat > "$FAKE/pr.json" <<'X'
+{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{
+"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE",
+"mergeStateStatus":"BEHIND","reviewDecision":"REVIEW_REQUIRED",
+"labels":{"nodes":[]},"latestReviews":{"nodes":[]},
+"reviewThreads":{"nodes":[]},
+"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE",
+"contexts":{"nodes":[{"__typename":"CheckRun","name":"lint",
+"conclusion":"FAILURE","status":"COMPLETED"}]}}}}]}}}}}
+X
+
+_run() { "$_root/bin/wd" blocked "$@" 2> "$_t/err" < /dev/null; }
+_tsv() { _run --tsv "ref-$1"; }
+
+_check "wt fx waits on jrb, with what" \
+  '_tsv 1 | grep -qF "jrb: wt fx: run the setup by hand"'
+_check "wt rb waits on the unit, with its state" \
+  '_tsv 2 | grep -qF "x-3: wt rb (it: working · IN PROGRESS)"'
+_check "quiet is listed last" '_tsv 2 | grep -q "quiet: [^	]*$"'
+_check "the agent's Status: line is its words" \
+  '_run ref-2 | grep -qF "said: waits on x-3 merging."'
+_check "OWNER REVIEW waits on jrb first, then the PR's state" \
+  'test "$(_tsv 4 | cut -f2-)" = "jrb: the ship word (OWNER REVIEW)	CI: red: lint	review: review required	base: behind"'
+_check "a question in its last message waits on jrb; dirt on the agent" \
+  'test "$(_tsv 5 | cut -f2-)" = "jrb: its question	agent: idle 5m, uncommitted changes"'
+_check "wt w8 waits on time" \
+  '_tsv 6 | grep -qF "time: w8: deploy lands, till 2026-12-20 10:00"'
+_check "no args: every unit but the working ones" \
+  'test "$(_run --tsv --offline | cut -f1 | tr "\n" " ")" = "ref-1 ref-2 ref-4 ref-5 ref-6 "'
+_check "--all keeps the working ones" \
+  '_run --tsv --offline --all | grep -q "^ref-3	agent: working"'
+_check "an unknown ref is its stderr line and exit 1" \
+  '! _run nope && grep -q "nope" "$_t/err"'
+
+echo "$_pass passed, $_fail failed"
+test "$_fail" -eq 0

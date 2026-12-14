@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+# wd-alias: bl
+# wd-help: what each unit is blocked on or waiting for, and on whom
+"""wd blocked (bl) — for each unit: what it waits for, and on whom.
+Deterministic: the board's files, git, the agent's last message and
+one GitHub query per open PR; no LLM.
+
+  wd blocked [REF...] [--tsv] [--offline] [--all]
+  wt ls board:nf | wd bl
+
+Refs from args, else a piped stdin (one per line), else every unit
+not working (--all: those too). Refs are opaque: each resolves
+through `wt ref`; one it can't place is its stderr line and exit 1,
+the others still print. One block per unit, under 80 columns, its
+waits most-actionable first: `<on>: <what>`. --tsv: ref, then each
+wait as `on: what`, TAB-separated. --offline: no GitHub.
+
+On whom (or what):
+  jrb       `wt fx` (NEEDS FOCUS), OWNER REVIEW (the ship word), TO
+            ANNOUNCE (the send), or the agent's last message asks
+            him something
+  <unit>    `wt rb` on a unit, ticket or PR; its own status follows
+  CI        red (the jobs) or pending, on the open PR
+  review    review required, changes requested, unresolved threads
+  base      conflicts or behind base
+  time      `wt w8` (what, till when), `wt sz` (till when)
+  agent     working, or idle: nothing recorded, or work left
+            (uncommitted, unpushed)
+  nobody    no agent running and nothing above: it sits
+Each is followed by the agent's own words: the last message's
+`Status:` line, else its last paragraph.
+"""
+
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import stat
+import sys
+import textwrap
+from concurrent.futures import ThreadPoolExecutor
+
+_here = os.path.dirname(os.path.realpath(__file__))
+_spec = importlib.util.spec_from_loader("shibl", importlib.machinery.
+    SourceFileLoader("shibl", os.path.join(_here, "wd-shipblocked")))
+sb = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sb)
+
+
+def last_said(path):
+    """The agent's last words: the `Status:` line of its last text
+    message, else that message's last paragraph; '' when none."""
+    for f in reversed(sb.transcripts(path)):
+        try:
+            with open(f, "rb") as fh:
+                fh.seek(max(0, os.path.getsize(f) - 400_000))
+                tail = fh.read().decode(errors="replace").splitlines()
+        except OSError:
+            continue
+        for ln in reversed(tail):
+            if '"type":"assistant"' not in ln or '"type":"text"' not in ln:
+                continue
+            try:
+                txt = sb.text_of(json.loads(ln)).strip()
+            except ValueError:
+                continue
+            if not txt:
+                continue
+            st = re.findall(r"^\W*Status:\**\s*(.+)$", txt, re.M)
+            return st[-1] if st else txt.split("\n\n")[-1]
+    return ""
+
+
+def side(u):
+    """Waits from the board's side files: (on, what)."""
+    slug = os.path.basename(u["path"])
+    d = os.path.join(sb.BOARDS, u["repo"])
+    out = []
+    for r in sb.rows(d + ".needsfocus"):
+        if r[0] == slug:
+            out.append(("jrb", "wt fx: " + (r[2] if len(r) > 2 else "?")))
+    for r in sb.rows(d + ".blocked"):
+        if r[0] == slug:
+            on = next((x for x in r[2:] if x), "?")
+            out.append((on, "wt rb" + unit_state(u, on)))
+    for r in sb.rows(d + ".waiting"):
+        if r[0] == slug and len(r) > 3:
+            ev = r[6] if len(r) > 6 and r[6] else ""
+            on = "CI" if ev.startswith("ci") else (
+                "review" if ev.startswith("cr") else "time")
+            out.append((on, f"w8{' ' + ev if ev else ''}: {r[3]}, till "
+                            f"{r[2].replace('T', ' ')}"))
+    for r in sb.rows(d + ".snoozed"):
+        if r[0] == slug and len(r) > 2:
+            out.append(("time", "snoozed till " + r[2].replace("T", " ")))
+    return out
+
+
+def unit_state(u, on):
+    """`, it is <status> · <board> · <pr>` when ON is a sibling unit."""
+    p = sb.sibling(u, on)
+    if not p or not os.path.isdir(p):
+        return ""
+    rc, out, _ = sb.run(["wt", "ref", p])
+    if rc or not out.strip():
+        return ""
+    o = dict(zip(sb.COLS, out.splitlines()[0].split("\t")))
+    bits = [x for x in (o.get("status"), o.get("board"),
+                        o.get("pr", "").replace(":", " ")) if x and x != "-"]
+    return " (it: " + " · ".join(bits) + ")" if bits else ""
+
+
+SECTION = {
+    "OWNER REVIEW": ("jrb", "the ship word (OWNER REVIEW)"),
+    "TO ANNOUNCE": ("jrb", "the announcement's send (TO ANNOUNCE)"),
+}
+
+
+def waits(u, offline):
+    out = side(u)
+    if u["board"] in SECTION:
+        out.append(SECTION[u["board"]])
+    gh = sb.github(u, offline)
+    if gh.get("error"):
+        out.append(("github", "PR state unknown (gh failed)"))
+    elif gh:
+        if gh["red"]:
+            out.append(("CI", "red: " + ", ".join(gh["red"])))
+        elif gh["pending"]:
+            out.append(("CI", f"pending ({gh['pending']}/{gh['checks']})"))
+        if gh["mergeable"] == "CONFLICTING" or gh["merge"] == "DIRTY":
+            out.append(("base", "conflicts"))
+        elif gh["merge"] == "BEHIND":
+            out.append(("base", "behind"))
+        if gh["decision"] == "CHANGES_REQUESTED":
+            out.append(("review", "changes requested"))
+        elif gh["decision"] == "REVIEW_REQUIRED" and not gh["draft"]:
+            out.append(("review", "review required"))
+        if gh["threads"]:
+            out.append(("review", f"{gh['threads']} unresolved threads"))
+        out += [("label", x) for x in gh["labels"] if sb.NOMERGE.search(x)]
+    said = sb.short(last_said(u["path"]), 300)
+    if u["status"] == "working":
+        out.append(("agent", "working"))
+    elif said.rstrip().endswith("?") and not any(o == "jrb" for o, _ in out):
+        out.append(("jrb", "its question"))
+    if u["status"] != "working":
+        loc = sb.local(u)
+        if loc and u["status"] == "idle":
+            out.append(("agent", "idle " + u["idle"] + ", " + ", ".join(loc)))
+        elif loc:
+            out.append(("nobody", ", ".join(loc) + f" ({u['status']})"))
+    if not out:
+        out.append(("agent", f"idle {u['idle']}, no wait recorded")
+                   if u["status"] == "idle" else
+                   ("nobody", f"no wait recorded ({u['status']})"))
+    rank = ["jrb", "CI", "review", "base", "label", "github", "time",
+            "agent", "nobody", "quiet"]
+    out.sort(key=lambda w: rank.index(w[0]) if w[0] in rank else 1)
+    if "quiet" in u["why"].split(","):
+        out.append(("quiet", "wt quiet holds its tells"))
+    return out, said
+
+
+def block(u, ws, said):
+    meta = " · ".join(x for x in (u["status"], u["board"],
+                                  u["pr"].replace(":", " ")) if x != "-")
+    lines = [sb.short(f"{u['repo']} {u['session']}", 80),
+             "  " + sb.short(meta, 78)]
+    for on, what in ws:
+        lines += textwrap.wrap(f"{on}: {what}", 80, initial_indent="  ",
+                               subsequent_indent="      ")
+    if said:
+        lines += textwrap.wrap(said, 80, initial_indent="  said: ",
+                               subsequent_indent="        ")
+    return "\n".join(lines)
+
+
+def main(argv):
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__.strip())
+        return 0
+    tsv, offline = "--tsv" in argv, "--offline" in argv
+    refs = [a for a in argv if not a.startswith("--")]
+    m = os.fstat(0).st_mode
+    if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
+        refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
+    default = not refs
+    if default:
+        _, out, _ = sb.run(["wt", "ls", "--refs"])
+        refs = out.split()
+        if not refs:
+            print("wd blocked: no units", file=sys.stderr)
+            return 0
+    units, bad = sb.resolve(refs)
+    live = [(r, u) for r, u in units if u and not (
+        default and "--all" not in argv and u["status"] == "working")]
+    with ThreadPoolExecutor(8) as ex:
+        res = list(ex.map(lambda x: waits(x[1], offline), live))
+    for (r, u), (ws, said) in zip(live, res):
+        if tsv:
+            print("\t".join([r] + [f"{o}: {w}" for o, w in ws]))
+        else:
+            print(block(u, ws, said) + "\n")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

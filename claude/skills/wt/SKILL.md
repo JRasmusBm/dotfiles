@@ -38,8 +38,10 @@ Bash is a pipe, so pass it); never parse one: `wt ref [--field COL] REF...`
 (or refs on stdin) gives its `--tsv` row or one column. `wd`
 (worktree do) runs a subcommand on refs, as args or piped; `wd`
 lists them. Who gave a ship word and what blocks the unit now:
-`wd shibl` (none: every SHIPPING row), not a read of its chat. My
-ship word to units: `wd ship REF... [-- ARGS]` (a /shipp tell). A
+`wd shibl` (none: every SHIPPING row), not a read of its chat. What
+any unit waits on, and on whom: `wd bl` (none: every unit not
+working). My ship word to units: `wd ship REF... [-- ARGS]` (a
+/shipp tell). A
 new subcommand is one file, `bin/wd-<name>` (a private one:
 `~/.private/bin/wd-<name>`; never from PATH) with `# wd-help:`
 (and `# wd-alias:`) headers, nothing shared to edit.
