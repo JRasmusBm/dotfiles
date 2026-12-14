@@ -2186,21 +2186,46 @@ _agent_landed() {
       || git diff --quiet "$0" HEAD -- "$@"' "$_ob" )
 }
 
+# Days since agent worktree $1 last changed ($2 = now, $3 = its git
+# dir; run before any `git status` there): the newest of its HEAD
+# reflog, its index and the files `git status` lists (each untracked
+# file, not its new dir). Files it doesn't list are as old as the
+# checkout, so this stays cheap in a big tree.
+_agent_idle_days() {
+  _last="$( { stat -f %m "$3/logs/HEAD" "$3/index" 2>/dev/null
+    ( cd "$1" && GIT_OPTIONAL_LOCKS=0 git status --porcelain -z -uall \
+      | tr '\0' '\n' | cut -c4- | tr '\n' '\0' \
+      | xargs -0 stat -f %m 2>/dev/null )
+  } | sort -n | tail -1)"
+  echo $(( ($2 - ${_last:-0}) / 86400 ))
+}
+
 # Remove Claude Code's isolated worktrees (`.claude/worktrees/*`:
 # subagents' agent-*, and whatever other names the harness picks)
-# once chat-less and landed: no live process has it as cwd, no live
-# Claude pid has it locked, its tree is clean (any `git status`
-# output keeps it) and its HEAD is pushed or squash-merged into
-# origin/<base> (_agent_landed). Claude only auto-removes the
-# unchanged ones, and `wt` never shows them, so the rest are
-# invisible work that piles up GBs. One whose dir is gone (its agent
+# once chat-less and done with: no live process has it as cwd, no
+# live Claude pid has it locked, and either its tree is clean (any
+# `git status` output counts) and its HEAD pushed or squash-merged
+# into origin/<base> (_agent_landed), or it has been idle a day
+# (_agent_idle_days): agent worktrees are never long-lived, so idle
+# a day means forgotten. A subagent has no chat of its own (it runs
+# in its parent's process), so the idle check is what keeps a
+# working one. An idle one's HEAD goes to
+# refs/agent-sweep/<id>/tip and, when dirty, a commit of HEAD plus
+# every tracked and untracked change (ignored files aside) to
+# refs/agent-sweep/<id>/wip (<id>.<epoch> when taken); its branch
+# stays unless landed. One holding a nested git repo it doesn't
+# track as a submodule stays: its work can't be saved.
+# Claude only auto-removes the unchanged ones, and `wt` never shows
+# them, so the rest are invisible work that piles up GBs. One whose
+# dir is gone (its agent
 # died uncleanly) is deleted outright, whatever its lock says:
 # unlocked, pruned, its registry rows dropped, its branch deleted if
 # merged. Every swept head is pinned to refs/wt/<id> and logged to
 # the registry first. The dir moves into <git-common-dir>/wt-trash
 # and is deleted in the background (utility QoS, nice 19). Prints
 # `removed <id> <branch> <short sha>` per worktree (`(dir gone)`
-# appended for a gone one). $1 = -n: a dry run, printing `would
+# appended for a gone one, `(idle Nd, dirty unpushed; restore:
+# <ref>)` for an idle one). $1 = -n: a dry run, printing `would
 # remove …` for each and changing nothing.
 # `wt clean --agents` runs only this (hourly: wt-agent-sweep).
 _wt_clean_agents() {
@@ -2243,23 +2268,54 @@ _wt_clean_agents() {
     fi
     awk -v p="$_p" 'index($0, p "/") == 1 || $0 == p { f=1 }
       END { exit !f }' "$_tmp.cwd" && continue
-    test -z "$(git -C "$_p" status --porcelain 2>/dev/null)" \
-      || continue
-    _agent_landed "$_p" || continue
     _sha="$(git -C "$_p" rev-parse -q --verify HEAD || true)"
     test -n "$_sha" || continue
+    _gd="$(git -C "$_p" rev-parse --absolute-git-dir)" || continue
+    _idle="$(_agent_idle_days "$_p" "$_now" "$_gd")"
+    _dirty="$(GIT_OPTIONAL_LOCKS=0 git -C "$_p" status --porcelain \
+      -uall 2>/dev/null)" || continue
+    _why="" _land=true
+    _agent_landed "$_p" || _land=false
+    if test -n "$_dirty" || test "$_land" = false; then
+      test "$_idle" -ge 1 || continue
+      # A dir that -uall still lists whole is a nested repo, which
+      # `git add` saves as a bare gitlink: its work would be lost.
+      printf '%s\n' "$_dirty" | grep -q '^?? .*/$' && continue
+      _what="${_dirty:+dirty }"
+      test "$_land" = true || _what="${_what}unpushed "
+      _sr="refs/agent-sweep/$_id"
+      git -C "$_root" rev-parse -q --verify "$_sr/tip" >/dev/null \
+        && _sr="$_sr.$_now"
+      _ref="$_sr/tip"
+      test -z "$_dirty" || _ref="$_sr/wip"
+      _why=" (idle ${_idle}d, ${_what% }; restore: $_ref)"
+    fi
+    _line="$_say $_id ${_b:--} $(echo "$_sha" | cut -c1-7)$_why"
     if test "$_dry" = -n; then
-      echo "$_say $_id ${_b:--} $(echo "$_sha" | cut -c1-7)" >&2
+      echo "$_line" >&2
       continue
     fi
-    git -C "$_root" update-ref "refs/wt/$_id" "$_sha"
+    if test -n "$_why"; then
+      if test -n "$_dirty"; then
+        rm -f "$_tmp.ix"
+        cp "$_gd/index" "$_tmp.ix" 2>/dev/null || true
+        _tree="$(cd "$_p" && GIT_INDEX_FILE="$_tmp.ix" \
+          git add -A 2>/dev/null \
+          && GIT_INDEX_FILE="$_tmp.ix" git write-tree)" || continue
+        _wip="$(git -C "$_p" commit-tree "$_tree" -p "$_sha" \
+          -m "wt clean: $_id work in progress")" || continue
+        git -C "$_root" update-ref "$_sr/wip" "$_wip" || continue
+      fi
+      git -C "$_root" update-ref "$_sr/tip" "$_sha" || continue
+    fi
+    git -C "$_root" update-ref "refs/wt/$_id" "$_sha" || continue
     _registry_append "$_id" "${_b:-DETACHED}" "$_sha"
     test -z "$_l" || git -C "$_root" worktree unlock "$_p" 2>/dev/null \
       || true
     mkdir -p "$_trash"
     mv "$_p" "$_trash/$_id.$_now" || continue
-    echo "$_say $_id ${_b:--} $(echo "$_sha" | cut -c1-7)" >&2
-    test -z "$_b" || echo "$_b" >> "$_tmp.br"
+    echo "$_line" >&2
+    test -z "$_b" || test "$_land" = false || echo "$_b" >> "$_tmp.br"
     _n=$((_n + 1))
   done < "$_tmp"
   test "$_n" -eq 0 && ! test -s "$_tmp.gone" \
@@ -2276,7 +2332,7 @@ _wt_clean_agents() {
       && mv "$_rf.$$" "$_rf"
     _board_unlock
   fi
-  rm -f "$_tmp" "$_tmp.cwd" "$_tmp.br" "$_tmp.gone" "$_tmp.gbr"
+  rm -f "$_tmp" "$_tmp.cwd" "$_tmp.br" "$_tmp.ix" "$_tmp.gone" "$_tmp.gbr"
   test "$_n" -eq 0 && return 0
   pgrep -qf "rm -rf $_trash" \
     || nohup taskpolicy -c utility nice -n 19 rm -rf "$_trash" \
