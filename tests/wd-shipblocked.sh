@@ -83,7 +83,6 @@ _tool() {  # time name input-json
 } | _tx 1
 { _human 1 'Can we ship it?'
   _human 1 "Don't ship it yet."
-  _tool 2 Skill '{"skill":"rd"}'
   _tool 3 Bash '{"command":"gh pr merge 12 --squash"}'
 } | _tx 2
 _human 4 'Looks right, /shipp x-3' | _tx head
@@ -121,8 +120,8 @@ _check "a typed /shipp in its chat is his word" \
 _check "its time is when he said it" '_tsv 1 3 | grep -q "12-02 1"'
 _check "the kickoff is not a word" '! _tsv 1 4 | grep -q pick'
 _check "a merged PR blocks nothing" 'test "$(_tsv 1 5)" = "-"'
-_check "questions and negations aren't; the agent shipped after rd" \
-  '_tsv 2 2,4 | grep -qx "agent	shipped it itself (gh pr merge), after the rd.*"'
+_check "questions and negations aren't; the agent shipped unasked" \
+  '_tsv 2 2,4 | grep -qx "agent	shipped it itself (gh pr merge), no word found"'
 _check "a child's word comes from his /shipp in the head's chat" \
   'test "$(_tsv 3 2)" = "jrb via x-head"'
 _check "a relayed word names him and the sender" \
