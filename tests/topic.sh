@@ -67,9 +67,9 @@ _check "mv: only the name changes, membership follows at once" \
 _check "mv: refuses a taken name, an unknown one lists the names" \
   '! topic mv later "ship it" 2>/dev/null \
     && topic mv nope x 2>&1 | grep -q "topics: Ship it, Later stuff"'
-_check "link: a project URL; ls shows its id, tickets join, old ones go" \
+_check "link: a project URL; ls shows its URL, tickets join, old ones go" \
   'topic link later https://linear.app/w/project/ux-ws-abc12345/overview \
-    && topic | grep -Eqx "Later stuff +ux-ws-abc12345" \
+    && topic | grep -Eqx "Later stuff +https://linear.app/w/project/ux-ws-abc12345" \
     && test "$(_of fix/x-50)" = "Later stuff" \
     && test "$(_of fix/x-51)" = - && test "$(_of fix/x-12)" = -'
 _check "link: an unknown name makes the topic; a bad link is refused" \

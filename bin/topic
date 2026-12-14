@@ -99,11 +99,12 @@ def next_id(ts):
 
 
 def linear_id(link):
-    """What `topic ls` shows of a link: the project's URL segment, the
-    label, or the parent ticket."""
-    m = re.search(r'/project/([^/\s]+)', link)
+    """What `topic ls` shows of a link, in a form tmux-open-path
+    (copy-mode C-f) opens: the project's URL, the label, or the parent
+    ticket."""
+    m = re.search(r'^\S*/project/[^/\s]+', link)
     if m:
-        return m.group(1)
+        return m.group(0)
     m = TICKETS.search(link)
     return link if link.lower().startswith('label:') or not m \
         else m.group(1).upper()
