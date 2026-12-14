@@ -17,7 +17,8 @@
 # Skipped, one stdout line each: a working or idle agent (it is
 # there already) and a main checkout (no worktree chat to revive).
 #
-# Refs from args, else a piped stdin (one per line); none: this help.
+# Refs from args, else a piped stdin (one per line); none: the follow
+# up, `wd tryresume-ls` (trl): what each unit told lately did since.
 # Each resolves through `wt ref` (opaque, never parsed); one it can't
 # place is its stderr line and exit 1, the others still go. Tells go
 # in parallel (GNU parallel, $WD_JOBS at once, default 8). Key
@@ -42,8 +43,7 @@ if test -z "$_refs" && { test -p /dev/stdin || test -f /dev/stdin; }; then
 fi
 _refs="$(printf '%s\n' "$_refs" | sed '/^[[:space:]]*$/d')"
 if test -z "$_refs"; then
-  sed -n '4,/^$/s/^# \{0,1\}//p' "$0"
-  exit 0
+  exec "$(dirname "$(realpath "$0")")/wd-tryresume-ls"
 fi
 
 _t="$(mktemp -d "${TMPDIR:-/tmp}/wd-tryresume.XXXX")"
