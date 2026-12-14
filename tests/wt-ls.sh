@@ -144,6 +144,11 @@ _check "wc: each status has board and topic lines under it" \
   'test "$(_ls --wc dormant | grep -A2 "^dormant" | tr "\n" ";")" = "$_dorm"'
 _check "view: a moved row shows its origin section, then its topic" \
   '_ls dormant | grep -q "^x-14 *r  IN PROGRESS  Ship it"'
+_check "view: a moved row with no origin shows IN PROGRESS, never P0" \
+  'mv "$LOCAL_CONFIG/worktrees/r.p0" "$_t/p0" \
+    && _ls --tsv | grep -q "^dormant	x-14	.*	IN PROGRESS	" \
+    && ! _ls --tsv | grep -q "	P0	"; _rc=$?
+  mv "$_t/p0" "$LOCAL_CONFIG/worktrees/r.p0"; test $_rc -eq 0'
 _check "wc: no board row is none, no priority is other" \
   '_ls --wc stale | grep -qx "  board  IN PROGRESS 1, none 1" \
     && _ls --wc stale | grep -qx "  topic  other 2"'

@@ -234,7 +234,7 @@ def board(repo):
     section from elsewhere (moved_from) shows and sorts as its origin
     section, as if never moved."""
     f = os.path.join(BOARDS, repo)
-    came = moved_from(f)
+    origin = moved_from(f)
     secs, ents = [], []
     for ln in rows(f):
         t = ln[0].strip()
@@ -247,7 +247,7 @@ def board(repo):
         rank.setdefault(s.upper(), i + 1)
     out = {}
     for t, s in ents:
-        s = came.get(t, s)
+        s = origin(t, s)
         v = (s, rank.get(s.upper(), len(secs) + 1))
         out.setdefault(t, v)
         out.setdefault(t.rsplit("/", 1)[-1], v)
@@ -255,9 +255,12 @@ def board(repo):
 
 
 def moved_from(f):
-    """entry -> the section it was moved out of: the board's side file
-    (`prio sync` keeps <board>.p0 as entry<TAB>section)."""
-    return {r[0]: r[1] for r in rows(f + ".p0") if len(r) > 1 and r[1]}
+    """(entry, section) -> the section the entry came from. `prio
+    sync` moves rows into P0 and keeps their origin in <board>.p0; a
+    P0 row without one goes back to IN PROGRESS, as prio would."""
+    came = {r[0]: r[1] for r in rows(f + ".p0") if len(r) > 1 and r[1]}
+    return lambda e, s: came.get(e, "IN PROGRESS") \
+        if s.upper() == "P0" else s
 
 
 def heads(repo):
