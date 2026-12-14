@@ -33,10 +33,6 @@ for key, app in pairs(cmd_apps) do
     hs.hotkey.bind({ "cmd" }, tostring(key), function()
       hs.application.launchOrFocus(app)
     end)
-
-    hs.hotkey.bind({ "cmd", "shift" }, tostring(key), function()
-      hs.application.launch(app)
-    end)
   end
 end
 

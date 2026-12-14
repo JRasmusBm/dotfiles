@@ -494,7 +494,7 @@ local function callRunning()
   end
   for _, name in ipairs(BROWSERS) do
     local app = hs.application.get(name)
-    for _, win in ipairs(app and app:allWindows() or {}) do
+    for _, win in ipairs(app and app.allWindows and app:allWindows() or {}) do
       if (win:title() or ""):match(MEET_TITLE) then
         return true
       end
