@@ -44,7 +44,7 @@ git -C "$_r" remote set-head origin main
 _old="$(($(date +%s) - 2 * 86400))"
 _oldt="$(date -r "$_old" +%Y%m%d%H%M)"
 # Idle two days: worktree added, committed and edited back then.
-for a in stale oldcwd; do
+for a in stale oldcwd newfile nested; do
   _p="$_r/.claude/worktrees/agent-$a"
   GIT_COMMITTER_DATE="@$_old" git -C "$_r" worktree add -q \
     -b "worktree-agent-$a" "$_p"
@@ -55,9 +55,18 @@ done
 _w="$_r/.claude/worktrees"
 echo edited >> "$_w/agent-stale/stale"
 echo new > "$_w/agent-stale/untracked"
+# newfile: works only in a new dir, its file touched just now.
+mkdir -p "$_w/agent-newfile/newdir/sub"
+echo now > "$_w/agent-newfile/newdir/sub/f"
+# nested: a repo cloned inside it, its work untracked by the outer.
+git init -q "$_w/agent-nested/emb"
+echo u > "$_w/agent-nested/emb/u"
 touch -t "$_oldt" "$_w/agent-stale/stale" "$_w/agent-stale/untracked" \
-  "$_r/.git/worktrees/agent-stale/index" \
-  "$_r/.git/worktrees/agent-oldcwd/index"
+  "$_w/agent-newfile/newdir" "$_w/agent-nested/emb"
+for a in stale oldcwd newfile nested; do
+  touch -t "$_oldt" "$_r/.git/worktrees/agent-$a/index" \
+    "$_r/.git/worktrees/agent-$a/logs/HEAD"
+done
 _stale_sha="$(git -C "$_w/agent-stale" rev-parse HEAD)"
 for a in pushed squashed unpushed dirty cwd locked; do
   _p="$_r/.claude/worktrees/agent-$a"
@@ -155,6 +164,8 @@ check "idle untracked recoverable" "git -C $_r show \
 check "idle wip sits on its tip" "test \"\$(git -C $_r rev-parse \
   refs/agent-sweep/agent-stale/wip^)\" = $_stale_sha"
 check "idle live chat kept" "test -d $_w/agent-oldcwd"
+check "new file in a new dir keeps it" "test -d $_w/agent-newfile"
+check "nested repo keeps it" "test -f $_w/agent-nested/emb/u"
 check "gone deleted though a live pid holds its lock" \
   "! git -C $_r worktree list | grep -q agent-gone \
     && ! test -e $_r/.git/worktrees/agent-gone"
