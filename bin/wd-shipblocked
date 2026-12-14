@@ -34,8 +34,8 @@ Ship word (the latest of the first kind found):
 
 Blockers: no PR, PR closed; draft, CI red (the jobs) or pending,
 conflicts, behind base, changes requested, review required, unresolved
-threads, a do-not-merge label; uncommitted or unpushed work, worktree
-gone; wt quiet, wt w8, wt rb, wt sz; the agent idle or not running.
+threads, a do-not-merge label; unpushed commits (HEAD past the PR's
+head, else its upstream), worktree gone; wt quiet, wt w8, wt rb, wt sz; the agent idle or not running.
 A merged PR blocks nothing.
 """
 
@@ -364,7 +364,7 @@ def word(u, gh):
     return "unknown", 0, reason
 
 
-PR = """state isDraft mergeable mergeStateStatus reviewDecision
+PR = """state headRefOid isDraft mergeable mergeStateStatus reviewDecision
 labels(first:20){nodes{name}}
 latestReviews(first:20){nodes{state submittedAt author{login}}}
 reviewThreads(first:100){nodes{isResolved}}
@@ -443,7 +443,7 @@ def pr_state(p, me):
         "QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED")
         or c.get("state") in ("PENDING", "EXPECTED")]
     return {
-        "draft": p["isDraft"], "mergeable": p["mergeable"],
+        "oid": p["headRefOid"], "draft": p["isDraft"], "mergeable": p["mergeable"],
         "merge": p["mergeStateStatus"], "decision": p["reviewDecision"],
         "labels": [x["name"] for x in p["labels"]["nodes"]],
         "threads": sum(not x["isResolved"]
@@ -456,19 +456,22 @@ def pr_state(p, me):
     }
 
 
-def local(u):
+def local(u, gh):
+    """Commits on HEAD not pushed: past the open PR's head, else past
+    its upstream. No working-tree stat: a merge ships what's pushed."""
     p = u["path"]
     if not os.path.isdir(p):
         return ["worktree gone"]
-    out = []
-    _, st, _ = run(["git", "-C", p, "status", "--porcelain=v2", "--branch"])
-    lines = st.splitlines()
-    if any(not ln.startswith("# ") for ln in lines):
-        out.append("uncommitted changes")
-    ab = [ln.split()[2] for ln in lines if ln.startswith("# branch.ab ")]
-    if ab and ab[0] != "+0":
-        out.append(f"{ab[0][1:]} commits unpushed")
-    return out
+    rc, n = 1, ""
+    if gh.get("oid"):
+        rc, n, _ = run(["git", "-C", p, "rev-list", "--count",
+                        gh["oid"] + "..HEAD"])
+    if rc:
+        rc, n, _ = run(["git", "-C", p, "rev-list", "--count",
+                        "@{u}..HEAD"])
+    n = n.strip()
+    return [f"{n} commits unpushed"] if not rc and n not in ("", "0") \
+        else []
 
 
 def board_files(u):
@@ -565,10 +568,9 @@ def main(argv):
     live = [(r, u) for r, u in units if u]
     us = [u for _, u in live]
     with ThreadPoolExecutor(16) as ex:
-        ghs = ex.submit(github, us, offline)
-        locs = list(ex.map(lambda u: [] if u["pr"].endswith(":merged")
-                           else local(u), us))
-        ghs = ghs.result()
+        ghs = github(us, offline)
+        locs = list(ex.map(lambda u, gh: [] if u["pr"].endswith(
+            ":merged") else local(u, gh), us, ghs))
         ws = list(ex.map(word, us, ghs))
     SEEN.save()
     for (r, u), w, gh, loc in zip(live, ws, ghs, locs):

@@ -99,8 +99,9 @@ _human 4 'Looks right, /shipp x-3' | _tx head
 } | _tx 6
 printf 'x-6\tfix/x-6\t2026-12-20T10:00\tdeploy lands\t0\t%s\n' "$_r" \
   > "$LOCAL_CONFIG/worktrees/r.waiting"
-cat > "$FAKE/pr.json" <<'X'
-{"state":"OPEN","isDraft":true,"mergeable":"CONFLICTING",
+_base=$(git -C "$_r" rev-parse HEAD)
+cat > "$FAKE/pr.json" <<X
+{"state":"OPEN","headRefOid":"$_base","isDraft":true,"mergeable":"CONFLICTING",
 "mergeStateStatus":"DIRTY","reviewDecision":"CHANGES_REQUESTED",
 "labels":{"nodes":[{"name":"do-not-merge"},{"name":"bug"}]},
 "latestReviews":{"nodes":[
@@ -117,6 +118,11 @@ cat > "$FAKE/pr.json" <<'X'
   "status":"IN_PROGRESS"}]}}}}]}}
 X
 echo dirt > "$_r/.worktrees/x-5/new"
+_commit() { git -C "$_r/.worktrees/x-$1" -c user.name=t -c user.email=t@t \
+  commit -q --allow-empty -m "$1"; }
+_commit 5  # one past the PR's head
+git -C "$_r" branch -q --set-upstream-to=main fix/x-6
+_commit 6; _commit 6  # two past its upstream, no PR
 
 _run() { "$_root/bin/wd" shipblocked "$@" 2> "$_t/err" < /dev/null; }
 _tsv() { _run --tsv "ref-$1" | cut -f"$2"; }
@@ -136,15 +142,19 @@ _check "an approving review by someone else is a colleague's word" \
   'test "$(_tsv 5 2)" = pal'
 _tsv 5 5 > "$_t/b5"
 for _b in draft "CI red: lint" "conflicts with base" "changes requested" \
-  "1 unresolved threads" "label: do-not-merge" "uncommitted changes"; do
+  "1 unresolved threads" "label: do-not-merge" "1 commits unpushed"; do
   _check "open PR blocker: $_b" 'grep -qF "$_b" "$_t/b5"'
 done
+_check "a dirty tree is not a blocker" \
+  '! grep -q uncommitted "$_t/b5"'
+_check "no PR: unpushed counts from its upstream" \
+  '_tsv 6 5 | grep -q "no PR; 2 commits unpushed; wt quiet"'
 _check "a label that doesn't hold it is not a blocker" \
   '! grep -q "label: bug" "$_t/b5"'
 _check "a word only asked for is unknown, with why" \
   'test "$(_tsv 6 2,4)" = "unknown	word only asked for (tell from an agent)"'
 _check "no PR, a w8 and a dormant agent block it" \
-  '_tsv 6 5 | grep -q "no PR; wt quiet; w8: deploy lands, till 2026-12-20 10:00"'
+  '_tsv 6 5 | grep -q "no PR; 2 commits unpushed; wt quiet; w8: deploy lands, till 2026-12-20 10:00"'
 _check "wt quiet blocks it" '_tsv 6 5 | grep -q "; wt quiet; w8"'
 
 _run ref-1 ref-nope ref-4 > "$_t/out"
