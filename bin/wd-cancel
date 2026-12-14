@@ -1,4 +1,0 @@
-#!/bin/sh
-# wd-help: wt cancel each unit (ticket Canceled, my PRs closed)
-# wd cancel [--dry-run] [REF...]: wd wt-cmd cancel . -- REF...
-exec "$(dirname "$(realpath "$0")")/wd-wt-cmd" cancel . -- "$@"

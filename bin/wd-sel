@@ -2,9 +2,9 @@
 # wd-help: pick some of the piped refs in fzf, then run a wd subcommand
 #
 # wd sel [SUBCOMMAND [ARG...]]
-#   wt ls board:ra | wd sel done      pick which of them are done
+#   wt ls board:ra | wd sel wt done   pick which of them are done
 #   wt ls idle | wd sel ship -- once CI is green
-#   wt ls | wd sel | wd done          no subcommand: print the picks
+#   wt ls | wd sel | wd wt done       no subcommand: print the picks
 #
 # Refs from a piped stdin; none piped: every unit (`wt ls --refs`).
 # Each shows as its `wt ref` row (status, session, repo, board, idle,
@@ -40,7 +40,7 @@ while IFS= read -r _r; do
 done < "$_t/refs" \
   | fzf --multi --reverse --delimiter "$(printf '\t')" \
       --with-nth 2,3,4,8,7,10,11 --tabstop 2 \
-      --header "TAB mark · ctrl-a all · ctrl-d none · enter: wd ${*:-(print)}" \
+      --header "TAB mark · ctrl-a all · ctrl-d none · enter: wd ${*:-·}" \
       --bind 'ctrl-a:select-all,ctrl-d:deselect-all' \
       --preview 'p={-1}; wt-preview "${p%/.worktrees/*}" "${p##*/}"' \
       --preview-window=right,50%,wrap \

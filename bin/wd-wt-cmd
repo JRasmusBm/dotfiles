@@ -1,10 +1,12 @@
 #!/bin/sh
 # wd-help: run a wt command from each unit's worktree
+# wd-alias: wt
 #
-# wd wt-cmd [--dry-run] WT-ARG... [-- REF...]
-#   wt ls ra | wd wt-cmd done .           what wd done does
-#   wt ls ra | wd sel wt-cmd rd           park the picked ones
-#   wd wt-cmd w8 --on ci -- "$(wt ls --refs board:ship | head -1)"
+# wd wt [--dry-run] WT-ARG... [-- REF...]   (alias of wd wt-cmd)
+#   wt ls ra | wd wt done          ticket Done (live gate), removed
+#   wt ls | wd sel wt cancel       ticket Canceled, my PRs closed
+#   wt ls | wd sel wt rm           removed, ticket left as is
+#   wd wt sz mon -- "$(wt ls --refs board:ship | head -1)"
 #
 # Refs after `--`, else a piped stdin (one per line); none: this help
 # (no default set: it is mine to aim). Each ref resolves through
@@ -14,8 +16,8 @@
 # place, or one wt refuses, is its stderr line and exit 1; the
 # others still go. --dry-run (either side of `--`): print each ref,
 # its path and the wt command, change nothing.
-# wd done, wd cancel and wd rm are this with `done .`, `cancel .`,
-# `rm .` (bin/wd-<verb>).
+# A bare `rm` gets `.` (wt rm alone opens a picker), as done and
+# cancel default to it.
 
 set -u
 _dry="" _refs="" _wt="" _after=""
@@ -32,6 +34,7 @@ while test $# -gt 0; do
   esac
   shift
 done
+test "$_wt" = "'rm' " && _wt="'rm' '.' "
 if test -z "$_wt"; then
   sed -n '4,/^$/s/^# \{0,1\}//p' "$0"
   exit 2
@@ -51,9 +54,9 @@ while IFS= read -r _r; do
   if test -n "$_dry"; then
     printf '%s\t%s\twt %s\n' "$_r" "$_p" "${_wt% }"
   elif (cd "$_p" && eval "wt $_wt" </dev/null); then
-    echo "wd wt-cmd: $_r: wt ${_wt% }"
+    echo "wd wt: $_r: wt ${_wt% }"
   else
-    echo "wd wt-cmd: $_r: wt ${_wt% } failed (above)" >&2
+    echo "wd wt: $_r: wt ${_wt% } failed (above)" >&2
     _rc=1
   fi
 done <<REFS

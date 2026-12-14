@@ -1,4 +1,0 @@
-#!/bin/sh
-# wd-help: wt done each unit (ticket Done, live gate)
-# wd done [--dry-run] [REF...]: wd wt-cmd done . -- REF...
-exec "$(dirname "$(realpath "$0")")/wd-wt-cmd" done . -- "$@"
