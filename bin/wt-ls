@@ -501,8 +501,9 @@ AGENT = re.compile(r"/\.claude/worktrees/[^/]*$")
 
 
 def worktrees(root):
-    """(path, branch) of every worktree, the main checkout first;
-    Claude's isolated worktrees (.claude/worktrees/*) left out."""
+    """(path, branch) of every worktree, the main checkout first (as
+    ROOT: git names a submodule's by its .git/modules dir); Claude's
+    isolated worktrees (.claude/worktrees/*) left out."""
     out, path = [], None
     for ln in run(["git", "-C", root, "worktree", "list",
                    "--porcelain"]).splitlines():
@@ -511,6 +512,8 @@ def worktrees(root):
             out.append([path, ""])
         elif ln.startswith("branch ") and out:
             out[-1][1] = ln[7:].replace("refs/heads/", "", 1)
+    if out:
+        out[0][0] = root
     return [w for w in out if not AGENT.search(w[0])]
 
 

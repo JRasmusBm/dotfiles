@@ -117,6 +117,14 @@ _check "status: idle says for how long" \
   '_ls --tsv | grep -q "^idle	x-11	r	fix/x-11	sx-11	10m	"'
 _check "main checkout: no Claude in it, not a unit (not listed or counted)" \
   'test -z "$(_st r)" && ! _ls --wc --tsv | grep -q "	r	.*	r$"'
+git init -q -b main "$_t/sm"
+git -C "$_t/sm" -c user.name=t -c user.email=t@t commit -q --allow-empty -m 0
+git init -q -b main "$_t/sup"
+git -C "$_t/sup" -c protocol.file.allow=always submodule -q add "$_t/sm" sm
+tmux new-session -d -s sm -c "$_t/sup/sm" /bin/sh
+_check "main checkout: a submodule's, no Claude in it, is not a unit" \
+  'test -z "$(_st sm)"'
+tmux kill-session -t =sm
 sleep 600 & _mpid=$!
 printf '{"sessionId":"sr","cwd":"%s","tmux":"r:%s","status":"idle",
 "statusUpdatedAt":%s}\n' "$_r" \
