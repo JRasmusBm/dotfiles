@@ -95,8 +95,11 @@ Refs (`wt ls … | consumer`): one unit per line, an opaque token
 it can't place (unknown, gone, not a ref) is a stderr line and exit
 1; the others still print. The format may change under a new
 version prefix; old refs keep resolving.
---tsv: status session repo branch agent idle board head pr why path,
-one row per unit, no headings; why has `quiet` for a quiet one
+Every row shows its age: how long since the unit was last touched,
+the latest of its worktree's git index or HEAD and its live chat's
+last status change (`-`: neither known).
+--tsv: status session repo branch agent idle board head pr why path
+age, one row per unit, no headings; why has `quiet` for a quiet one
 (`wt quiet`: its tells are held). Working/idle come from Claude's
 session files (status, statusUpdatedAt), the same signal run-slot
 uses. PR state: one `gh pr list` per repo, cached in
@@ -165,7 +168,7 @@ def ago(t):
     if s < 3600:
         return f"{s // 60}m"
     if s < 86400:
-        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+        return f"{s // 3600}h"
     return f"{s // 86400}d"
 
 
@@ -479,7 +482,7 @@ def collect(offline):
             "rank": 10 ** 6, "head": "-", "pr": "-", "why": [],
             "status": None, "up": sess in live_panes,
             "saved": saved.get(sess, []), "agents": agents.get(sess, []),
-            "closed": closed.get(sess), "main": False, "touched": NOW,
+            "closed": closed.get(sess), "main": False, "touched": None,
             "slot": []})
 
     for root, repo, wts, bd, (hs, kids), pr, gone in info:
@@ -524,6 +527,10 @@ def collect(offline):
         live = u["agents"]
         busy = [a for a in live if a.get("status") == "busy"]
         first = u["slot"][0] if u["slot"] else None
+        t = max((a.get("statusUpdatedAt", 0) for a in live),
+                default=0) / 1000
+        if t:
+            u["touched"] = max(u["touched"] or 0, t)
         if first in ("busy", "starting"):
             u["status"] = "working"
             u["agent"] = ",".join(a["sessionId"][:8] for a in busy) \
@@ -538,7 +545,6 @@ def collect(offline):
         elif live:
             u["status"] = "idle"
             u["agent"] = ",".join(a["sessionId"][:8] for a in live)
-            t = max(a.get("statusUpdatedAt", 0) for a in live) / 1000
             u["idle"] = ago(t) if t else "?"
             if any(a.get("status") == "shell" for a in live):
                 u["why"].append("background shells")
@@ -555,9 +561,10 @@ def collect(offline):
             st = u["pr"].split(":")[-1]
             if st in ("merged", "closed") and u["board"] not in NOT_STALE:
                 u["why"].append("pr " + st)
-            if os.path.isdir(u["path"]) and \
+            if os.path.isdir(u["path"]) and u["touched"] and \
                     NOW - u["touched"] > STALE_DAYS * 86400:
-                u["why"].append("untouched " + ago(u["touched"]))
+                u["why"].append("untouched")
+        u["age"] = ago(u["touched"]) if u["touched"] else "-"
         if u["status"] is None:
             stale = [w for w in u["why"] if w != "background shells"]
             u["status"] = "stale" if stale and not u["main"] else (
@@ -824,7 +831,7 @@ def sort_key(u):
 
 
 COLS = ["status", "session", "repo", "branch", "agent", "idle", "board",
-        "head", "pr", "why", "path"]
+        "head", "pr", "why", "path", "age"]
 
 
 def cell(u, c):
@@ -870,8 +877,6 @@ def show(sel, tsv):
             tp = topic_of(u)
             if tp != "other":
                 extra.append(tp)
-            if u["idle"] != "-":
-                extra.append("idle " + u["idle"])
             if u["agent"] != "-":
                 extra.append(u["agent"])
             for c in ("head", "pr"):
@@ -879,7 +884,8 @@ def show(sel, tsv):
                     extra.append(u[c])
             if u["why"]:
                 extra.append(",".join(u["why"]))
-            print(f"{u['session'][:w]:<{w}}  " + "  ".join(extra))
+            print(f"{u['session'][:w]:<{w}}  {u['age']:>4}  "
+                  + "  ".join(extra))
         print()
 
 
