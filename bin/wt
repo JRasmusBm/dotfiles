@@ -1901,6 +1901,21 @@ _wt_doc_head() {
   rm -rf "$_hd"
 }
 
+# Lines shown above a worktree's doc: each executable wt-doc-NAME in
+# wt's bin dir or ~/.private/bin (never PATH), given the worktree's
+# path, a second at most; a first line `--dim` dims them all.
+_wt_doc_top() {
+  _db="$(dirname "$(readlink -f "$0")")"
+  for _dx in "$_db"/wt-doc-* "$HOME"/.private/bin/wt-doc-*; do
+    test -x "$_dx" || continue
+    if command -v timeout > /dev/null; then
+      timeout 1 "$_dx" "$1" 2>/dev/null || true
+    else
+      "$_dx" "$1" 2>/dev/null || true
+    fi
+  done | head -20
+}
+
 _wt_doc() {
   if test "${1:-}" = path; then shift; _wt_doc_path "$@"; return; fi
   _dn="${1:-}"
@@ -1921,11 +1936,32 @@ _wt_doc() {
       open "$(doc-page "$_df")"
       return
     fi
+    _dt="$(mktemp -d "${TMPDIR:-/tmp}/wt-doc.XXXX")"
+    if _wt_doc_top "$(dirname "$(dirname "$_df")")" > "$_dt/top" \
+      && test -s "$_dt/top"; then
+      cat > "$_dt/top.lua" <<'LUA'
+local l = vim.fn.readfile(vim.env.WT_DOC_TOP)
+local hl = "Normal"
+if l[1] == "--dim" then table.remove(l, 1); hl = "Comment" end
+local v = {}
+for _, s in ipairs(l) do v[#v + 1] = { { s, hl } } end
+v[#v + 1] = { { "" } }
+vim.api.nvim_buf_set_extmark(0, vim.api.nvim_create_namespace("wt_doc"),
+  0, 0, { virt_lines = v, virt_lines_above = true })
+vim.fn.winrestview({ topfill = #v })
+LUA
+      WT_DOC_TOP="$_dt/top" nvim -R -S "$_dt/top.lua" "$_df" || true
+      rm -rf "$_dt"
+      return
+    fi
+    rm -rf "$_dt"
     exec nvim -R "$_df"
   fi
   # No doc yet: what the board preview knows (branch, PR, prompt).
   if test -n "$_df"; then
     echo "no doc yet: $_df" >&2
+    _wt_doc_top "$(dirname "$(dirname "$_df")")" | $_grep -vx -- --dim \
+      || true
     echo
     wt-preview "$(_main_root)" "$(basename "$(dirname "$(dirname \
       "$_df")")")" || true

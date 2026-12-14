@@ -128,4 +128,29 @@ check "head: * matches whole IDs" \
   'grep -qe "-c setlocal iskeyword+=- " "$FAKE/opened"'
 rm -f "$LOCAL_CONFIG/worktrees/repo.heads"
 
+_h="$_t/home"
+mkdir -p "$_h/.private/bin"
+printf '#!/bin/sh\necho --dim\necho "Task: for $1"\n' \
+  > "$_h/.private/bin/wt-doc-x"
+chmod +x "$_h/.private/bin/wt-doc-x"
+rm -f "$FAKE/opened"
+(cd "$_w1" && HOME="$_h" wt doc) </dev/null
+check "a wt-doc-* hook: nvim shows its lines above the doc" \
+  'grep -qx -- "-R -S .*/top.lua $_w1/.jrb/doc.md" "$FAKE/opened"'
+check "a wt-doc-* hook: the doc file unchanged" \
+  'printf "# ABC-1: thing\nNow: testing the picker\n" |
+   cmp -s - "$_w1/.jrb/doc.md"'
+git -C "$_r" worktree add -q "$_r/.worktrees/abc-3" -b feat/x/abc-3
+_err="$( (cd "$_r" && HOME="$_h" wt doc abc-3) </dev/null 2>&1)"
+check "a wt-doc-* hook, no doc: its lines with the preview, undimmed" \
+  'echo "$_err" | grep -qx "Task: for $_r/.worktrees/abc-3" &&
+   ! echo "$_err" | grep -q -- --dim'
+printf '#!/bin/sh\nsleep 5\necho late\n' > "$_h/.private/bin/wt-doc-x"
+rm -f "$FAKE/opened"
+_s="$(date +%s)"
+(cd "$_w1" && HOME="$_h" wt doc) </dev/null
+check "a slow wt-doc-* hook: cut at a second, the doc opens plain" \
+  '[ $(( $(date +%s) - _s )) -lt 4 ] &&
+   [ "$(cat "$FAKE/opened" 2>/dev/null)" = "-R $_w1/.jrb/doc.md" ]'
+
 exit $_fail
