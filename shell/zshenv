@@ -16,6 +16,7 @@ alias "$"=""
 alias "so"="source"
 alias "heads"="head-status"
 alias "wls"="wt ls"
+alias "wlc"="wt wc"
 alias "ac"="source ./.venv/bin/activate"
 alias "ls"="my-ls"
 alias "grep"='my-grep'
