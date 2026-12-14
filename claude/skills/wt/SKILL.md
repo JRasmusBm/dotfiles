@@ -29,7 +29,7 @@ are `topic`'s (`topic` lists them; `mv`, `link` to a Linear project,
 label or parent); `wt settopic T` moves the pane's unit, another's
 via `wd wt settopic T -- REF`. A
 filter is a status, repo, session glob or `dim:value` (`board:`,
-`topic:`, `repo:`, `head:`; case and `-`/`_`/space alike; a board by prefix or
+`topic:`, `repo:`, `head:`, `pr:merged|open|closed|none|625`; case and `-`/`_`/space alike; a board by prefix or
 initials: `board:ship`, `board:nf`, or bare: `wls dormant ship`), the
 same for ls, wc and actions: `wt ls dormant board:shipping` lists
 what a wc count holds. Any other `NAME[.field.path]:REGEX` runs

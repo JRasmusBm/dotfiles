@@ -59,7 +59,8 @@ FILTER: a status, a repo, a Linear team prefix (`ras`, `exp`: its
 tickets), a session (glob), `all`, or `dim:value`
 for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
-children); a dim takes any prefix (`t:Threads`). Values ignore
+children), `pr:merged` (open, closed, `none`: no PR, or a number:
+`pr:625`); a dim takes any prefix (`t:Threads`). Values ignore
 case, and space, `-` and `_` match alike: `board:in-progress` =
 `board:"IN PROGRESS"`. A board or topic value picks by the first
 of: exact, prefix or word initials (`b:ip`), a word's prefix
@@ -509,7 +510,7 @@ def collect(offline):
     return units
 
 
-FILTER_DIMS = ["board", "topic", "repo", "head"]
+FILTER_DIMS = ["board", "topic", "repo", "head", "pr"]
 
 
 def norm(v):
@@ -723,6 +724,10 @@ def matches(u, units, filters):
                     in named("board", v, units, loose=True)
             elif d == "topic":
                 ok = norm(topic_of(u)) in named("topic", v, units, loose=True)
+            elif d == "pr":
+                n, _, st = u["pr"].partition(":")
+                ok = (st or "none").startswith(v) or v.lstrip("#") \
+                    == n.lstrip("#") != "-"
             else:
                 ok = norm(u["repo"]) == v
         elif f in ORDER:
