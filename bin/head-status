@@ -29,8 +29,10 @@ head.
                                  children in one move of head. Skipped
                                  while head is mid-change (uncommitted
                                  changes, a git operation) or a child
-                                 is mid-rebase. Same patches as head
-                                 has: only recorded. A conflict leaves
+                                 is mid-rebase, or while another run
+                                 holds head's lock (sync runs overlap).
+                                 Same patches as head has: only
+                                 recorded. A conflict leaves
                                  that child out and, once per child
                                  tip, pings Rasmus on the child's row
                                  (notify, class fail) and tells the
@@ -1237,8 +1239,17 @@ def pids(hpath, cs):
 
 def autoland():
     """Land each live child whose branch moved: its commits replace
-    head's for its ticket, all in one move of head (see the header)."""
+    head's for its ticket, all in one move of head (see the header).
+    Holds head's lock from reading .landed-<head> to writing it: a run
+    overlapping one that moved head would write its stale read over
+    the landings recorded, counting landed children off head."""
     root, repo, head, base, kids = locate()
+    with head_lock(repo, head, 0) as got:
+        if got:
+            land(root, repo, head, base, kids)
+
+
+def land(root, repo, head, base, kids):
     hpath = os.path.join(root, '.worktrees', head)
     branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
     if not branch or busy(hpath):
@@ -1308,12 +1319,11 @@ def autoland():
         moved.append(slug)
         rec[slug] = {'tip': cur}
     if tip != old:
-        with head_lock(repo, head, 0) as got:
-            note = None
-            if got and not busy(hpath) and sh(
-                    'git', '-C', hpath, 'rev-parse', 'HEAD').strip() == old:
-                note = move_head(hpath, branch, old, tip,
-                                 'head-status autoland')
+        note = None
+        if not busy(hpath) and sh(
+                'git', '-C', hpath, 'rev-parse', 'HEAD').strip() == old:
+            note = move_head(hpath, branch, old, tip,
+                             'head-status autoland')
         if note is None:
             for slug in moved:
                 rec[slug] = was.get(slug, {})

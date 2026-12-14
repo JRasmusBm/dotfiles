@@ -5,7 +5,8 @@
 # ticket (a subject naming none gets the child's), an unmoved child is
 # left alone, a dirty head is skipped, a conflict leaves the child off
 # head, pings my inbox on its row and tells its agent once per tip, a
-# child whose slug names no ticket pings once. Temp repo, HOME and
+# child whose slug names no ticket pings once, a run overlapping one
+# that lands keeps the landings recorded. Temp repo, HOME and
 # LOCAL_CONFIG; notify and wt-tell faked; no origin remote until the
 # push checks (a local bare one): a pre-push hook's fix commit is
 # folded into head's tip and gets one more push, one already on head
@@ -26,6 +27,8 @@ cat > "$FAKE/bin/notify" <<'EOF2'
 #!/bin/sh
 printf '%s|' "$NOTIFY_CLASS" "$NOTIFY_REF" "$PWD" "$@" >> "$FAKE/notify"
 echo >> "$FAKE/notify"
+# $RACE (a head): another autoland there runs to its end meanwhile.
+test -z "${RACE:-}" || (cd "$RACE" && RACE= head-status autoland 2>/dev/null)
 EOF2
 cat > "$FAKE/bin/wt-tell" <<'EOF2'
 #!/bin/sh
@@ -54,7 +57,8 @@ _base="$(git -C "$_h" rev-parse HEAD)"
 child() {  # slug, file, line, subject: a child's commit off $_base
   test -d "$_r/.worktrees/$1" || {
     git -C "$_r" worktree add -q -b "fix/me/$1" "$_r/.worktrees/$1" "$_base"
-    printf '%s\tabc-1-head\n' "$1" >> "$LOCAL_CONFIG/worktrees/app.children"; }
+    printf '%s\t%s\n' "$1" "${_head:-abc-1-head}" \
+      >> "$LOCAL_CONFIG/worktrees/app.children"; }
   printf '%s\n' "$3" > "$_r/.worktrees/$1/$2"
   git -C "$_r/.worktrees/$1" add "$2"
   git -C "$_r/.worktrees/$1" commit -q -m "$4"
@@ -142,6 +146,22 @@ check 'clean again: every moved child lands in one move' \
   'test -f "$_h/d.txt" && test -f "$_h/e.txt" &&
    test "$(git -C "$_h" reflog -1 --format=%gs feat/me/abc-1-head)" = \
      "head-status autoland"'
+
+# Overlapping runs (sync forks one a minute): one lands while the
+# other, flagging a conflict, still computes.
+git -C "$_r" worktree add -q -b feat/me/abc-20-head "$_r/.worktrees/abc-20-head" \
+  "$_base"
+printf 'abc-20-head\n' >> "$LOCAL_CONFIG/worktrees/app.heads"
+_head=abc-20-head
+child abc-21-iota a.txt 'iota' 'feat(iota): rewrite a (ABC-21)'
+child abc-22-kappa a.txt 'kappa' 'feat(kappa): rewrite a too (ABC-22)'
+(cd "$_r/.worktrees/abc-20-head" && RACE="$PWD" head-status autoland) \
+  2> /dev/null
+(cd "$_r/.worktrees/abc-20-head" && head-status) > "$_t/ov" 2>/dev/null
+check 'a run overlapping one that lands keeps it counted on head' \
+  'test "$(cat "$_r/.worktrees/abc-20-head/a.txt")" = iota &&
+   head -1 "$_t/ov" | grep -q "1 on head, 1 not$"'
+unset _head
 
 # Pushes: an origin, and a pre-push hook like a formatter's: it fixes
 # a file marked "unformatted", commits the fix and stops the push.
