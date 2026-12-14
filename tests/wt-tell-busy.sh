@@ -348,4 +348,19 @@ check "the others say not sent" \
   'test "$(grep -c "^not sent: w already has a tell under key k22" "$_t/err22")" = 4'
 unset FAKE_PANE FAKE_MSG_SLEEP
 
+echo "== 23. a head child: its queued landing note rides along"
+fresh; status busy
+printf '#!/bin/sh\necho "$*" >> "$FAKE/hs"; echo "land it (rerere)"\n' \
+  > "$FAKE/head-status"
+chmod +x "$FAKE/head-status"
+tell k23
+check "no child: no note asked for" \
+  'test "$(cat "$FAKE/msg")" = "$_sid|hello k23" && test ! -e "$FAKE/hs"'
+printf 'w\th\n' > "$LOCAL_CONFIG/worktrees/repo.children"
+fresh; tell k24
+check "a child: the note ends the prompt, asked for its chat" \
+  'test "$(cat "$FAKE/msg")" = "$_sid|hello k24 Also: land it (rerere)" &&
+   grep -q "^note --chat $_sid $_w$" "$FAKE/hs"'
+rm "$FAKE/head-status" "$LOCAL_CONFIG/worktrees/repo.children"
+
 exit "$_fail"

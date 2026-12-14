@@ -1,0 +1,8 @@
+#!/bin/sh
+#
+# wt-dim-land — the `land` dim of `wt ls`: refs on stdin, `ref TAB
+# json` out for each head child, from `head-status dim` (its header:
+# the states). What autoland left off head:
+# `wls land.state:conflict`, `wlc land.state:conflict -t:x`.
+
+exec "$(dirname "$(readlink -f "$0")")/head-status" dim

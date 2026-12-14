@@ -33,9 +33,15 @@ Code alone moves it; no agent routes, lands or restacks for it.
   commits for its ticket. It also restacks: in-base commits and
   orphans go, a pre-push fix is folded in, head is pushed, and a
   running stack restarts.
-- A conflict leaves head alone. It pings Rasmus on the child's row
-  and tells the child's agent, which resolves it on its own branch
-  with rerere.
+- An autoland conflict leaves head alone and wakes nobody. It is
+  recorded on the child (`wls land.state:conflict`, NOT ON HEAD),
+  and its agent gets the note, with the rerere commands, at the start
+  of its next turn. Autoland retries it every minute, after the
+  pass's other children land. A restack conflict still pings and
+  tells the child.
+- Want units on head now: `wls ... | wd head`. A non-child joins the
+  default head; each is then on head, or its agent is told now to get
+  it there. One line per unit.
 - A tell to a head is refused (`not sent`). Nothing wakes a head's
   chat but Rasmus.
 - Anything on head that no live child's ticket names disappears at

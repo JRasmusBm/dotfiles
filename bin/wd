@@ -21,7 +21,8 @@
 #
 # A subcommand that tells units' agents (wt-tell) follows one
 # convention, and `wd told [<name>]` follows up on it for free: key
-# `wd-<name>:<day>` (one tell per unit a day) and
+# `wd-<name>:<day>` (one tell per unit a day; `:<more>` after it, one
+# per unit a day and more, as wd head's tip) and
 # `CLAUDE_MSG_FROM="wd <name> (jrb)"`, the sender each tell carries
 # into the chat's transcript, where `wd told` finds it:
 #   CLAUDE_MSG_FROM="wd ship (jrb)" wt-tell "$path" \
