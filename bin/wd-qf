@@ -16,9 +16,12 @@
 # ends and step past units gone since. Going to a unit switches the
 # client to its tmux session, or starts it with `wt open` (a
 # worktree's; a down repo root says so, and the next key moves past
-# it). Refs no unit matches make no list. -m: messages go to tmux's
-# status line (the keys). State: one file per list, under $WD_QF_DIR
-# (~/.local/state/wd-qf): its cursor, then its refs.
+# it). Refs no unit matches make no list. Messages give the count,
+# not the name (tmux's status shows the session): "2/3", "3/3 end",
+# "list 2/5 · 1/4". -m (the keys): they float a second over the
+# window's bottom-left corner (Hammerspoon's Hud.spoon), or go to
+# tmux's status line without hs. State: one file per list, under
+# $WD_QF_DIR (~/.local/state/wd-qf): its cursor, then its refs.
 
 set -u
 _msg=""
@@ -30,9 +33,11 @@ _d="${WD_QF_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/wd-qf}"
 _keep="${WD_QF_KEEP:-10}"
 mkdir -p "$_d"
 
+_pre=""
 _say() {
-  if test -n "$_msg"; then tmux display-message "wd qf: $*"
-  else echo "wd qf: $*" >&2; fi
+  if test -z "$_msg"; then echo "wd qf: $_pre$*" >&2
+  elif ! hs -q -t 1 -c 'spoon.Hud.show(_cli.args)' -- "$_pre$*" \
+    >/dev/null 2>&1; then tmux display-message "wd qf: $_pre$*"; fi
 }
 _lists() { ls "$_d" | grep -E '^[0-9]+$' | sort -n; }
 _cur() { cat "$_d/current" 2>/dev/null; }
@@ -71,7 +76,7 @@ _go() {  # list idx: 0 there, 1 gone, 2 not reachable
     esac
   fi
   _set_at "$1" "$2"
-  _say "$2/$_n $_s"
+  _say "$2/$_n"
 }
 
 _step() {  # list from by: from, from+by, … past gone units
@@ -85,8 +90,8 @@ _step() {  # list from by: from, from+by, … past gone units
     esac
     _i=$((_i + $3))
   done
-  if test "$3" -gt 0; then _say "no more units ($(_at "$1")/$_n)"
-  else _say "no earlier unit ($(_at "$1")/$_n)"; fi
+  if test "$3" -gt 0; then _say "$(_at "$1")/$_n end"
+  else _say "$(_at "$1")/$_n start"; fi
   return 1
 }
 
@@ -144,12 +149,16 @@ _switch() {  # by: older -1, newer 1
   _need
   _o="$(_lists | awk -v c="$(_cur)" -v by="$1" '
     { l[NR] = $1; if ($1 == c) i = NR }
-    END { if (l[i + by] != "") print l[i + by] }')"
-  if test -z "$_o"; then
-    if test "$1" -lt 0; then _say "at the oldest list"
-    else _say "at the newest list"; fi
+    END { j = l[i + by] != "" ? i + by : i
+      print l[j] " " j " " NR " " (j == i) }')"
+  set -- "$1" $_o
+  if test "$5" = 1; then
+    if test "$1" -lt 0; then _say "list $3/$4 oldest"
+    else _say "list $3/$4 newest"; fi
     return 1
   fi
+  _pre="list $3/$4 · "
+  _o="$2"
   echo "$_o" > "$_d/current"
   _step "$_o" "$(_at "$_o")" 1
 }
