@@ -28,6 +28,7 @@ require("lazy").setup("plugins", {
 })
 
 require("jrasmusbm.idle_quit").setup()
+require("jrasmusbm.refs").setup()
 
 vim.cmd "syntax on"
 vim.cmd "filetype plugin indent on"
