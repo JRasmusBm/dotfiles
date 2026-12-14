@@ -1,7 +1,7 @@
 -- cmd-shift-e: fuzzy emoji picker that types the pick into the focused app.
--- Recent picks rank first. emoji.tsv (emoji, name, subgroup) comes from
--- unicode.org/Public/emoji/latest/emoji-test.txt, fully-qualified rows
--- without skin tones.
+-- Recent picks rank first. emoji.tsv (emoji, Slack shortcodes, Unicode
+-- name, subgroup): rows are unicode.org's emoji-test.txt fully-qualified
+-- emoji without skin tones, shortcodes from iamcal/emoji-data.
 local M = {}
 
 local RECENT_KEY = "emoji.recent"
@@ -10,9 +10,14 @@ local RECENT_MAX = 30
 local all = {}
 local path = hs.spoons.resourcePath "emoji.tsv"
 for line in io.lines(path) do
-  local emoji, name, group = line:match "^([^\t]+)\t([^\t]+)\t([^\t]*)$"
+  local emoji, codes, name, group =
+    line:match "^([^\t]+)\t([^\t]*)\t([^\t]+)\t([^\t]*)$"
   if emoji then
-    table.insert(all, { text = emoji .. "  " .. name, subText = group, emoji = emoji })
+    table.insert(all, {
+      text = emoji .. "  " .. (codes ~= "" and codes or name),
+      subText = name .. " · " .. group,
+      emoji = emoji,
+    })
   end
 end
 
