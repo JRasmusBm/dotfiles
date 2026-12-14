@@ -24,7 +24,7 @@ On whom (or what):
             him something, or no Claude runs and nothing above
             would bring one: when it last ran (or that he
             interrupted it, or none ever ran in the worktree) and
-            what resumes it
+            `wd tr`, which wakes it to cancel or carry on
   <unit>    `wt rb` on a unit, ticket or PR; its section and PR
             follow
   CI        red (the jobs) or pending, on the open PR
@@ -103,23 +103,18 @@ def interrupted(f):
 
 
 def no_claude(u):
-    """jrb's wait on a unit no Claude runs in: nothing resumes it."""
-    s = u["session"]
+    """jrb's wait on a unit no Claude runs in: nothing resumes it.
+    `wd tr` wakes one to cancel or carry on."""
+    tr = f"wt ls {u['session']} | wd tr"
     ts = sb.transcripts(u["path"])
     if not ts:
         return ("jrb", "no Claude ever ran here, nothing will: its work "
-                       "went on elsewhere; start one in its cli or "
-                       "wt cancel")
+                       f"went on elsewhere; wt cancel, or {tr}")
     when = ago(os.path.getmtime(ts[-1]))
-    if u["agent"].startswith("saved:"):
-        fix = f"wt ls {s} --revive --agents"
-    elif u["status"] == "dormant":
-        fix = f"wt ls {s} --revive, then cr in its cli"
-    else:
-        fix = "cr in its cli"
     what = (f"you interrupted it {when} ago" if interrupted(ts[-1])
             else f"no Claude since {when} ago")
-    return ("jrb", f"{what}, nothing resumes it: {fix}")
+    return ("jrb", f"{what}, nothing resumes it: {tr} (cancel or "
+                   "carry on)")
 
 
 def side(u):

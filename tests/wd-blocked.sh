@@ -123,12 +123,12 @@ _check "wt w8 waits on time" \
   '_tsv 6 | grep -qF "time: w8: deploy lands, till 2026-12-20 10:00"'
 _check "no args: every unit but the working ones" \
   'test "$(_run --tsv --offline | cut -f1 | tr "\n" " ")" = "ref-1 ref-2 ref-4 ref-5 ref-6 ref-7 ref-8 ref-9 "'
-_check "no Claude ever ran in it: jrb starts one or cancels" \
-  '_tsv 7 | grep -qF "jrb: no Claude ever ran here, nothing will"'
-_check "interrupted by me: says so, and cr resumes it" \
-  '_tsv 8 | grep -qE "jrb: you interrupted it [0-9]+m ago, nothing resumes it: cr in its cli"'
-_check "dormant: when it last ran, and revive then cr" \
-  '_tsv 9 | grep -qE "jrb: no Claude since [0-9]+m ago, nothing resumes it: wt ls x-9 --revive, then cr"'
+_check "no Claude ever ran in it: jrb cancels or wd tr starts one" \
+  '_tsv 7 | grep -qE "jrb: no Claude ever ran here, nothing will.*wt cancel, or wt ls x-7 \| wd tr"'
+_check "interrupted by me: says so, and wd tr wakes it" \
+  '_tsv 8 | grep -qE "jrb: you interrupted it [0-9]+m ago, nothing resumes it: wt ls x-8 \| wd tr"'
+_check "dormant: when it last ran, and wd tr wakes it" \
+  '_tsv 9 | grep -qE "jrb: no Claude since [0-9]+m ago, nothing resumes it: wt ls x-9 \| wd tr"'
 _check "nobody is gone" '! _run --tsv --offline | grep -q "nobody:"'
 _check "--all keeps the working ones" \
   '_run --tsv --offline --all | grep -q "^ref-3	agent: working"'
