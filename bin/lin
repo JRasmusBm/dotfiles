@@ -32,8 +32,11 @@ _branch_identifier() {
     echo "Not on a branch" >&2
     return 1
   fi
-  _id="$(printf '%s' "$_br" \
-    | $_grep -oiE '[a-z]+-[0-9]+' | head -1 \
+  # The id opens the last segment (fix/jrb/abc-123-what): one
+  # further in only mentions a ticket, or is a word and a number
+  # (minor-fixes-3, expiry-2026-12-01), not the branch's own.
+  _id="$(printf '%s' "${_br##*/}" \
+    | $_grep -oiE '^[a-z]+-[0-9]+' \
     | tr '[:lower:]' '[:upper:]')"
   if test -z "$_id"; then
     echo "No Linear id in branch: $_br" >&2

@@ -405,7 +405,7 @@ def ticket(tid):
 
 def branch_ticket(branch):
     """The branch's ticket id, read the way `lin id` reads it."""
-    m = re.search(r'[a-z]+-[0-9]+', branch, re.I)
+    m = re.match(r'[a-z]+-[0-9]+', branch.rsplit('/', 1)[-1], re.I)
     return m.group(0).upper() if m else None
 
 
