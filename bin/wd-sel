@@ -51,4 +51,5 @@ done < "$_t/refs" \
 test -s "$_t/picked" || exit 130
 cut -f1 "$_t/picked" > "$_t/sel"
 test $# -gt 0 || { cat "$_t/sel"; exit 0; }
-exec "$_wd" "$@" < "$_t/sel"
+# A pipe, not a file: subcommands read refs from a piped stdin.
+cat "$_t/sel" | "$_wd" "$@"
