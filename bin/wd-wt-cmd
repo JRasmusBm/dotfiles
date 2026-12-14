@@ -12,10 +12,13 @@
 # (no default set: it is mine to aim). Each ref resolves through
 # `wt ref --field path` (opaque, never parsed), then `wt WT-ARG...`
 # runs from that worktree, its stdin closed: wt acts on the worktree
-# by path, so the caller's own session stays up. A ref it can't
-# place, or one wt refuses, is its stderr line and exit 1; the
-# others still go. --dry-run (either side of `--`): print each ref,
-# its path and the wt command, change nothing.
+# by path, so the caller's own session stays up. Refs run in
+# parallel (GNU parallel, $WD_JOBS at once, default 8), one repo's
+# one at a time (wt rewrites its board files); each ref's output is
+# one block, printed as it finishes. A ref it can't place, or one wt
+# refuses, is its stderr line and exit 1; the others still go.
+# --dry-run (either side of `--`): print each ref, its path and the
+# wt command, change nothing.
 # A bare `rm` gets `.` (wt rm alone opens a picker), as done and
 # cancel default to it.
 
@@ -48,18 +51,26 @@ if test -z "$_refs"; then
   exit 0
 fi
 
+_t="$(mktemp -d "${TMPDIR:-/tmp}/wd-wt.XXXX")"
+trap 'rm -rf "$_t"' EXIT
 _rc=0
-while IFS= read -r _r; do
-  _p="$(wt ref --field path "$_r")" || { _rc=1; continue; }
-  if test -n "$_dry"; then
-    printf '%s\t%s\twt %s\n' "$_r" "$_p" "${_wt% }"
-  elif (cd "$_p" && eval "wt $_wt" </dev/null); then
-    echo "wd wt: $_r: wt ${_wt% }"
-  else
-    echo "wd wt: $_r: wt ${_wt% } failed (above)" >&2
-    _rc=1
-  fi
-done <<REFS
-$_refs
-REFS
+printf '%s\n' "$_refs" | wt ref --keyed > "$_t/rows" || _rc=1
+if test -n "$_dry"; then
+  awk -F'\t' -v w="wt ${_wt% }" '{print $1 "\t" $12 "\t" w}' "$_t/rows"
+  exit "$_rc"
+fi
+cat > "$_t/job" <<'JOB'
+_l="$WD_T/lock.$2"
+until mkdir "$_l" 2>/dev/null; do sleep 0.2; done
+trap 'rmdir "$_l"' EXIT
+if (cd "$3" && eval "wt $WD_WT" </dev/null); then
+  echo "wd wt: $1: wt ${WD_WT% }"
+else
+  echo "wd wt: $1: wt ${WD_WT% } failed (above)" >&2
+  exit 1
+fi
+JOB
+cut -f1,4,12 "$_t/rows" | WD_T="$_t" WD_WT="$_wt" parallel --will-cite \
+  -j "${WD_JOBS:-8}" --colsep '\t' \
+  sh "$_t/job" {1} {2} {3} || _rc=1
 exit "$_rc"
