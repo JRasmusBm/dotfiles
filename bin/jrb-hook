@@ -11,8 +11,9 @@
 #                          done|cancel) or the board section it left
 #                          (wt rm|clean; `-` none)
 #   preview <slug>         extra lines for the `wt :` preview
-#   shipping <pr>          print y when a merged PR is already on its
-#                          way to production (wt merged parks it in
+#   accepted <pr>          print y when the ship queue accepted PR
+#                          <pr> (open or merged) for production: it is
+#                          on its way there (wt merged parks it in
 #                          PROD REVIEW, not SHIPPING)
 #   nodeploy <pr>          exit 0 when a merged PR needs no deploy
 #   merged-hint <pr>       a sentence added to the merge tell
@@ -42,7 +43,7 @@
 
 _dir="$1" _event="$2"
 test -n "$_dir" && test -n "$_event" \
-  || { sed -n '3,41s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+  || { sed -n '3,42s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 shift 2
 _common="$(git -C "$_dir" rev-parse --path-format=absolute \
   --git-common-dir 2>/dev/null)" || exit 1

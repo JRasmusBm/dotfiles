@@ -3,7 +3,8 @@
 # tests/wt-w8-shipping.sh [BIN] — a ship word's wait shows on the board:
 # `wt w8 --on merge:#N` parks the row under # SHIPPING (added right
 # after # OWNER REVIEW, ticket Ready to deploy), again when the wait
-# is already armed, and `wt merged` ends the wait and moves the row on.
+# is already armed, and `wt merged` (merged, or accepted by the ship
+# queue) ends the wait and moves the row on.
 # Other waits leave the row where it is. Temp repo and LOCAL_CONFIG;
 # tmux, Linear, gh and the other neighbours are logging fakes.
 
@@ -23,10 +24,10 @@ done
 echo 'test "$1" = id && echo ABC-1; exit 0' >> "$FAKE/bin/lin"
 echo 'exit 1' >> "$FAKE/bin/wt-tell"
 echo 'exit 1' >> "$FAKE/bin/pr-push-check"
-# The ship queue deploys a merge when $FAKE/ship exists.
-echo 'test "$2" = shipping && test -f "$FAKE/ship" && echo y; exit 0' \
+# The ship queue accepted the PR when $FAKE/ship exists.
+echo 'test "$2" = accepted && test -f "$FAKE/ship" && echo y; exit 0' \
   >> "$FAKE/bin/jrb-hook"
-echo 'case "$*" in *"--state merged"*) echo 7 ;; esac' >> "$FAKE/bin/gh"
+echo 'case "$*" in *"--state all"*) echo 7 ;; esac' >> "$FAKE/bin/gh"
 export PATH="$FAKE/bin:$_bin:$PATH"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
   GIT_CONFIG_VALUE_0=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t \
@@ -87,11 +88,13 @@ wt_ z w8 --on deploy:#9
 wt_ z w8 done
 check 'deploy wait ends on w8 done' 'test -z "$(waits z)"'
 
-echo '# merged, shipped by the queue: PROD REVIEW, waits on the deploy'
+echo '# accepted by the ship queue: PROD REVIEW, waits on the deploy'
 touch "$FAKE/ship"
 wt_ x merged
 check 'row under PROD REVIEW' 'insec "PROD REVIEW" fix/jrb/x'
 check 'merge wait ended, deploy wait on' 'test "$(waits x)" = "deploy:#7"'
+check 'ticket Needs live verification' \
+  'grep -q "^lin state Needs live verification ABC-1" "$FAKE/calls"'
 
 echo '# merged, nothing deploys it: SHIPPING'
 rm "$FAKE/ship"
