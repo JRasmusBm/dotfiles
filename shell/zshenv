@@ -14,6 +14,7 @@ export BROWSER=browse
 alias "q"="exit"
 alias "$"=""
 alias "so"="source"
+alias "heads"="head-status"
 alias "ac"="source ./.venv/bin/activate"
 alias "ls"="my-ls"
 alias "grep"='my-grep'
