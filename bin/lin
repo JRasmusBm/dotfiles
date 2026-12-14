@@ -114,6 +114,17 @@ _post() {
   fi
 }
 
+# A team's workflow states (id<TAB>name) rarely change: cached per
+# team key (the id's prefix), refetched when a move with them fails.
+_lin_states() {
+  _st="$(_gql 'query($k: String!) { teams(filter: {key: {eq: $k}}) {
+    nodes { states { nodes { id name } } } } }' --arg k "$1")" || return 1
+  mkdir -p "$(dirname "$2")"
+  printf '%s' "$_st" \
+    | jq -r '.data.teams.nodes[0].states.nodes[]? | .id + "\t" + .name' \
+    > "$2.$$" && mv "$2.$$" "$2" || { rm -f "$2.$$"; return 1; }
+}
+
 _lin_state() {
   _want="$1"
   if test -z "$_want"; then
@@ -121,29 +132,27 @@ _lin_state() {
     exit 1
   fi
   _id="$(_id "$2")" || exit 1
-  _issue="$(_gql 'query($id: String!) { issue(id: $id) {
-    id state { name } team { states { nodes { id name } } } } }' \
-    --arg id "$_id")" || exit 1
-  _uuid="$(printf '%s' "$_issue" | jq -r '.data.issue.id')"
-  _sid="$(printf '%s' "$_issue" | jq -r --arg w "$_want" '
-    .data.issue.team.states.nodes[]
-    | select((.name | ascii_downcase) == ($w | ascii_downcase))
-    | .id + "\t" + .name' | head -1)"
-  _sname="${_sid#*$(printf '\t')}"
-  _sid="${_sid%%$(printf '\t')*}"
-  if test -z "$_sid"; then
-    echo "$_id: no state '$_want' in its team" >&2
-    exit 1
-  fi
-  _cur="$(printf '%s' "$_issue" | jq -r '.data.issue.state.name')"
-  if test "$_cur" = "$_sname"; then
-    echo "$_id: already $_sname" >&2
-    return 0
-  fi
-  _gql 'mutation($id: String!, $s: String!) {
-    issueUpdate(id: $id, input: {stateId: $s}) { success } }' \
-    --arg id "$_uuid" --arg s "$_sid" >/dev/null || exit 1
-  echo "$_id: $_cur → $_sname" >&2
+  _sf="${XDG_CACHE_HOME:-$HOME/.cache}/lin/states/${_id%%-*}"
+  _cached=''
+  test -s "$_sf" && _cached=1
+  while :; do
+    test -s "$_sf" || _lin_states "${_id%%-*}" "$_sf" || exit 1
+    _sid="$(awk -F '\t' -v w="$_want" \
+      'tolower($2) == tolower(w) { print; exit }' "$_sf")"
+    if test -n "$_sid" && _gql 'mutation($id: String!, $s: String!) {
+      issueUpdate(id: $id, input: {stateId: $s}) { success } }' \
+      --arg id "$_id" --arg s "${_sid%%$(printf '\t')*}" >/dev/null
+    then
+      break
+    fi
+    if test -z "$_cached"; then
+      test -n "$_sid" || echo "$_id: no state '$_want' in its team" >&2
+      exit 1
+    fi
+    _cached=''
+    rm -f "$_sf"
+  done
+  echo "$_id: → ${_sid#*$(printf '\t')}" >&2
 }
 
 _lin_block() {

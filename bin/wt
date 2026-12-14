@@ -15,9 +15,14 @@ _WT_SECTIONS='P0|IN PROGRESS|STALLED|HEAD|OWNER REVIEW|SHIPPING|PROD REVIEW|PAUS
 _WT_SECTIONS="$_WT_SECTIONS|BLOCKED|SNOOZED|TO ANNOUNCE|NEEDS FOCUS"
 _WT_SECTIONS="$_WT_SECTIONS|TEAM REVIEW"
 
+# Memoized per $PWD: a call outside $(...) primes it for the rest.
 _main_root() {
-  _common_git="$(git rev-parse --git-common-dir)"
-  dirname "$(cd "$_common_git" && pwd)"
+  if test "${_mr_pwd:-}" != "$PWD"; then
+    _common_git="$(git rev-parse --git-common-dir)" || return 1
+    _mr="$(dirname "$(cd "$_common_git" && pwd)")"
+    _mr_pwd="$PWD"
+  fi
+  echo "$_mr"
 }
 
 _repo_name() {
@@ -49,15 +54,15 @@ _board_lock() {
   if test "$_bl_depth" -eq 0; then
     _ensure_order_dir
     _bl_path="$(_order_file).lock"
-    trap 'test "$_bl_depth" -eq 0 || dirlock drop "$_bl_path"' EXIT
+    trap 'test "$_bl_depth" -eq 0 || rmdir "$_bl_path" 2>/dev/null' EXIT
     trap 'exit 130' INT TERM
-    dirlock take "$_bl_path"
+    mkdir "$_bl_path" 2>/dev/null || dirlock take "$_bl_path"
   fi
   _bl_depth=$((_bl_depth + 1))
 }
 _board_unlock() {
   _bl_depth=$((_bl_depth - 1))
-  test "$_bl_depth" -gt 0 || dirlock drop "$_bl_path"
+  test "$_bl_depth" -gt 0 || rmdir "$_bl_path" 2>/dev/null || true
 }
 _board_append() {
   _board_lock
@@ -237,12 +242,17 @@ _notif_clear() {
 # A repo whose main checkout is the one that runs (repo-sync marks it
 # with wt.live): a merged ticket is live only once its merge commit is
 # in that checkout. Not yet: park it at Needs live verification and
-# fail. $1 = branch, $2 = its worktree dir.
+# fail. $1 = branch, $2 = its worktree dir. A merge commit never
+# changes: wt-ls's PR cache naming one is final, else gh is asked.
 _live_gate() {
   _lg_root="$(_main_root)"
   test "$(git -C "$_lg_root" config --bool wt.live)" = true || return 0
-  _lg_sha="$(cd "$_lg_root" && timeout 20 gh pr list --state merged \
-    --head "$1" --limit 1 --json mergeCommit \
+  _lg_sha="$(jq -r --arg b "$1" \
+    '.[$b] | select(.[1] == "MERGED") | .[2] // empty' \
+    "$LOCAL_CONFIG/wt-ls.prs/$(basename "$_lg_root")" 2>/dev/null)" \
+    || _lg_sha=''
+  test -n "$_lg_sha" || _lg_sha="$(cd "$_lg_root" && timeout 20 \
+    gh pr list --state merged --head "$1" --limit 1 --json mergeCommit \
     --jq '.[0].mergeCommit.oid // ""' 2>/dev/null)" || {
     echo "wt: couldn't look up $1's merge commit; is it live?" >&2
     return 1
@@ -1277,6 +1287,7 @@ _pick_active_branch() {
 # destroys the record. Heavy work is detached to the
 # background so it survives the tmux kill-session.
 _wt_evict_current() {
+  _main_root >/dev/null 2>&1 || true
   _git_dir="$(cd "$(git rev-parse --git-dir)" && pwd)"
   _common="$(cd "$(git rev-parse --git-common-dir)" \
     && pwd)"
@@ -1381,6 +1392,7 @@ _close_my_prs() {
 }
 
 _wt_evict() {
+  _main_root >/dev/null 2>&1 || true
   _branch="${1:-}"
   _wt_path_arg="${2:-}"
   _session_arg="${3:-}"

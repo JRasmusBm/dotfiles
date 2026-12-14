@@ -82,6 +82,24 @@ wt_ x done && _rc=0 || _rc=$?
 check 'wt done passes' 'test "$_rc" = 0'
 check 'ticket Done' 'grep -q "^lin state Done ABC-1" "$FAKE/calls"'
 
+echo "# wt-ls's PR cache: a merged entry's commit is final, else gh"
+for s in v w; do
+  git -C "$_r" worktree add -q -b "fix/jrb/$s" "$_r/.worktrees/$s"
+  git -C "$_r" rev-parse HEAD > "$FAKE/merge-$s"
+  echo "fix/jrb/$s" >> "$_of"
+done
+mkdir -p "$LOCAL_CONFIG/wt-ls.prs"
+printf '{"fix/jrb/v": [5, "MERGED", "%s"], "fix/jrb/w": [6, "OPEN"]}' \
+  deadbeefdeadbeefdeadbeefdeadbeefdeadbeef > "$LOCAL_CONFIG/wt-ls.prs/app"
+: > "$FAKE/calls"
+wt_ v done && _rc=0 || _rc=$?
+check 'merged in the cache: its commit, gh not asked' \
+  'test "$_rc" != 0 && ! grep -q mergeCommit "$FAKE/calls"'
+wt_ w done && _rc=0 || _rc=$?
+check 'open in the cache: gh asked, passes' \
+  'test "$_rc" = 0 && grep -q "mergeCommit" "$FAKE/calls"'
+rm -r "$LOCAL_CONFIG/wt-ls.prs"
+
 echo '# repo not marked live'
 git -C "$_r" config --unset wt.live
 git -C "$_r" worktree add -q -b fix/jrb/z "$_r/.worktrees/z"

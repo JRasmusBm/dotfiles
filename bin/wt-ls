@@ -361,9 +361,9 @@ def heads(repo):
 
 
 def prs(repo, root, offline):
-    """branch -> (number, state) of its newest PR. Served from the
-    cache; one older than 5 minutes is refreshed in the background
-    (gh takes seconds), only a missing one waits for gh."""
+    """branch -> [number, state, merge oid] of its newest PR. Served
+    from the cache; one older than 5 minutes is refreshed in the
+    background (gh takes seconds), only a missing one waits for gh."""
     f = os.path.join(PRS, repo)
     try:
         with open(f) as fh:
@@ -400,14 +400,16 @@ def later(lock, *args):
 
 def fetch_prs(repo, root):
     out = run(["gh", "pr", "list", "--state", "all", "--limit", "1000",
-               "--json", "number,state,headRefName"], cwd=root, timeout=40)
+               "--json", "number,state,headRefName,mergeCommit"], cwd=root,
+               timeout=40)
     try:
         data = json.loads(out)
     except ValueError:
         return {}
     m = {}
     for p in sorted(data, key=lambda p: p["number"]):
-        m[p["headRefName"]] = [p["number"], p["state"]]
+        m[p["headRefName"]] = [p["number"], p["state"],
+                               (p.get("mergeCommit") or {}).get("oid", "")]
     os.makedirs(PRS, exist_ok=True)
     tmp = f"{os.path.join(PRS, repo)}.{os.getpid()}.tmp"
     with open(tmp, "w") as fh:
@@ -743,7 +745,7 @@ def collect(offline, moving=True):
             elif slug in kids:
                 u["head"] = "child:" + kids[slug]
             if branch in pr:
-                n, st = pr[branch]
+                n, st = pr[branch][:2]
                 u["pr"] = f"#{n}:{st.lower()}"
             if branch in gone:
                 u["why"].append("branch gone")
