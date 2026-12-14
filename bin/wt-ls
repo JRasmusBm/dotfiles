@@ -507,18 +507,18 @@ def pick(v, names, loose):
     return set()
 
 
-def names(dim, units, tps):
+def names(dim, units):
     return {norm(u["board"] if u["board"] != "-" else "none")
-            if dim == "board" else norm(topic(u, tps))
+            if dim == "board" else norm(topic_of(u))
             for u in units.values()}
 
 
-def named(dim, v, units, tps, loose=False, _c={}):
+def named(dim, v, units, loose=False, _c={}):
     """dim's names (board or topic) v picks; a dim: filter that picks
     none warns once with the names there are."""
     k = (dim, v, loose)
     if k not in _c:
-        ns = names(dim, units, tps)
+        ns = names(dim, units)
         _c[k] = pick(v, ns, loose)
         if not _c[k] and loose:
             print(f"wt ls: {dim}:{v}: no {dim}; {dim}s: "
@@ -586,13 +586,7 @@ def resolve(refs, offline, field, keyed):
     return rc
 
 
-<<<<<<< Updated upstream
-def matches(u, units, filters, tps):
-||||||| Stash base
-def matches(u, units, filters, tps=None):
-=======
 def matches(u, units, filters):
->>>>>>> Stashed changes
     if not filters or "all" in filters:
         return True
     kinds = {}
@@ -605,16 +599,9 @@ def matches(u, units, filters):
                            if u["head"].startswith("child:") else "")
             elif d == "board":
                 ok = norm(u["board"] if u["board"] != "-" else "none") \
-                    in named("board", v, units, tps, loose=True)
+                    in named("board", v, units, loose=True)
             elif d == "topic":
-<<<<<<< Updated upstream
-                ok = norm(topic(u, tps)) in named("topic", v, units, tps,
-                                                  loose=True)
-||||||| Stash base
-                ok = norm(topic(u, tps or {})) == v
-=======
-                ok = norm(topic_of(u)) == v
->>>>>>> Stashed changes
+                ok = norm(topic_of(u)) in named("topic", v, units, loose=True)
             else:
                 ok = norm(u["repo"]) == v
         elif f in ORDER:
@@ -624,13 +611,13 @@ def matches(u, units, filters):
             ok = u["repo"] == f
             k = "repo"
         elif not any(c in f for c in "*?[") and named(
-                "board", norm(f), units, tps):
+                "board", norm(f), units):
             ok = norm(u["board"] if u["board"] != "-" else "none") \
-                in named("board", norm(f), units, tps)
+                in named("board", norm(f), units)
             k = "board"
         elif not any(c in f for c in "*?[") and named(
-                "topic", norm(f), units, tps):
-            ok = norm(topic(u, tps)) in named("topic", norm(f), units, tps)
+                "topic", norm(f), units):
+            ok = norm(topic_of(u)) in named("topic", norm(f), units)
             k = "topic"
         else:
             ok = fnmatch.fnmatchcase(u["session"], f) or \
@@ -720,10 +707,10 @@ def topic_of(u, _c={}):
 
 def ticket_topics():
     """TICKET -> its topic. Today from prio: its outcomes, short, as
-    prio links them:
-    the tickets sync last read (priorities.tickets), else the last
-    snapshot that held the ticket open (priorities.log, so a done one older than a week
-    still counts), when that outcome is still ranked. Files only."""
+    prio links them: the tickets sync last read (priorities.tickets),
+    else the last snapshot that held the ticket open (priorities.log,
+    so a done one older than a week still counts), when that outcome
+    is still ranked. Files only."""
     ranked = {}
     for r in rows(PRIO):
         t = r[0]
@@ -997,12 +984,6 @@ def main(argv):
               + ", ".join(d + ":" for d in FILTER_DIMS), file=sys.stderr)
         return 2
     units = collect("--offline" in flags)
-<<<<<<< Updated upstream
-    tps = topics() if filters else {}
-||||||| Stash base
-    tps = topics() if any(f.startswith("topic:") for f in filters) else None
-=======
->>>>>>> Stashed changes
     sel = sorted((u for u in units.values()
                   if matches(u, units, filters)), key=sort_key)
     force = "--force" in flags
