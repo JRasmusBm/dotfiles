@@ -516,6 +516,7 @@ def collect(offline):
     th.join()
     slots = box["st"].slots if "st" in box else {}
     collect.room = box.get("mod") and (box["mod"], box["st"])
+    collect.err = box.get("err")
     for s, v in slots.items():
         if s in units:
             units[s]["slot"] = v
@@ -938,6 +939,9 @@ def counts(sel, tsv, dims):
     if collect.room:
         m, st = collect.room
         print(f"# room: {m.gate(st)}, {st.room.free_after:.1f} GB free")
+    elif collect.err:
+        e = collect.err
+        print(f"# room: unknown, slots not read ({type(e).__name__}: {e})")
     quiet, rules = quiet_of()
     if rules:
         print("# quiet: " + "; ".join(
