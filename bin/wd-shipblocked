@@ -32,6 +32,9 @@ Ship word (the latest of the first kind found):
   unknown       none of these, with why (e.g. the word was only asked
                 for)
 
+The second line ends with the ship's live ETA (wt-eta), as on its
+`wt ls` row.
+
 Blockers: no PR, PR closed; draft, CI red (the jobs) or pending,
 conflicts, behind base, changes requested, review required, unresolved
 threads, a do-not-merge label; unpushed commits (HEAD past the PR's
@@ -59,7 +62,7 @@ CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(
     HOME, ".claude")
 BOARDS = os.path.join(CFG, "worktrees")
 COLS = ["status", "session", "repo", "branch", "agent", "idle", "board",
-        "head", "pr", "why", "path"]
+        "head", "pr", "why", "path", "age", "hold", "eta"]
 OWNER = re.compile(r"\b(Rasmus|jrb)\b")
 SLASH = re.compile(r"(?<![\w/-])/(shipp|ship-tomorrow)\b(.*)", re.S)
 CMD = re.compile(r"<command-name>/(shipp|ship-tomorrow)</command-name>"
@@ -534,7 +537,8 @@ def blockers(u, gh, loc):
 def block(r, u, w, bl):
     head = f"{u['repo']} {u['session']}"
     meta = " · ".join(x for x in (u["pr"].replace(":", " "), u["status"],
-                                  u["board"]) if x != "-")
+                                  u["board"], u.get("eta", "-"))
+                     if x != "-")
     lines = [short(head, 80), "  " + short(meta, 78)]
     giver, t, ev = w
     lines += textwrap.wrap(f"{giver}, {when(t)}: {ev}" if t else

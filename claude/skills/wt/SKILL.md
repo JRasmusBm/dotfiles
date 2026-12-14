@@ -50,7 +50,10 @@ wls`: details of what wc counted); never parse one: `wt ref [--field COL] REF...
 (or refs on stdin) gives its `--tsv` row or one column. `wd`
 (worktree do) runs a subcommand on refs, as args or piped; `wd`
 lists them. Who gave a ship word and what blocks the unit now:
-`wd shibl` (none: every SHIPPING row), not a read of its chat. What
+`wd shibl` (none: every SHIPPING row), not a read of its chat.
+When a shipping PR goes live: its row's `live ~21:40[, 25m late]`
+(wt-eta, from the repo's past ships); where ships' time goes, step by
+step: `wt-eta report`. What
 any unit waits on, and on whom: `wd bl` (none: every unit not
 working). My ship word to units: `wd ship REF... [-- ARGS]` (a
 /shipp tell). A

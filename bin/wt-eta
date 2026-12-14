@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""wt-eta — when a shipping PR goes live, and where its ship's time went.
+
+  wt-eta sync <main checkout>      record new steps and re-estimate
+  wt-eta backfill <main checkout>  today's merged PRs' steps (history)
+  wt-eta report [repo...] [--days N]  estimate vs actual, per step
+
+A ship runs word (the ship word: its `wt w8 --on merge` began),
+accepted, merged, deploying, live; the repo's hook names the steps
+after word (`jrb-hook <checkout> ship-steps <pr>`). sync (wt-sync,
+every minute) follows each unit waiting on `merge:#N` or `deploy:#N`;
+at each step it reaches it re-estimates live: that step's time plus
+the median of each step left, from this repo's past ships in the log
+(none yet: no estimate). The log, append-only, is
+$LOCAL_CONFIG/worktrees/<repo>.eta: epoch, slug, pr, kind, step,
+value; kind `step` (it reached step at epoch) or `est` (estimated at
+epoch, at step, live at value).
+
+`wt ls` shows label(): `live ~21:40` and, once the next step is past
+its median, `live ~21:40, 25m late`; `live 17:18` once live. report
+lists each ship's steps (actual minutes, + late against the median)
+and the median per step: the slowest step is the one to speed up.
+"""
+
+import glob
+import os
+import statistics
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+STEPS = ["word", "accepted", "merged", "deploying", "live"]
+CFG = os.environ.get("LOCAL_CONFIG") or os.path.expanduser(
+    "~/.config/jrasmusbm")
+BOARDS = os.path.join(CFG, "worktrees")
+
+
+def log_path(repo):
+    return os.path.join(BOARDS, f"{repo}.eta")
+
+
+def read(repo):
+    """{slug: {"pr": n, "steps": {step: t}, "est": [(t, step, live)]}}"""
+    units = {}
+    try:
+        lines = open(log_path(repo)).read().splitlines()
+    except OSError:
+        return units
+    for ln in lines:
+        f = ln.split("\t")
+        if len(f) < 6:
+            continue
+        u = units.setdefault(f[1], {"pr": f[2], "steps": {}, "est": []})
+        u["pr"] = f[2]
+        if f[3] == "step":
+            u["steps"].setdefault(f[4], int(f[0]))
+        elif f[3] == "est" and f[5]:
+            u["est"].append((int(f[0]), f[4], int(f[5])))
+    return units
+
+
+def medians(units):
+    """{step: median seconds from the step before it}, from past ships."""
+    out = {}
+    for a, b in zip(STEPS, STEPS[1:]):
+        d = [u["steps"][b] - u["steps"][a] for u in units.values()
+             if a in u["steps"] and b in u["steps"]
+             and u["steps"][b] >= u["steps"][a]]
+        if d:
+            out[b] = statistics.median(d)
+    return out
+
+
+def last(u):
+    reached = [s for s in STEPS if s in u["steps"]]
+    return reached[-1] if reached else None
+
+
+def estimate(u, med):
+    s = last(u)
+    if s is None:
+        return None
+    t = u["steps"][s]
+    for b in STEPS[STEPS.index(s) + 1:]:
+        if b not in med:
+            return None
+        t += med[b]
+    return int(t)
+
+
+def hm(t):
+    return datetime.fromtimestamp(t).strftime("%H:%M")
+
+
+def label(u, med, now=None):
+    """`live ~21:40[, 25m late]`, `live 17:18`, or '' (no estimate)."""
+    now = now or time.time()
+    if "live" in u["steps"]:
+        return f"live {hm(u['steps']['live'])}"
+    if not u["est"]:
+        return ""
+    out = f"live ~{hm(u['est'][-1][2])}"
+    s = last(u)
+    nxt = STEPS[STEPS.index(s) + 1]
+    if nxt in med:
+        late = (now - u["steps"][s] - med[nxt]) // 60
+        if late >= 1:
+            out += f", {int(late)}m late"
+    return out
+
+
+def labels(repo):
+    """{slug: label} for wt ls, one read of the repo's log."""
+    units = read(repo)
+    med = medians(units)
+    return {s: lb for s, u in units.items() if (lb := label(u, med))}
+
+
+def waits(root):
+    """[(slug, pr, event kind, start)] of units waiting on merge/deploy."""
+    out = []
+    p = os.path.join(BOARDS, os.path.basename(root) + ".waiting")
+    try:
+        lines = open(p).read().splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        f = ln.split("\t")
+        if len(f) >= 7 and f[6].split(":#")[0] in ("merge", "deploy"):
+            k, n = f[6].split(":#")
+            out.append((f[0], n, k, int(f[4] or 0)))
+    return out
+
+
+def hook_steps(root, pr):
+    try:
+        r = subprocess.run(["jrb-hook", root, "ship-steps", str(pr)],
+                           capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return {}
+    out = {}
+    for ln in r.stdout.splitlines():
+        f = ln.split("\t")
+        if len(f) == 2 and f[0] in STEPS and f[1].isdigit():
+            out[f[0]] = int(f[1])
+    return out
+
+
+def append(repo, rows):
+    if rows:
+        with open(log_path(repo), "a") as fh:
+            fh.writelines("\t".join(map(str, r)) + "\n" for r in rows)
+
+
+def record(repo, units, found, now):
+    """Log rows for new steps of found {slug: (pr, steps)}, then each
+    unit's re-estimate where it reached a new step."""
+    rows, moved = [], []
+    for slug, (pr, steps) in found.items():
+        u = units.setdefault(slug, {"pr": pr, "steps": {}, "est": []})
+        new = {s: t for s, t in steps.items() if s not in u["steps"]}
+        for s in sorted(new, key=STEPS.index):
+            rows.append((new[s], slug, pr, "step", s, ""))
+        u["steps"].update(new)
+        if new and "live" not in u["steps"]:
+            moved.append(slug)
+    med = medians(units)
+    for slug in moved:
+        u = units[slug]
+        eta = estimate(u, med)
+        if eta:
+            rows.append((int(now), slug, u["pr"], "est", last(u), eta))
+    append(repo, rows)
+
+
+def sync(root, now=None):
+    now = now or time.time()
+    repo = os.path.basename(root)
+    units = read(repo)
+    ws = [w for w in waits(root) if "live" not in
+          units.get(w[0], {}).get("steps", {})]
+    with ThreadPoolExecutor(8) as ex:
+        got = list(ex.map(lambda w: hook_steps(root, w[1]), ws))
+    found = {}
+    for (slug, pr, kind, start), steps in zip(ws, got):
+        if kind == "merge" and start:
+            steps.setdefault("word", start)
+        found[slug] = (pr, steps)
+    record(repo, units, found, now)
+
+
+def backfill(root):
+    repo = os.path.basename(root)
+    day = datetime.now().strftime("%Y-%m-%d")
+    r = subprocess.run(
+        ["gh", "pr", "list", "--state", "merged", "--author", "@me",
+         "--search", f"merged:>={day}", "--limit", "100", "--json",
+         "number,headRefName", "--jq",
+         '.[] | "\\(.number)\\t\\(.headRefName)"'],
+        cwd=root, capture_output=True, text=True, timeout=60)
+    prs = [ln.split("\t") for ln in r.stdout.splitlines() if "\t" in ln]
+    with ThreadPoolExecutor(8) as ex:
+        got = list(ex.map(lambda p: hook_steps(root, p[0]), prs))
+    units = read(repo)
+    found = {os.path.basename(b): (n, s) for (n, b), s in zip(prs, got)
+             if s}
+    for slug, pr, kind, start in waits(root):
+        if kind == "merge" and start and slug in found:
+            found[slug][1].setdefault("word", start)
+    record(repo, units, found, time.time())
+    print(f"wt-eta: {repo}: {len(found)} of {len(prs)} merged today")
+
+
+def report(repos, days):
+    since = time.time() - days * 86400
+    for repo in repos:
+        units = read(repo)
+        med = medians(units)
+        mine = sorted(((s, u) for s, u in units.items()
+                       if u["steps"] and max(u["steps"].values()) >= since),
+                      key=lambda x: min(x[1]["steps"].values()))
+        if not mine:
+            continue
+        print(f"# {repo}: median " + "  ".join(
+            f"{s} {med[s] / 60:.0f}m" for s in STEPS[1:] if s in med))
+        tot = dict.fromkeys(STEPS[1:], 0)
+        for slug, u in mine:
+            cells = []
+            for a, b in zip(STEPS, STEPS[1:]):
+                if a in u["steps"] and b in u["steps"]:
+                    d = u["steps"][b] - u["steps"][a]
+                    tot[b] += d
+                    c = f"{b} {d / 60:.0f}m"
+                    if b in med and d - med[b] >= 300:
+                        c += f" +{(d - med[b]) / 60:.0f}"
+                    cells.append(c)
+            first = u["est"][0][2] if u["est"] else None
+            end = u["steps"].get("live")
+            if first and end:
+                cells.append(f"est off {(end - first) / 60:+.0f}m")
+            elif first:
+                cells.append(f"est live ~{hm(u['est'][-1][2])}")
+            if not end:
+                s = last(u)
+                age = (time.time() - u["steps"][s]) / 60
+                cells.append(f"at {s} {age:.0f}m")
+            print(f"#{u['pr']} {slug[:28]}: " + ", ".join(cells))
+        all_ = sum(tot.values()) or 1
+        print("time went: " + "  ".join(
+            f"{s} {100 * v / all_:.0f}%" for s, v in
+            sorted(tot.items(), key=lambda x: -x[1]) if v))
+
+
+def main(a):
+    if a[:1] == ["sync"] and len(a) == 2:
+        sync(os.path.abspath(a[1]))
+    elif a[:1] == ["backfill"] and len(a) == 2:
+        backfill(os.path.abspath(a[1]))
+    elif a[:1] == ["report"]:
+        days = 1
+        if "--days" in a:
+            i = a.index("--days")
+            days = float(a[i + 1])
+            a = a[:i] + a[i + 2:]
+        repos = a[1:] or [os.path.basename(p)[:-4] for p in
+                          sorted(glob.glob(os.path.join(BOARDS, "*.eta")))]
+        report(repos, days)
+    else:
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
