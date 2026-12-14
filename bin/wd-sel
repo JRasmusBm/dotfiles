@@ -1,0 +1,54 @@
+#!/bin/sh
+# wd-help: pick some of the piped refs in fzf, then run a wd subcommand
+# wd-alias: pick
+#
+# wd sel [SUBCOMMAND [ARG...]]
+#   wt ls board:ra | wd sel done      pick which of them are done
+#   wt ls idle | wd sel ship -- once CI is green
+#   wt ls | wd sel | wd done          no subcommand: print the picks
+#
+# Refs from a piped stdin; none piped: every unit (`wt ls --refs`).
+# Each shows as its `wt ref` row (status, session, repo, board, idle,
+# PR, why), the worktree's branch, commit, PR and doc as preview.
+# TAB marks (shift-TAB the other way), ctrl-a all, ctrl-d none,
+# enter runs `wd SUBCOMMAND ARG...` with the marked refs on its stdin
+# (or the one under the cursor when none is marked). Esc: nothing
+# runs, exit 130. Needs a terminal for fzf.
+
+set -u
+case "${1:-}" in
+  -h|--help) sed -n '4,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
+esac
+_wd="$(dirname "$(realpath "$0")")/wd"
+_t="$(mktemp -d "${TMPDIR:-/tmp}/wd-sel.XXXX")"
+trap 'rm -rf "$_t"' EXIT
+
+if test -p /dev/stdin || test -f /dev/stdin; then
+  cat > "$_t/refs"
+else
+  wt ls --refs > "$_t/refs"
+fi
+sed -i '' '/^[[:space:]]*$/d' "$_t/refs"
+test -s "$_t/refs" || { echo "wd sel: no refs" >&2; exit 1; }
+test -r /dev/tty || { echo "wd sel: fzf needs a terminal" >&2; exit 1; }
+
+# One line per ref: ref, then the row's columns (--tsv: status session
+# repo branch agent idle board head pr why path); fzf hides the ref.
+# Rows stream in, so the list fills while slow refs resolve.
+while IFS= read -r _r; do
+  _row="$(wt ref "$_r")" || continue
+  printf '%s\t%s\n' "$_r" "$_row"
+done < "$_t/refs" \
+  | fzf --multi --reverse --delimiter "$(printf '\t')" \
+      --with-nth 2,3,4,8,7,10,11 --tabstop 2 \
+      --header "TAB mark · ctrl-a all · ctrl-d none · enter: wd ${*:-(print)}" \
+      --bind 'ctrl-a:select-all,ctrl-d:deselect-all' \
+      --preview 'p={-1}; wt-preview "${p%/.worktrees/*}" "${p##*/}"' \
+      --preview-window=right,50%,wrap \
+      > "$_t/picked" || true
+# fzf reads keys from /dev/tty; its list comes from the pipe above.
+
+test -s "$_t/picked" || exit 130
+cut -f1 "$_t/picked" > "$_t/sel"
+test $# -gt 0 || { cat "$_t/sel"; exit 0; }
+exec "$_wd" "$@" < "$_t/sel"
