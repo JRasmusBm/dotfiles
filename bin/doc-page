@@ -8,7 +8,9 @@ the artifacts ledger once, so `artifacts` lists it. Prints its path.
 Knows the doc's small markdown: # headings, - lists, [ ] / [x]
 checkboxes, ![caption](path) images, `code`, **bold**, paragraphs.
 A bare image path counts too: `- shots/01.png: caption` shows the
-image with the rest of the item as its caption.
+image with the rest of the item as its caption. Lines in the file
+$WT_DOC_TOP (`wt doc`'s hooks) show above the doc, dim when the
+first is `--dim`.
 """
 import base64
 import html
@@ -26,6 +28,8 @@ CSS = """
 --line:#2c2c2e;--acc:#64a8ff}
 body{background:var(--bg);color:var(--fg);margin:0;
 font:15px/1.5 -apple-system,system-ui,sans-serif}
+.top{color:var(--mute);white-space:pre-wrap;margin:0 0 16px;
+font:13px/1.4 ui-monospace,monospace}.top.on{color:var(--fg)}
 main{max-width:860px;margin:0 auto;padding:24px 16px 64px}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 8px;
 border-bottom:1px solid var(--line);padding-bottom:4px}
@@ -166,6 +170,20 @@ def render_line(text, base):
     return "".join(parts)
 
 
+def top():
+    try:
+        with open(os.environ["WT_DOC_TOP"]) as f:
+            lines = f.read().splitlines()
+    except (KeyError, OSError):
+        return ""
+    dim = lines[:1] == ["--dim"]
+    lines = lines[1:] if dim else lines
+    if not lines:
+        return ""
+    return (f'<pre class="top{"" if dim else " on"}">'
+            f"{html.escape(chr(10).join(lines))}</pre>")
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -178,7 +196,7 @@ def main():
         f.write(f"<!doctype html><html><head><meta charset=utf-8>"
                 f'<meta name=viewport content="width=device-width">'
                 f"<title>{html.escape(title)}</title><style>{CSS}"
-                f"</style></head><body><main>{body}</main>"
+                f"</style></head><body><main>{top()}{body}</main>"
                 f'<div id="lb"><button aria-label="Close">×</button>'
                 f'<div class="wrap"><img alt=""></div><p></p></div>'
                 f"<script>{JS}</script></body></html>")

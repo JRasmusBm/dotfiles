@@ -140,6 +140,11 @@ check "a wt-doc-* hook: nvim shows its lines above the doc" \
 check "a wt-doc-* hook: the doc file unchanged" \
   'printf "# ABC-1: thing\nNow: testing the picker\n" |
    cmp -s - "$_w1/.jrb/doc.md"'
+printf '# ABC-2: page\n- ![x](screenshots/01-x.png)\n' > "$_w2/.jrb/doc.md"
+(cd "$_r" && HOME="$_h" wt doc abc-2) </dev/null
+check "a wt-doc-* hook, screenshots: its lines dim atop the page" \
+  'grep -q "<main><pre class=\"top\">Task: for $_r/.worktrees/abc-2</pre>" \
+     "$_r/.worktrees/abc-2/.jrb/doc.html"'
 git -C "$_r" worktree add -q "$_r/.worktrees/abc-3" -b feat/x/abc-3
 _err="$( (cd "$_r" && HOME="$_h" wt doc abc-3) </dev/null 2>&1)"
 check "a wt-doc-* hook, no doc: its lines with the preview, undimmed" \
