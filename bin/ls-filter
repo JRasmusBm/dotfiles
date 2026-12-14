@@ -1,0 +1,113 @@
+"""ls-filter — the filter grammar `wt ls` and `notif ls` share: a
+module both load (SourceFileLoader), not a command.
+
+A filter is a bare word or `dim:value`, a dim spelled by any prefix
+of its name (`t:x` = `topic:x`); `-FILTER` excludes what it alone
+picks; `all` matches everything. Filters of one kind widen, of
+different kinds narrow. Values ignore case, and space, `-` and `_`
+match alike (norm). A name (a board, a topic, a class) is picked by
+the first of: exact, prefix or word initials; for a dim: filter then
+a word's prefix, a substring, its letters in order (pick). Refs piped
+in (stdin a pipe or file): their first TAB field each (piped_refs).
+"""
+
+import os
+import re
+import stat
+import sys
+
+
+def norm(v):
+    """board:in-progress = board:in_progress = board:"IN PROGRESS"."""
+    return " ".join(re.split(r"[\s_-]+", v.casefold())).strip()
+
+
+def pick(v, names, loose):
+    """Names v picks: the exact name, else every one it prefixes or
+    whose word initials it spells (ship, nf, ip); loose (a dim:
+    filter) goes on: a word it prefixes (errors), it inside one
+    (ool), its letters in order (thrd)."""
+    tiers = [lambda n: n == v,
+             lambda n: n.startswith(v)
+             or "".join(w[0] for w in n.split()) == v.replace(" ", "")]
+    if loose:
+        sub = re.compile(".*?".join(map(re.escape, v.replace(" ", ""))))
+        tiers += [lambda n: any(w.startswith(v) for w in n.split()),
+                  lambda n: v in n,
+                  lambda n: bool(sub.search(n.replace(" ", "")))]
+    for t in tiers:
+        hits = {n for n in names if t(n)}
+        if hits:
+            return hits
+    return set()
+
+
+def named(prog, dim, v, names, loose=False, _c={}):
+    """dim's names (from the callable names) v picks; a dim: filter
+    that picks none warns once with the names there are."""
+    k = (prog, dim, v, loose)
+    if k not in _c:
+        ns = names()
+        _c[k] = pick(v, ns, loose)
+        if not _c[k] and loose:
+            many = dim + ("es" if dim.endswith("s") else "s")
+            print(f"{prog}: {dim}:{v}: no {dim}; {many}: "
+                  + ", ".join(sorted(ns)), file=sys.stderr)
+    return _c[k]
+
+
+def like(v, s):
+    """v as a case-insensitive regex on s; a substring when it isn't
+    one."""
+    try:
+        return re.search(v, s, re.I) is not None
+    except re.error:
+        return v.casefold() in s.casefold()
+
+
+def split(filters):
+    """(includes, excludes): `-FILTER` is an exclude, a lone `-` not."""
+    ex = [a[1:] for a in filters if a[:1] == "-" and a[1:]]
+    return [a for a in filters if not (a[:1] == "-" and a[1:])], ex
+
+
+def expand(filters, dims, ext=lambda name: None):
+    """(filters with each dim prefix spelled out; extension filters as
+    (NAME.path, exe, path, value) for a NAME ext() gives an exe; the
+    first `dim:value` naming no known dim, or None)."""
+    out, exts = [], []
+    for f in filters:
+        d, sep, v = f.partition(":")
+        if sep:
+            name, _, path = d.partition(".")
+            hits = [k for k in dims if k.startswith(name)] if name else []
+            if len(hits) == 1 and not path:
+                f = hits[0] + ":" + v
+            elif not hits and ext(name):
+                exts.append((d, ext(name), path, v))
+                continue
+            else:
+                return filters, exts, f
+        out.append(f)
+    return out, exts, None
+
+
+def matches(filters, test):
+    """Whether the filters keep an item: test(f) -> (kind, ok); one
+    kind widens, different kinds narrow."""
+    if not filters or "all" in filters:
+        return True
+    kinds = {}
+    for f in filters:
+        k, ok = test(f)
+        kinds[k] = kinds.get(k, False) or ok
+    return all(kinds.values())
+
+
+def piped_refs():
+    """The refs piped in on stdin, or None when stdin is no pipe or
+    file."""
+    m = os.fstat(0).st_mode
+    if not (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
+        return None
+    return {r.split("\t")[0].strip() for r in sys.stdin if r.strip()}

@@ -137,7 +137,12 @@ reads the one line wt-tell prints; `not sent` means it wasn't.
 clears a Claude row. Keys: `M-i` next pending, `M-k` focus this
 worktree, `M-u` later, `M-o` picker, `M-y`/`M-r` mark done. `wt-cold` pings
 me for every stalled item, so an empty inbox means nothing waits on
-me: never add a state that lets work go quiet.
+me: never add a state that lets work go quiet. What is in it, not the
+picker: `notif ls` (`nls`) rows, pending then recent; `notif wc`
+(`nlc`) counts per state, class, repo, board (`--by day` too). Same
+filter grammar as `wt ls` (`nlc fail`, `nls bl -recent`, `age:>1h`,
+`b:nf`, `sticky`); piped they are wt refs both ways: `nlc fail | wls`,
+`wls ras | nls`.
 
 Priorities: `$LOCAL_CONFIG/priorities` (`prio`, `prio add`). Their
 tickets come from Linear groupings (project, parent, label).
