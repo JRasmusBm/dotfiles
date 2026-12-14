@@ -172,6 +172,15 @@ _check "filter: board:none, repo:, head:" \
   'test "$(_ls stale board:none --tsv | cut -f2)" = gone-1 \
     && test "$(_ls repo:R --tsv | wc -l)" -eq 7 \
     && test "$(_ls head:X-10 --tsv | cut -f2 | tr "\n" " ")" = "x-10 x-11 "'
+_check "filter: pr: state prefix, none, number" \
+  'test "$(_ls pr:merged --tsv | cut -f2 | sort | tr "\n" " ")" \
+      = "x-12 x-13 " \
+    && test "$(_ls pr:m stale --tsv | cut -f2)" = x-13 \
+    && test "$(_ls pr:#7 --tsv | cut -f2)" = x-13 \
+    && test "$(_ls pr:6 --tsv | cut -f2)" = x-12 \
+    && test "$(_ls pr:open --tsv | wc -l)" -eq 0 \
+    && test "$(_ls pr:none --tsv | wc -l)" -eq \
+      "$(($(_ls all --tsv | wc -l) - 2))"'
 _check "filter: topic:, and dims narrow each other" \
   'test "$(_ls topic:ship-it --tsv | cut -f2)" = x-14 \
     && test "$(_ls topic:ship-it board:shipping --tsv | wc -l)" -eq 0'
@@ -228,7 +237,7 @@ _check "dim ext: wc counts what it keeps" \
   '_ls --wc fake.title:✅ --by repo | grep -qx "dormant 1  (r 1)"'
 _check "dim ext: never from PATH; an unknown dim lists the ext ones" \
   '! _ls evil:x >/dev/null && ! grep -qs evil "$FAKE/log" \
-    && _ls nope:x | grep -q "head:, fake:"'
+    && _ls nope:x | grep -q "head:, pr:, fake:"'
 _check "dim ext: a failing dim warns, exits 1, keeps what it printed" \
   '_o="$(DIM_FAIL=1 wt-ls --offline --tsv fake:hello 2>&1)"; _rc=$?
    test $_rc = 1 && printf "%s\n" "$_o" | grep -q "wt-dim-fake exited 3" \
