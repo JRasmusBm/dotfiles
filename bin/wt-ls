@@ -99,7 +99,6 @@ SAVED = os.path.join(CFG, "tmux-revive.saved")
 CLOSED = os.path.join(CFG, "run-slots", "closed")
 BOARDS = os.path.join(CFG, "worktrees")
 PRS = os.path.join(CFG, "wt-ls.prs")
-PRIO = os.path.join(CFG, "priorities")
 DIMS = ["repo", "board", "topic"]
 STALE_DAYS = float(os.environ.get("WT_LS_STALE_DAYS", "14"))
 ORDER = ["working", "idle", "shell", "dormant", "stale"]
@@ -698,46 +697,22 @@ def show(sel, tsv):
 
 def topic_of(u, _c={}):
     """The unit's topic, `other` when it has none: the one seam show,
-    counts and filters read. Its branch or session names a ticket;
-    ticket_topics() maps tickets to topics."""
-    if "t" not in _c:
-        _c["t"] = ticket_topics()
-    for n in (u["branch"], u["session"]):
-        for t in TICKETS.findall(n or ""):
-            if t.upper() in _c["t"]:
-                return _c["t"][t.upper()]
-    return "other"
-
-
-def ticket_topics():
-    """TICKET -> its topic. Today from prio: its outcomes, short, as
-    prio links them: the tickets sync last read (priorities.tickets),
-    else the last snapshot that held the ticket open (priorities.log,
-    so a done one older than a week still counts), when that outcome
-    is still ranked. Files only."""
-    ranked = {}
-    for r in rows(PRIO):
-        t = r[0]
-        if t.strip() and not t.startswith("#") and not t[0].isspace():
-            o = "\t".join(r).strip()
-            ranked[o.casefold()] = short(o)
-    out = {}
-    for r in rows(PRIO + ".log"):
-        if len(r) > 4 and r[3].casefold() in ranked:
-            for t in r[4].split():
-                out[t.upper()] = ranked[r[3].casefold()]
-    for r in rows(PRIO + ".tickets"):
-        if len(r) > 1 and r[0].casefold() in ranked:
-            out[r[1].upper()] = ranked[r[0].casefold()]
-    return out
-
-
-def short(outcome):
-    head = outcome.split(":", 1)[0].strip()
-    return head if head != outcome else " ".join(outcome.split()[:3])
-
-
-TICKETS = re.compile(r"(?<![a-z0-9])([a-z]+-[0-9]+)(?![0-9])", re.I)
+    counts and filters read. bin/topic owns topics and membership; the
+    name is looked up on every run, so a rename shows at once."""
+    if "m" not in _c:
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        f = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                         "topic")
+        ld = SourceFileLoader("topic", f)
+        _c["m"] = importlib.util.module_from_spec(
+            importlib.util.spec_from_loader("topic", ld))
+        ld.exec_module(_c["m"])
+    k = (u["branch"], u["session"])
+    if k not in _c:
+        t = _c["m"].topic_of(k)
+        _c[k] = t[1] if t else "other"
+    return _c[k]
 
 
 def wrap(head, items):

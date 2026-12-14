@@ -126,18 +126,11 @@ _check "wc: a filter narrows what is counted" \
 _check "wc: --by rejects an unknown dimension" \
   '! _ls --wc --by repo,nope >/dev/null'
 
-# Priorities: x-14's ticket from sync's cache, x-12's from an older
-# snapshot, x-13's from a snapshot of an outcome since dropped.
-cat > "$LOCAL_CONFIG/priorities" <<X
-# a comment
-Ship it: the first
-  in label:x
-Second with no colon
-X
-printf 'Ship it: the first\tX-14\topen\tt\n' \
-  > "$LOCAL_CONFIG/priorities.tickets"
-printf '1\tlinear\t2\tSecond with no colon\tX-12 X-99
-1\tlinear\t3\tDropped: gone\tX-13\n' > "$LOCAL_CONFIG/priorities.log"
+# Topics: x-14 and x-12 in one each through the ticket cache; x-13's
+# id names no topic (other).
+printf 't1\tShip it\tlabel:x\nt2\tSecond with no\t\n' \
+  > "$LOCAL_CONFIG/topics"
+printf 'X-12\tt2\nX-13\tt9\nX-14\tt1\n' > "$LOCAL_CONFIG/topics.tickets"
 _dorm="dormant 2  (r 2);  board  IN PROGRESS 1, SHIPPING 1;"
 _dorm="${_dorm}  topic  Second with no 1, Ship it 1;"
 _check "wc: each status has board and topic lines under it" \

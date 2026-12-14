@@ -24,7 +24,10 @@ itself, so no move takes it out (its children move as usual).
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
 status (working, idle, shell, dormant, stale) with its board row,
 head and PR; `wt wc [filter] [--by repo,board,topic]` only counts
-them, per status, then per repo, board section and priority. A
+them, per status, then per repo, board section and topic. Topics
+are `topic`'s (`topic` lists them; `mv`, `link` to a Linear project,
+label or parent); `wt settopic T` moves the pane's unit, another's
+via `wd wt settopic T -- REF`. A
 filter is a status, repo, session glob or `dim:value` (`board:`,
 `topic:`, `repo:`, `head:`; case and `-`/`_`/space alike; a board by prefix or
 initials: `board:ship`, `board:nf`, or bare: `wls dormant ship`), the

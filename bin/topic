@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Topics: what units of work (worktree, ticket) are grouped by in
+`wt ls`/`wt wc`, filters and the board. A topic is a local record
+with a stable id; everything else stores the id, so a rename shows
+everywhere at once.
+
+  topic | topic ls      the topics, one per line: name, then its
+                        Linear id when linked
+  topic add NAME [LINK] a new topic, linked when LINK is given
+  topic mv OLD NEW      rename: changes only the name
+  topic link NAME LINK  point NAME at a Linear project URL, label
+                        (label:<name>) or parent (ABC-123 or its URL);
+                        its tickets then belong to it. Creates NAME
+                        when missing; refreshes the ticket cache
+  topic sync            refresh the ticket cache of every linked topic
+                        (wt-sync, every minute)
+  topic set TOPIC REF   `wt settopic`'s engine: move REF (a branch or
+                        ticket) into TOPIC: into its Linear grouping
+                        when linked and REF names a ticket, else a
+                        local override
+
+A name argument picks by exact name, else a unique prefix; case and
+`-`/`_`/space alike.
+
+Membership of a unit (its branch or session), first match wins:
+a local override, then the ticket cache (the ticket's Linear
+grouping matched against a topic's link), else `other`.
+
+Files, in $LOCAL_CONFIG:
+  topics          id, name, link (optional): the only place a name lives
+  topics.members  ticket or branch, id: local overrides
+  topics.tickets  TICKET, id: the ticket cache
+The first run with no topics file seeds it once from prio: each
+ranked outcome, short, linked to its first grouping, and the tickets
+prio last tied to it.
+"""
+import os
+import re
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+CONF = os.environ.get('LOCAL_CONFIG') or os.path.expanduser(
+    '~/.config/jrasmusbm')
+FILE = os.path.join(CONF, 'topics')
+MEMBERS = FILE + '.members'
+CACHE = FILE + '.tickets'
+TICKETS = re.compile(r'(?<![a-z0-9])([a-z]+-[0-9]+)(?![0-9])', re.I)
+
+
+def prio():
+    """bin/prio as a module: its Linear reads and writes."""
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'prio')
+    ld = SourceFileLoader('prio', f)
+    m = module_from_spec(spec_from_loader('prio', ld))
+    ld.exec_module(m)
+    return m
+
+
+def rows(path):
+    try:
+        with open(path) as f:
+            return [ln.rstrip('\n').split('\t') for ln in f if ln.strip()]
+    except OSError:
+        return []
+
+
+def save(path, rs):
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        f.writelines('\t'.join(r) + '\n' for r in rs)
+    os.replace(tmp, path)
+
+
+def load():
+    """[[id, name, link]] in file order."""
+    return [(r + ['', ''])[:3] for r in rows(FILE) if len(r) > 1]
+
+
+def norm(v):
+    return ' '.join(re.split(r'[\s_-]+', v.casefold())).strip()
+
+
+def find(name, ts):
+    """The topic NAME picks, or exit with the names there are."""
+    v = norm(name)
+    hits = [t for t in ts if norm(t[1]) == v] or \
+        [t for t in ts if norm(t[1]).startswith(v)]
+    if len(hits) == 1:
+        return hits[0]
+    what = 'names several' if hits else 'names no topic'
+    sys.exit(f'topic: {name} {what}; topics: '
+             + ', '.join(t[1] for t in (hits or ts)))
+
+
+def next_id(ts):
+    return 't%d' % (1 + max([int(t[0][1:]) for t in ts
+                             if re.fullmatch(r't\d+', t[0])] or [0]))
+
+
+def linear_id(link):
+    """What `topic ls` shows of a link: the project's URL segment, the
+    label, or the parent ticket."""
+    m = re.search(r'/project/([^/\s]+)', link)
+    if m:
+        return m.group(1)
+    m = TICKETS.search(link)
+    return link if link.lower().startswith('label:') or not m \
+        else m.group(1).upper()
+
+
+def topic_of(names, _f={}):
+    """(id, name) of the topic a unit named by NAMES (branch, session)
+    is in, None when it is in none. Files only, read once: wt-ls
+    calls it per unit."""
+    if not _f:
+        _f['ts'] = {t[0]: t[1] for t in load()}
+        _f['over'] = {r[0].casefold(): r[1] for r in rows(MEMBERS)
+                      if len(r) > 1}
+        _f['cache'] = {r[0].upper(): r[1] for r in rows(CACHE)
+                       if len(r) > 1}
+    ts, over, cache = _f['ts'], _f['over'], _f['cache']
+    found = [n for n in names if n]
+    tickets = [t.upper() for n in found for t in TICKETS.findall(n)]
+    for k in [n.casefold() for n in found] + [t.casefold() for t in tickets]:
+        if over.get(k) in ts:
+            return over[k], ts[over[k]]
+    for t in tickets:
+        if cache.get(t) in ts:
+            return cache[t], ts[cache[t]]
+    return None
+
+
+# Seed: once, from prio.
+
+def short(outcome):
+    head = outcome.split(':', 1)[0].strip()
+    return head if head != outcome else ' '.join(outcome.split()[:3])
+
+
+def seed():
+    """The topics file from prio's ranked outcomes, and the cache from
+    the tickets prio tied to them: those sync last read, else the last
+    snapshot that held the ticket open (a done one older than a week
+    still counts)."""
+    p = prio()
+    ts, by = [], {}
+    for o in p.load():
+        k = o['outcome'].casefold()
+        name = short(o['outcome'])
+        t = next((t for t in ts if norm(t[1]) == norm(name)), None)
+        if not t:
+            link = next((g['ref'] for g in o['groupings'] if g['kind']), '')
+            t = [next_id(ts), name, link]
+            ts.append(t)
+        by[k] = t[0]
+    cache = {}
+    for r in rows(p.LOG):
+        if len(r) > 4 and r[3].casefold() in by:
+            for tk in r[4].split():
+                cache[tk.upper()] = by[r[3].casefold()]
+    for r in rows(p.CACHE):
+        if len(r) > 1 and r[0].casefold() in by:
+            cache[r[1].upper()] = by[r[0].casefold()]
+    os.makedirs(CONF, exist_ok=True)
+    save(CACHE, sorted([k, v] for k, v in cache.items()))
+    save(FILE, ts)
+
+
+def topics():
+    if not os.path.exists(FILE):
+        seed()
+    return [list(t) for t in load()]
+
+
+# Linear: the ticket cache.
+
+def refresh(ts, fresh=()):
+    """Read every linked topic of TS from Linear into the cache: its
+    tickets join it. A topic in FRESH (ids) first drops the tickets it
+    had (its link changed). Raises RuntimeError on a failed read."""
+    p = prio()
+    linked = [t for t in ts if t[2] and p.grouping(t[2])]
+    if not linked:
+        return
+    q = [p.grouping_query(n, *p.grouping(t[2]))
+         for n, t in enumerate(linked)]
+    d = p.gql('{' + ' '.join(q) + '}')
+    cache = {r[0].upper(): r[1] for r in rows(CACHE) if len(r) > 1
+             and r[1] not in fresh}
+    bad = []
+    for n, t in enumerate(linked):
+        a = d.get(f'g{n}')
+        if a is None:
+            bad.append(t[1])
+            continue
+        for tk, _, _ in p.members(p.grouping(t[2])[0], a):
+            cache[tk] = t[0]
+    save(CACHE, sorted([k, v] for k, v in cache.items()))
+    if bad:
+        raise RuntimeError('no answer for ' + ', '.join(bad))
+
+
+def check_link(link):
+    if not prio().grouping(link):
+        sys.exit(f'topic: not a link: {link} (a Linear project URL, '
+                 'label:<name>, or a parent ABC-123 or its URL)')
+
+
+# Commands
+
+def cmd_ls(_args):
+    ts = topics()
+    w = max([len(t[1]) for t in ts] + [0])
+    for t in ts:
+        print(f'{t[1]:<{w}}  {linear_id(t[2])}'.rstrip() if t[2] else t[1])
+    return 0
+
+
+def cmd_add(args):
+    if len(args) not in (1, 2) or not args[0].strip():
+        sys.exit('usage: topic add NAME [LINK]')
+    ts = topics()
+    if any(norm(t[1]) == norm(args[0]) for t in ts):
+        sys.exit(f'topic: {args[0]} exists')
+    link = args[1] if len(args) > 1 else ''
+    if link:
+        check_link(link)
+    t = [next_id(ts), args[0].strip(), link]
+    save(FILE, ts + [t])
+    return linked(ts + [t], t)
+
+
+def cmd_mv(args):
+    if len(args) != 2 or not args[1].strip():
+        sys.exit('usage: topic mv OLD NEW')
+    ts = topics()
+    t = find(args[0], ts)
+    if any(norm(x[1]) == norm(args[1]) and x is not t for x in ts):
+        sys.exit(f'topic: {args[1]} exists')
+    t[1] = args[1].strip()
+    save(FILE, ts)
+    return 0
+
+
+def cmd_link(args):
+    if len(args) != 2:
+        sys.exit('usage: topic link NAME LINK')
+    check_link(args[1])
+    ts = topics()
+    v = norm(args[0])
+    t = next((x for x in ts if norm(x[1]) == v), None) \
+        or (find(args[0], ts) if any(norm(x[1]).startswith(v) for x in ts)
+            else None)
+    if not t:
+        t = [next_id(ts), args[0].strip(), '']
+        ts.append(t)
+    t[2] = args[1]
+    save(FILE, ts)
+    return linked(ts, t)
+
+
+def linked(ts, t):
+    """Refresh T's tickets after its link was set."""
+    if not t[2]:
+        return 0
+    try:
+        refresh([t], fresh={t[0]})
+    except RuntimeError as e:
+        print(f'topic: {t[1]} linked; its tickets not read: {e}',
+              file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_sync(_args):
+    try:
+        refresh(topics())
+    except RuntimeError as e:
+        print(f'topic sync: {e}', file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_set(args):
+    if len(args) != 2:
+        sys.exit('usage: topic set TOPIC REF')
+    ts = topics()
+    t = find(args[0], ts)
+    ref = args[1]
+    tk = (TICKETS.findall(ref) or [''])[0].upper()
+    drop = {ref.casefold(), tk.casefold()} - {''}
+    over = [r for r in rows(MEMBERS) if len(r) > 1
+            and r[0].casefold() not in drop]
+    if t[2] and tk:
+        p = prio()
+        try:
+            p.join(tk, t[2], 'topic', t[1])
+        except RuntimeError as e:
+            sys.exit(f'topic: {tk} not moved to {t[1]}: {e}')
+        cache = [r for r in rows(CACHE) if len(r) > 1 and r[0].upper() != tk]
+        save(CACHE, sorted(cache + [[tk, t[0]]]))
+        save(MEMBERS, over)
+        print(f'{tk} -> {t[1]} ({linear_id(t[2])})')
+        return 0
+    save(MEMBERS, over + [[tk or ref, t[0]]])
+    print(f'{tk or ref} -> {t[1]}')
+    return 0
+
+
+CMDS = {'ls': cmd_ls, 'add': cmd_add, 'mv': cmd_mv, 'link': cmd_link,
+        'sync': cmd_sync, 'set': cmd_set}
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] in ('-h', '--help', 'help'):
+        print(__doc__)
+        return 0
+    cmd = a[0] if a else 'ls'
+    if cmd not in CMDS:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return CMDS[cmd](a[1:])
+
+
+if __name__ == '__main__':
+    sys.exit(main())

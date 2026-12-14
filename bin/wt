@@ -2300,7 +2300,7 @@ _wt_clean() {
 }
 
 _usage() {
-  echo "Usage: wt [.|:|ls|quiet|open|wc|ref|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|sh|rp|rm|done|cancel|clean|resume|forget|dedup|move|e]" >&2
+  echo "Usage: wt [.|:|ls|quiet|open|wc|ref|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|sh|rp|rm|done|cancel|clean|resume|forget|dedup|move|settopic|e]" >&2
 }
 
 # An agent's `wt add|fix|feat <free text>` makes a worktree with no
@@ -2408,6 +2408,10 @@ case "${1:-}" in
   resume) shift; _wt_resume "$@" ;;
   forget) shift; _wt_forget "$@" ;;
   dedup) _wt_dedup ;;
+  settopic) shift
+    test $# -eq 1 || { echo "Usage: wt settopic <topic>" >&2; exit 1; }
+    _require_worktree
+    exec topic set "$1" "$(git branch --show-current)" ;;
   move) shift; _wt_move "$@" ;;
   *)
     _usage
