@@ -3,7 +3,8 @@
 # tests/jrb-hook.sh [BIN] — scenarios for bin/jrb-hook's trust gate:
 # an untrusted hook notifies once per digest and heads status views
 # (`jrb-hook untrusted`) until it runs trusted. HOME, LOCAL_CONFIG and
-# a repo are a temp dir; notify is a logging fake first on PATH.
+# a repo are a temp dir; notify (logging) and confirm (yes) are fakes
+# first on PATH.
 # Nothing real is touched. BIN defaults to this checkout's bin/.
 
 set -u
@@ -15,7 +16,8 @@ export HOME="$_t/home" LOCAL_CONFIG="$_t/cfg" FAKE="$_t/fake"
 mkdir -p "$HOME" "$LOCAL_CONFIG" "$FAKE"
 printf '#!/bin/sh\necho "$NOTIFY_CLASS|$*" >> "$FAKE/notified"\n' \
   > "$FAKE/notify"
-chmod +x "$FAKE/notify"
+printf '#!/bin/sh\nexit 0\n' > "$FAKE/confirm"
+chmod +x "$FAKE/notify" "$FAKE/confirm"
 export PATH="$FAKE:$_bin:$PATH"
 _fail=0
 ok() { echo "ok   $1"; }
@@ -47,7 +49,7 @@ jrb-hook "$_r" sync 2>/dev/null
 check "notified again" 'test "$(notes)" = 2'
 check "one banner line" 'test "$(jrb-hook untrusted | grep -c .)" = 1'
 
-echo "== 3. trusted: runs, the banner goes"
+echo "== 3. trusted by an absolute-path digest: runs, the banner goes"
 openssl sha256 "$_h" >> "$HOME/..dev.digests"
 check "banner empty once trusted" 'test -z "$(jrb-hook untrusted)"'
 _out="$(jrb-hook "$_r" sync a)"
@@ -66,5 +68,13 @@ printf '%s\t%s\t%s\n' "$_h" x "$(( $(date +%s) - 172800 ))" \
   >> "$LOCAL_CONFIG/jrb-hook.untrusted"
 check "MM-DD HH:MM" \
   'jrb-hook untrusted | grep -qE "since [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:"'
+
+echo "== 6. dev trust through a relative path: the hook is trusted"
+echo '# v4' >> "$_h"
+(cd "$_r" && dev trust .jrb/wt-hook >/dev/null)
+_out="$(jrb-hook "$_r" sync b 2>/dev/null)"
+check "hook ran" 'test "$_out" = "ran sync b"'
+check "digest names the absolute path" \
+  'grep -qxF "$(openssl sha256 "$_h")" "$HOME/..dev.digests"'
 
 exit "$_fail"

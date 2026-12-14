@@ -1,0 +1,12 @@
+#!/bin/sh
+#
+# trust-digest <file> — the line ~/..dev.digests holds for <file> once
+# trusted (`dev trust`, jrb-hook): `openssl sha256` of it named by its
+# absolute path. The directory is made absolute without resolving
+# symlinks, and the file itself is not followed, so .jrb/<file> keeps
+# its .jrb/ path whichever directory it is named from.
+
+test $# = 1 || { sed -n '3,7s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+_dir="$(CDPATH= cd -- "$(dirname -- "$1")" && pwd)" || exit 1
+_abs="${_dir%/}/$(basename -- "$1")"
+openssl sha256 "$_abs"
