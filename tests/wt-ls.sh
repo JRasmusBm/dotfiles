@@ -117,6 +117,27 @@ _check "wc: --tsv is status repo count" \
   '_ls --wc --tsv | grep -qx "dormant	r	2" \
     && test "$(_ls --wc --tsv | wc -l)" -eq 5'
 
+# A stale PR cache is served at once; a slow gh refreshes it behind.
+cat > "$FAKE/bin/gh" <<'X'
+#!/bin/sh
+sleep 2
+echo '[{"number":9,"state":"OPEN","headRefName":"fix/x-14"}]'
+X
+chmod +x "$FAKE/bin/gh"
+touch -t 202001010000 "$LOCAL_CONFIG/wt-ls.prs/r"
+_s="$(date +%s)"
+_out="$(wt-ls --tsv 2>&1)"
+_check "prs: a stale cache is served, gh not waited on" \
+  'test $(($(date +%s) - _s)) -le 1 \
+    && printf "%s\n" "$_out" | grep -q "^stale	x-13	.*#7:merged"'
+for _i in 1 2 3 4 5 6 7 8; do
+  grep -q x-14 "$LOCAL_CONFIG/wt-ls.prs/r" && break; sleep 0.5
+done
+_check "prs: then refreshed in the background" \
+  'grep -q "\"fix/x-14\": \[9, \"OPEN\"\]" "$LOCAL_CONFIG/wt-ls.prs/r"'
+printf '{"fix/x-13": [7, "MERGED"], "fix/x-12": [6, "MERGED"]}' \
+  > "$LOCAL_CONFIG/wt-ls.prs/r"
+
 : > "$FAKE/log"
 _check "action: needs a filter" \
   '! wt-ls --offline --kill 2>/dev/null && ! test -s "$FAKE/log"'
