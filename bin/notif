@@ -17,6 +17,8 @@ set -e
 # cleared epoch, then the row), which `notif-depth` reads.
 #
 #   notif               picker: pending, then recent
+#   notif ls|wc [FILTER...]  rows / counts by state, class, repo,
+#                       board (`notif-ls --help`)
 #   notif depth         inbox depth per day, work items per state
 #   notif next <pane>   pending pane after <pane> in rank order
 #                       (a focused worktree's pings first, and
@@ -603,6 +605,8 @@ case "${1:-}" in
   focus) shift; _notif_focus "$@" ;;
   count) _notif_count ;;
   depth) shift; exec notif-depth "$@" ;;
+  ls) shift; exec notif-ls "$@" ;;
+  wc) shift; exec notif-ls --wc "$@" ;;
   seen) shift; _notif_drop "${1:-}" "${2:-reply}" ;;
   seen-path) shift; _notif_drop "${1:-}" path ;;
   seen-ref) shift; _notif_drop "${1:-}" ref ;;
@@ -612,7 +616,7 @@ case "${1:-}" in
   _list) _notif_list ;;
   _preview) shift; _notif_preview "$@" ;;
   *)
-    echo "Usage: notif [open|next|later|focus|seen|arrive|count|depth|clear]" >&2
+    echo "Usage: notif [open|next|later|focus|seen|arrive|count|ls|wc|depth|clear]" >&2
     exit 1
     ;;
 esac

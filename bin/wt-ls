@@ -107,16 +107,30 @@ one; --offline never refreshes.
 
 import fnmatch
 import glob
+import importlib.util
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from importlib.machinery import SourceFileLoader
 
+BIN = os.path.dirname(os.path.realpath(__file__))
+
+
+def module(name):
+    ld = SourceFileLoader(name.replace("-", "_"), os.path.join(BIN, name))
+    m = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(ld.name, ld))
+    ld.exec_module(m)
+    return m
+
+
+lf = module("ls-filter")
+norm, like = lf.norm, lf.like
 HOME = os.path.expanduser("~")
 CFG = os.environ.get("LOCAL_CONFIG") or os.path.join(
     HOME, ".config/jrasmusbm")
@@ -410,14 +424,7 @@ def team(u):
 
 def load_mod():
     """bin/load: run-slot's state per session and its gate line."""
-    import importlib.util
-    from importlib.machinery import SourceFileLoader
-    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "load")
-    ld = SourceFileLoader("load", f)
-    m = importlib.util.module_from_spec(
-        importlib.util.spec_from_loader("load", ld))
-    ld.exec_module(m)
-    return m
+    return module("load")
 
 
 def slot_state(box):
@@ -568,51 +575,18 @@ def collect(offline):
 FILTER_DIMS = ["board", "topic", "repo", "head", "pr", "slot"]
 
 
-def norm(v):
-    """board:in-progress = board:in_progress = board:"IN PROGRESS"."""
-    return " ".join(re.split(r"[\s_-]+", v.casefold())).strip()
-
-
-def pick(v, names, loose):
-    """Names v picks: the exact name, else every one it prefixes or
-    whose word initials it spells (ship, nf, ip); loose (a dim:
-    filter) goes on: a word it prefixes (errors), it inside one
-    (ool), its letters in order (thrd)."""
-    tiers = [lambda n: n == v,
-             lambda n: n.startswith(v)
-             or "".join(w[0] for w in n.split()) == v.replace(" ", "")]
-    if loose:
-        sub = re.compile(".*?".join(map(re.escape, v.replace(" ", ""))))
-        tiers += [lambda n: any(w.startswith(v) for w in n.split()),
-                  lambda n: v in n,
-                  lambda n: bool(sub.search(n.replace(" ", "")))]
-    for t in tiers:
-        hits = {n for n in names if t(n)}
-        if hits:
-            return hits
-    return set()
-
-
 def names(dim, units):
     return {norm(u["board"] if u["board"] != "-" else "none")
             if dim == "board" else norm(topic_of(u))
             for u in units.values()}
 
 
-def named(dim, v, units, loose=False, _c={}):
-    """dim's names (board or topic) v picks; a dim: filter that picks
-    none warns once with the names there are."""
-    k = (dim, v, loose)
-    if k not in _c:
-        ns = names(dim, units)
-        _c[k] = pick(v, ns, loose)
-        if not _c[k] and loose:
-            print(f"wt ls: {dim}:{v}: no {dim}; {dim}s: "
-                  + ", ".join(sorted(ns)), file=sys.stderr)
-    return _c[k]
+def named(dim, v, units, loose=False):
+    """dim's names (board or topic) v picks."""
+    return lf.named("wt ls", dim, v, lambda: names(dim, units), loose)
 
 
-DIM_DIRS = [os.path.dirname(os.path.realpath(__file__)),
+DIM_DIRS = [BIN,
             os.path.join(HOME, ".private", "bin")]
 
 
@@ -636,25 +610,7 @@ def dim_names():
 
 
 def expand(filters):
-    """(filters with each dim prefix spelled out, t:x -> topic:x;
-    extension filters as (NAME.path, exe, path, value); the first
-    `dim:value` naming no known dim or None)."""
-    out, ext = [], []
-    for f in filters:
-        d, sep, v = f.partition(":")
-        if sep:
-            name, _, path = d.partition(".")
-            hits = [k for k in FILTER_DIMS if k.startswith(name)] \
-                if name else []
-            if len(hits) == 1 and not path:
-                f = hits[0] + ":" + v
-            elif not hits and dim_exe(name):
-                ext.append((d, dim_exe(name), path, v))
-                continue
-            else:
-                return filters, ext, f
-        out.append(f)
-    return out, ext, None
+    return lf.expand(filters, FILTER_DIMS, dim_exe)
 
 
 def at_path(x, path):
@@ -670,13 +626,6 @@ def at_path(x, path):
         return ""
     return x if isinstance(x, str) else json.dumps(
         x, ensure_ascii=False, separators=(",", ":"))
-
-
-def like(v, s):
-    try:
-        return re.search(v, s, re.I) is not None
-    except re.error:
-        return v.casefold() in s.casefold()
 
 
 def ext_filter(sel, ext):
@@ -769,53 +718,53 @@ def resolve(refs, offline, field, keyed):
 
 
 def matches(u, units, filters):
-    if not filters or "all" in filters:
-        return True
-    kinds = {}
-    for f in filters:
-        d, sep, v = f.partition(":")
-        if sep:
-            k, v = d, norm(v)
-            if d == "head":
-                ok = v in (norm(u["session"]), norm(u["head"][6:])
-                           if u["head"].startswith("child:") else "")
-            elif d == "board":
-                ok = norm(u["board"] if u["board"] != "-" else "none") \
-                    in named("board", v, units, loose=True)
-            elif d == "topic":
-                ok = norm(topic_of(u)) in named("topic", v, units, loose=True)
-            elif d == "slot":
-                ok = any(x.startswith(v) for x in u["slot"])
-            elif d == "pr":
-                n, _, st = u["pr"].partition(":")
-                ok = (st or "none").startswith(v) or v.lstrip("#") \
-                    == n.lstrip("#") != "-"
-            else:
-                ok = norm(u["repo"]) == v
-        elif f in ORDER:
-            ok = u["status"] == f
-            k = "status"
-        elif any(x["repo"] == f for x in units.values()):
-            ok = u["repo"] == f
-            k = "repo"
-        elif any(team(x) == f.casefold() for x in units.values()):
-            ok = team(u) == f.casefold()
-            k = "team"
-        elif not any(c in f for c in "*?[") and named(
-                "board", norm(f), units):
+    return lf.matches(filters, lambda f: test(u, units, f))
+
+
+def test(u, units, f):
+    """(the filter's kind, whether it keeps the unit)."""
+    d, sep, v = f.partition(":")
+    if sep:
+        k, v = d, norm(v)
+        if d == "head":
+            ok = v in (norm(u["session"]), norm(u["head"][6:])
+                       if u["head"].startswith("child:") else "")
+        elif d == "board":
             ok = norm(u["board"] if u["board"] != "-" else "none") \
-                in named("board", norm(f), units)
-            k = "board"
-        elif not any(c in f for c in "*?[") and named(
-                "topic", norm(f), units):
-            ok = norm(topic_of(u)) in named("topic", norm(f), units)
-            k = "topic"
+                in named("board", v, units, loose=True)
+        elif d == "topic":
+            ok = norm(topic_of(u)) in named("topic", v, units, loose=True)
+        elif d == "slot":
+            ok = any(x.startswith(v) for x in u["slot"])
+        elif d == "pr":
+            n, _, st = u["pr"].partition(":")
+            ok = (st or "none").startswith(v) or v.lstrip("#") \
+                == n.lstrip("#") != "-"
         else:
-            ok = fnmatch.fnmatchcase(u["session"], f) or \
-                fnmatch.fnmatchcase(u["branch"], f)
-            k = "session"
-        kinds[k] = kinds.get(k, False) or ok
-    return all(kinds.values())
+            ok = norm(u["repo"]) == v
+    elif f in ORDER:
+        ok = u["status"] == f
+        k = "status"
+    elif any(x["repo"] == f for x in units.values()):
+        ok = u["repo"] == f
+        k = "repo"
+    elif any(team(x) == f.casefold() for x in units.values()):
+        ok = team(u) == f.casefold()
+        k = "team"
+    elif not any(c in f for c in "*?[") and named(
+            "board", norm(f), units):
+        ok = norm(u["board"] if u["board"] != "-" else "none") \
+            in named("board", norm(f), units)
+        k = "board"
+    elif not any(c in f for c in "*?[") and named(
+            "topic", norm(f), units):
+        ok = norm(topic_of(u)) in named("topic", norm(f), units)
+        k = "topic"
+    else:
+        ok = fnmatch.fnmatchcase(u["session"], f) or \
+            fnmatch.fnmatchcase(u["branch"], f)
+        k = "session"
+    return k, ok
 
 
 def sort_key(u):
@@ -836,14 +785,7 @@ def cell(u, c):
 
 def quiet_of():
     """wt-quiet's quiet(path, rules) and its rules, loaded once."""
-    import importlib.util
-    from importlib.machinery import SourceFileLoader
-    f = os.path.join(os.path.dirname(os.path.realpath(__file__)),
-                     "wt-quiet")
-    ld = SourceFileLoader("wt_quiet", f)
-    m = importlib.util.module_from_spec(
-        importlib.util.spec_from_loader("wt_quiet", ld))
-    ld.exec_module(m)
+    m = module("wt-quiet")
     return m.quiet, m.rules()
 
 
@@ -888,14 +830,7 @@ def topic_of(u, _c={}):
     counts and filters read. bin/topic owns topics and membership; the
     name is looked up on every run, so a rename shows at once."""
     if "m" not in _c:
-        import importlib.util
-        from importlib.machinery import SourceFileLoader
-        f = os.path.join(os.path.dirname(os.path.realpath(__file__)),
-                         "topic")
-        ld = SourceFileLoader("topic", f)
-        _c["m"] = importlib.util.module_from_spec(
-            importlib.util.spec_from_loader("topic", ld))
-        ld.exec_module(_c["m"])
+        _c["m"] = module("topic")
     k = (u["branch"], u["session"])
     if k not in _c:
         t = _c["m"].topic_of(k)
@@ -1144,10 +1079,7 @@ def main(argv):
         print("wt ls: one action at a time; wc takes none",
               file=sys.stderr)
         return 2
-    piped = None
-    m = os.fstat(0).st_mode
-    if "--resolve" not in flags and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
-        piped = {r.split("\t")[0].strip() for r in sys.stdin if r.strip()}
+    piped = None if "--resolve" in flags else lf.piped_refs()
     if actions and not filters and piped is None:
         print("wt ls: an action needs a filter (`all` for every unit)",
               file=sys.stderr)
@@ -1155,8 +1087,7 @@ def main(argv):
     if "--resolve" in flags:
         return resolve(filters, "--offline" in flags, field,
                        "--keyed" in flags)
-    excl = [a[1:] for a in filters if a[:1] == "-" and a[1:]]
-    filters = [a for a in filters if not (a[:1] == "-" and a[1:])]
+    filters, excl = lf.split(filters)
     filters, ext, bad = expand(filters)
     xs = []
     for x in excl:

@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""notif ls / notif wc — the notification inbox as rows, and counts of
+them, the way `wt ls` / `wt wc` show units. Read-only.
+
+  notif ls [FILTER...] [--tsv|--refs|--view]   one line per row,
+        pending (the inbox) then recent (cleared, newest 200), newest
+        first in each, grouped on a terminal:
+          # PENDING (3)
+            12m  fail     x-10       CI red — build failed
+  notif wc [FILTER...] [--by DIMS] [--tsv]   counts only: per state
+        its total, per repo, and indented under it the other
+        breakdowns:
+          pending 31  (dotfiles 20, none 11)
+            class  slack 9, fail 3
+            board  none 25, IN PROGRESS 6
+        --by class,repo,board,day (default class,repo,board): which
+        breakdowns; day is the arrival date, newest first.
+        --tsv: state dim value count, one row per nonzero count.
+
+A row is one inbox line (the badge and the picker count panes, which
+collapse a pane's rows into one). Rows: `notif`'s header; a line
+that is no row is skipped and a pane `%N@default` is `%N`, as there.
+
+FILTER: a state (pending, recent), a class (env, merge, blocked,
+slack, fail, check, unset, stalled, step, fyi; any prefix, `unset`
+for none), `sticky`, a repo, a board section (exact, prefix or
+initials), a session (glob), `all`, or `dim:value` for `class:`,
+`repo:` (`none`: no repo), `board:` (`none`: no board row), `state:`,
+`mode:` (sticky), `day:` (a date prefix: `day:2026-12`) and `age:`
+(`age:>1h` older, `age:<30m` newer, a bare amount is older; s, m, h,
+d, w; minutes when none). The grammar is `wt ls`'s (ls-filter): a
+dim by any prefix, values by case and `-`/`_`/space alike, a class
+or board by prefix, initials, then loosely; one kind widens,
+different kinds narrow; `-FILTER` excludes what it alone picks.
+
+Units: a row's unit is the `wt ls` unit of its pane's tmux session
+(else the session in its ctx, else its path's): its repo and board
+come from there, a row with none takes its path's repo and board
+`none`. Refs piped in (`wls ras | nls`): only rows of those units.
+Piped (stdout not a terminal, no --tsv/--view) or --refs: the wt ref
+of each kept row's unit, once each, in order, so `nlc fail | wls`
+lists the units with a failure; rows with no unit print none.
+--tsv (ls): state epoch cleared class mode repo board session unit
+ctx pane sid title message path, one row per inbox row, `-` empty.
+"""
+
+import fnmatch
+import importlib.util
+import os
+import re
+import shutil
+import signal
+import sys
+import time
+from datetime import datetime
+from importlib.machinery import SourceFileLoader
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+
+
+def module(name):
+    ld = SourceFileLoader(name.replace("-", "_"), os.path.join(BIN, name))
+    m = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(ld.name, ld))
+    ld.exec_module(m)
+    return m
+
+
+lf = module("ls-filter")
+CFG = os.environ.get("LOCAL_CONFIG") or os.path.expanduser(
+    "~/.config/jrasmusbm")
+INBOX = os.path.join(CFG, "notifications")
+STATES = ["pending", "recent"]
+CLASSES = ["env", "merge", "blocked", "slack", "fail", "check", "unset",
+           "stalled", "step", "fyi"]
+DIMS = ["class", "repo", "board", "day"]
+FILTER_DIMS = ["class", "repo", "board", "state", "mode", "day", "age"]
+COLS = ["state", "epoch", "cleared", "class", "mode", "repo", "board",
+        "session", "unit", "ctx", "pane", "sid", "title", "message",
+        "path"]
+AGE = re.compile(r"([<>]?)(\d+(?:\.\d+)?)([smhdw]?)")
+UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, "": 60}
+NOW = time.time()
+
+
+def read(path, state):
+    out = []
+    try:
+        f = open(path, errors="replace")
+    except OSError:
+        return out
+    with f:
+        for ln in f:
+            r = ln.rstrip("\n").split("\t")
+            cleared = "-"
+            if state == "recent":
+                cleared, r = r[0], r[1:]
+            if not r or not r[0].isdigit() or len(r) < 5:
+                continue
+            r += [""] * (9 - len(r))
+            out.append({
+                "state": state, "epoch": int(r[0]), "cleared": cleared,
+                "ctx": r[1], "title": r[2], "message": r[3], "path": r[4],
+                "pane": re.sub(r"@default$", "", r[5]),
+                "mode": r[6] or "-", "class": r[7] or "unset",
+                "sid": r[8] or "-"})
+    out.sort(key=lambda e: -e["epoch"])
+    return out
+
+
+def place(es):
+    """Each row's unit, repo, board and session, from `wt ls`."""
+    wl = module("wt-ls")
+    units = wl.collect(True)
+    panes = {}
+    for ln in wl.tmux("list-panes", "-a", "-F",
+                      "#{pane_id}\t#S").splitlines():
+        p, _, s = ln.partition("\t")
+        panes[p] = s
+    for e in es:
+        ctx = e["ctx"].split(":")[0] if ":" in e["ctx"] else ""
+        path = e["path"] if e["path"] not in ("", "/") else ""
+        cands = [panes.get(e["pane"]), ctx,
+                 path and wl.session_name(path)]
+        u = next((units[c] for c in cands if c and c in units), None)
+        if u:
+            e.update(unit=wl.ref(u), repo=u["repo"], session=u["session"],
+                     board=u["board"] if u["board"] != "-" else "none")
+            continue
+        root = path and wl.main_root(path)
+        e.update(unit="-", repo=os.path.basename(root) if root else "none",
+                 board="none", session=ctx or e["ctx"] or "-")
+
+
+def day(e):
+    return datetime.fromtimestamp(e["epoch"]).strftime("%Y-%m-%d")
+
+
+def ago(e):
+    s = max(0, int(NOW - e["epoch"]))
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h"
+    return f"{s // 86400}d"
+
+
+def old(e, v):
+    m = AGE.fullmatch(v)
+    secs = float(m.group(2)) * UNIT[m.group(3)]
+    age = NOW - e["epoch"]
+    return age < secs if m.group(1) == "<" else age > secs
+
+
+def names(dim, es):
+    if dim == "class":
+        return set(CLASSES) | {lf.norm(e["class"]) for e in es}
+    return {lf.norm(e["board"]) for e in es}
+
+
+def test(e, es, f):
+    """(the filter's kind, whether it keeps the row)."""
+    def named(dim, v, loose=False):
+        return lf.named("notif ls", dim, v, lambda: names(dim, es), loose)
+    glob = any(c in f for c in "*?[")
+    d, sep, v = f.partition(":")
+    if sep:
+        v = lf.norm(v)
+        if d in ("class", "board"):
+            return d, lf.norm(e[d]) in named(d, v, loose=True)
+        if d == "repo":
+            return d, lf.norm(e["repo"]) == v
+        if d == "state":
+            return d, e["state"].startswith(v)
+        if d == "mode":
+            return d, lf.norm(e["mode"]).startswith(v)
+        if d == "day":
+            return d, day(e).startswith(v)
+        return d, old(e, v)
+    if f in STATES:
+        return "state", e["state"] == f
+    if f == "sticky":
+        return "mode", e["mode"] == "sticky"
+    if not glob and named("class", lf.norm(f)):
+        return "class", lf.norm(e["class"]) in named("class", lf.norm(f))
+    if any(x["repo"] == f for x in es):
+        return "repo", e["repo"] == f
+    if not glob and named("board", lf.norm(f)):
+        return "board", lf.norm(e["board"]) in named("board", lf.norm(f))
+    return "session", fnmatch.fnmatchcase(e["session"], f)
+
+
+def keep(e, es, inc, exc):
+    return lf.matches(inc, lambda f: test(e, es, f)) and not any(
+        lf.matches([x], lambda f: test(e, es, f)) for x in exc)
+
+
+def cell(e, c):
+    v = str(e[c]).replace("\t", " ")
+    return v or "-"
+
+
+def show(sel, tsv):
+    if tsv:
+        for e in sel:
+            print("\t".join(cell(e, c) for c in COLS))
+        return
+    cols = shutil.get_terminal_size((80, 24)).columns
+    w = min(30, max([len(e["session"]) for e in sel] + [7]))
+    for st in STATES:
+        group = [e for e in sel if e["state"] == st]
+        if not group:
+            continue
+        print(f"# {st.upper()} ({len(group)})")
+        for e in group:
+            what = e["title"] + (" — " + e["message"] if e["message"]
+                                 else "")
+            ln = f"{ago(e):>4}  {e['class']:<7}  " \
+                 f"{e['session'][:w]:<{w}}  {what}"
+            print(ln[:cols])
+        print()
+
+
+def wrap(head, items):
+    """HEAD then ITEMS joined by ", ", wrapped at 80 columns under the
+    first item."""
+    lines, cur = [], head
+    for i, it in enumerate(items):
+        add = it + ("" if i == len(items) - 1 else ",")
+        if cur.strip() and len(cur) + 1 + len(add) > 80:
+            lines.append(cur)
+            cur = " " * len(head) + add
+        else:
+            cur += ("" if cur.endswith(" ") else " ") + add
+    return lines + [cur]
+
+
+def counts(sel, tsv, dims):
+    by = {st: {d: {} for d in dims} for st in STATES}
+    for e in sel:
+        for d in dims:
+            v = day(e) if d == "day" else e[d]
+            b = by[e["state"]][d]
+            b[v] = b.get(v, 0) + 1
+    for st in STATES:
+        for d in dims:
+            by[st][d] = sorted(by[st][d].items(), reverse=True) \
+                if d == "day" else sorted(by[st][d].items(),
+                                          key=lambda x: (-x[1], x[0]))
+    if tsv:
+        for st in STATES:
+            for d in dims:
+                for v, c in by[st][d]:
+                    print(f"{st}\t{d}\t{v}\t{c}")
+        return
+    w = len(str(len(sel)))
+    for st in STATES:
+        n = sum(1 for e in sel if e["state"] == st)
+        line = f"{st:<7} {n:>{w}}"
+        if "repo" in dims and by[st]["repo"]:
+            line += "  (" + ", ".join(
+                f"{r} {c}" for r, c in by[st]["repo"]) + ")"
+        print(line)
+        for d in dims:
+            if d != "repo" and by[st][d]:
+                print("\n".join(wrap(f"  {d}  ", [
+                    f"{v} {c}" for v, c in by[st][d]])))
+
+
+def main(argv):
+    dims, rest, i = DIMS[:3], [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--by" or a.startswith("--by="):
+            v = a[5:] if "=" in a else (argv[i + 1] if i + 1 < len(argv)
+                                        else "")
+            i += 1 if "=" in a else 2
+            dims = [d for d in DIMS if d in v.split(",")]
+            if not dims or set(v.split(",")) - set(DIMS):
+                print("notif wc: --by takes " + ",".join(DIMS),
+                      file=sys.stderr)
+                return 2
+            continue
+        rest.append(a)
+        i += 1
+    flags = {a for a in rest if a.startswith("--")}
+    known = {"--wc", "--tsv", "--refs", "--view", "--help"}
+    if flags - known or "--help" in flags or rest[:1] == ["help"]:
+        print(__doc__, file=sys.stderr)
+        return 0 if flags <= known else 2
+    inc, exc = lf.split([a for a in rest if not a.startswith("--")])
+    inc, _, bad = lf.expand(inc, FILTER_DIMS)
+    xs = []
+    for x in exc:
+        o, _, b = lf.expand([x], FILTER_DIMS)
+        bad = bad or b
+        xs.append(o[0])
+    if bad:
+        print(f"notif ls: {bad}: filter by "
+              + ", ".join(d + ":" for d in FILTER_DIMS), file=sys.stderr)
+        return 2
+    for f in inc + xs:
+        if f.startswith("age:") and not AGE.fullmatch(f[4:]):
+            print(f"notif ls: {f}: age takes >1h, <30m, 2d (s m h d w)",
+                  file=sys.stderr)
+            return 2
+    piped = lf.piped_refs()
+    es = read(INBOX, "pending") + read(INBOX + ".recent", "recent")
+    place(es)
+    sel = [e for e in es if keep(e, es, inc, xs)
+           and (piped is None or e["unit"] in piped)]
+    if "--refs" in flags or ("--tsv" not in flags and "--view" not in flags
+                             and not sys.stdout.isatty()):
+        for r in dict.fromkeys(e["unit"] for e in sel if e["unit"] != "-"):
+            print(r)
+        return 0
+    if "--wc" in flags:
+        counts(sel, "--tsv" in flags, dims)
+    else:
+        show(sel, "--tsv" in flags)
+    return 0
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    sys.exit(main(sys.argv[1:]))
