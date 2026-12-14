@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+# wd-alias: shibl
+# wd-help: who gave the ship word, and what blocks each unit now
+"""wd shipblocked (shibl) — for each unit: who gave the ship word,
+and what blocks it right now. Deterministic: transcripts, the board's
+files, git and one GitHub query per open PR; no LLM.
+
+  wd shipblocked [REF...] [--tsv] [--offline]
+  wt ls board:SHIPPING | wd shibl
+
+Refs from args, else a piped stdin (one per line), else every
+SHIPPING row (`wt ls board:SHIPPING`). Refs are opaque: each is
+resolved through `wt ref`; one it can't place is its stderr line and
+exit 1, the others still print. One block per unit, under 80
+columns; --tsv: ref giver when evidence blockers (blockers
+`; `-joined). --offline: no GitHub.
+
+Ship word (the latest of the first kind found):
+  jrb           he said it in the unit's chat: `/shipp`, `/ship-tomorrow`
+                typed or as a command, or words ("ship it", "you can
+                ship"), not a question or a negation
+  jrb via X     in a related chat X (its head, or a session whose tell
+                named the word) his words name this ticket or PR
+  relayed by X  a tell from X carries the word ("ship word, verbatim",
+                "gave the ship word"); `jrb via X` when it names him
+  <login>       a colleague's approving review on the PR
+  agent         no word, but the agent shipped it itself (a ship tool,
+                `gh pr merge`, `wt sh`, `wt w8 --on merge`), as the
+                rd skill or a repo's self-merge rule allows
+  unknown       none of these, with why (e.g. the word was only asked
+                for)
+The `rd` Linear label is not a ship word (design-right only); its
+tell is not read as one.
+
+Blockers: no PR, PR closed; draft, CI red (the jobs) or pending,
+conflicts, behind base, changes requested, review required, unresolved
+threads, a do-not-merge label; uncommitted or unpushed work, worktree
+gone; wt quiet, wt w8, wt rb, wt sz; the agent idle or not running.
+A merged PR blocks nothing.
+"""
+
+import glob
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import textwrap
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+HOME = os.path.expanduser("~")
+CFG = os.environ.get("LOCAL_CONFIG") or os.path.join(
+    HOME, ".config/jrasmusbm")
+CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(
+    HOME, ".claude")
+BOARDS = os.path.join(CFG, "worktrees")
+COLS = ["status", "session", "repo", "branch", "agent", "idle", "board",
+        "head", "pr", "why", "path"]
+OWNER = re.compile(r"\b(Rasmus|jrb)\b")
+SLASH = re.compile(r"(?<![\w/-])/(shipp|ship-tomorrow)\b(.*)", re.S)
+CMD = re.compile(r"<command-name>/(shipp|ship-tomorrow)</command-name>"
+                 r"(?:.*?<command-args>(.*?)</command-args>)?", re.S)
+WORDS = re.compile(r"\b(ship it|ship this|can ship|go ahead and ship|"
+                   r"ship (?:it )?(?:when|once) green|ship(?:ping)? "
+                   r"(?:it )?tomorrow)\b", re.I)
+NEG = re.compile(r"\b(don'?t|do not|not|never|no|before|until)\b"
+                 r"[^.!?\n]{0,25}\bship", re.I)
+TELL = re.compile(r'<cross-session-message from="([^"]*)">\s*(.*?)'
+                  r"(?:</cross-session-message>|$)", re.S)
+TELL_POS = re.compile(r"ship word[^.\n]{0,40}\b(verbatim|stands|given)\b|"
+                      r"\bgave (the|his|their|a) ship word|"
+                      r"\bship word (from|by)\b|\bshipp?\b word\W+(?:is )?"
+                      r"(?:given|in)\b", re.I)
+TELL_NEG = re.compile(r"\bno (explicit )?ship word|wait\w* (on|for)"
+                      r"[^.\n]{0,50}ship word|ship word[^.\n]{0,20}"
+                      r"(pending|not yet)|\bask\w*[^.\n]{0,50}ship word",
+                      re.I)
+SENDER = re.compile(r"^\W*(?:FYI )?(?:from|From) ([a-z]+-\d+[\w-]*)|"
+                    r"^\W*(Head)\b")
+BASH_SHIP = re.compile(r"\bgh pr merge\b|\bwt sh\b(?![\w-])|"
+                       r"\bwt w8 --on merge\b")
+NOMERGE = re.compile(r"do.?not.?merge|\bwip\b|\bhold\b", re.I)
+
+
+def run(cmd, cwd=None, inp=None, timeout=60):
+    try:
+        p = subprocess.run(cmd, cwd=cwd, input=inp, capture_output=True,
+                           text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, "", ""
+    return p.returncode, p.stdout, p.stderr
+
+
+def rows(path):
+    try:
+        with open(path) as f:
+            return [ln.rstrip("\n").split("\t") for ln in f if ln.strip()]
+    except OSError:
+        return []
+
+
+def ts(s):
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return 0
+
+
+def when(t):
+    return datetime.fromtimestamp(t).strftime("%m-%d %H:%M") if t else "-"
+
+
+def short(s, n=70):
+    s = " ".join(s.split())
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def resolve(refs):
+    """[(ref, row-dict or None)] via `wt ref`, refs on its stdin. A
+    failed ref is the one its stderr line names, verbatim."""
+    rc, out, err = run(["wt", "ref"], inp="\n".join(refs) + "\n")
+    bad = set()
+    for ln in err.splitlines():
+        for r in refs:
+            if ln.startswith(f"wt ref: {r}: "):
+                bad.add(r)
+        if ln.strip():
+            print(ln, file=sys.stderr)
+    good = iter(out.splitlines())
+    res = []
+    for r in refs:
+        u = None
+        if r not in bad:
+            ln = next(good, None)
+            if ln is not None:
+                u = dict(zip(COLS, ln.split("\t")))
+        res.append((r, u))
+    return res, rc != 0 or bool(bad)
+
+
+def tdir(path):
+    return os.path.join(CLAUDE, "projects", re.sub("[^A-Za-z0-9]", "-",
+                                                   path))
+
+
+def transcripts(path):
+    return sorted(glob.glob(os.path.join(tdir(path), "*.jsonl")),
+                  key=os.path.getmtime)
+
+
+def grep(files, first, second):
+    """Lines of FILES matching FIRST, then SECOND (rg; the files run to
+    hundreds of MB, so json is parsed only for these)."""
+    if not files:
+        return []
+    if shutil.which("rg"):
+        a = subprocess.Popen(["rg", "-N", "--no-filename", "-e", first,
+                              "--", *files], stdout=subprocess.PIPE)
+        b = subprocess.run(["rg", "-N", "-e", second], stdin=a.stdout,
+                           capture_output=True, text=True)
+        a.stdout.close()
+        a.wait()
+        return b.stdout.splitlines()
+    f1, f2 = re.compile(first), re.compile(second)
+    out = []
+    for f in files:
+        with open(f, errors="replace") as fh:
+            out += [ln for ln in fh if f1.search(ln) and f2.search(ln)]
+    return out
+
+
+def text_of(e):
+    c = (e.get("message") or {}).get("content")
+    if isinstance(c, str):
+        return c
+    return "\n".join(b.get("text", "") for b in c or []
+                     if isinstance(b, dict) and b.get("type") == "text")
+
+
+def entries(files):
+    """(kind, t, payload) of the ship-related entries: human words,
+    tells, the agent's ship acts."""
+    out = []
+    pat = r'"kind":"human"|cross-session-message|"type":"tool_use"'
+    for ln in grep(files, pat, r"(?i)ship|gh pr merge|wt sh|wt w8 --on m|"
+                               r'"skill":"rd"'):
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        t = ts(e.get("timestamp"))
+        if e.get("type") == "user":
+            txt = text_of(e)
+            if (e.get("origin") or {}).get("kind") == "human" and \
+                    not e.get("isMeta"):
+                w = human_word(txt)
+                if w:
+                    out.append(("human", t, w))
+            for frm, body in TELL.findall(txt):
+                out.append(("tell", t, (frm, body)))
+        elif e.get("type") == "assistant":
+            for b in (e.get("message") or {}).get("content") or []:
+                if not isinstance(b, dict) or b.get("type") != "tool_use":
+                    continue
+                n, i = b.get("name", ""), b.get("input") or {}
+                if n == "Skill" and i.get("skill") in (
+                        "shipp", "ship-tomorrow", "rd"):
+                    out.append(("skill", t, i["skill"]))
+                elif n == "Bash" and BASH_SHIP.search(i.get("command", "")):
+                    out.append(("act", t, BASH_SHIP.search(
+                        i["command"]).group(0)))
+                elif "ship" in n.lower() and "status" not in n.lower():
+                    out.append(("act", t, n.split("__")[-1]))
+    return sorted(out, key=lambda x: x[1])
+
+
+def human_word(txt):
+    """(evidence, args) for a ship word in his message, else None."""
+    m = CMD.search(txt)
+    if m:
+        a = (m.group(2) or "").strip()
+        return (f"/{m.group(1)} {short(a, 40)}".strip(), a)
+    if txt.lstrip().startswith("<"):
+        return None
+    for s in re.split(r"(?<=[.!?\n])\s+", txt):
+        if s.rstrip().endswith("?") or NEG.search(s):
+            continue
+        m = SLASH.search(s)
+        if m:
+            return (f'"{short(s, 50)}"', m.group(2))
+        if WORDS.search(s):
+            return (f'"{short(s, 50)}"', s)
+    return None
+
+
+def names_unit(s, u):
+    """Whether S names the unit's ticket (ABC-123 or its number) or
+    PR."""
+    tk = re.search(r"(?:^|/)([a-z]+)-(\d+)(?:-|$)", u["branch"], re.I) \
+        or re.search(r"^([a-z]+)-(\d+)(?:-|$)", u["session"], re.I)
+    pr = re.match(r"#(\d+)", u["pr"])
+    nums = ([tk.group(2)] if tk else []) + ([pr.group(1)] if pr else [])
+    return any(re.search(rf"(?<!\d){n}(?!\d)", s or "") for n in nums)
+
+
+def sibling(u, slug):
+    """Worktree path of SLUG next to the unit's (a head, a sender)."""
+    if "/.worktrees/" not in u["path"]:
+        return None
+    base = u["path"].split("/.worktrees/")[0] + "/.worktrees/"
+    hits = sorted(glob.glob(base + slug + "*"))
+    if os.path.isdir(base + slug) or not hits:
+        return base + slug
+    return hits[0]
+
+
+def word(u, gh):
+    """(giver, when, evidence)."""
+    ev = entries(transcripts(u["path"]))
+    if not transcripts(u["path"]):
+        reason = "no transcript for this worktree"
+    else:
+        reason = "no ship word in its chats"
+    human = [e for e in ev if e[0] == "human"]
+    if human:
+        _, t, (w, _) = human[-1]
+        return "jrb", t, f"{w} in this chat"
+    tells, asked, related = [], [], []
+    for _, t, (frm, body) in [e for e in ev if e[0] == "tell"]:
+        m = SENDER.search(body)
+        snd = (m.group(1) or "head") if m else "an agent"
+        if TELL_NEG.search(body):
+            asked.append((t, snd))
+            related.append(snd)
+        elif TELL_POS.search(body) or re.search(r"/shipp?\b", body):
+            tells.append((t, snd, body))
+            related.append(snd)
+    if u["head"].startswith("child:"):
+        related.insert(0, u["head"][6:])
+    for snd in dict.fromkeys(related):
+        p = sibling(u, snd) if snd != "head" else (
+            sibling(u, u["head"][6:]) if u["head"].startswith("child:")
+            else None)
+        if not p or p == u["path"]:
+            continue
+        hits = [e for e in entries(transcripts(p))
+                if e[0] == "human" and names_unit(e[2][1], u)]
+        if hits:
+            _, t, (w, _) = hits[-1]
+            return f"jrb via {os.path.basename(p)}", t, w
+    if tells:
+        t, snd, body = tells[-1]
+        v = re.search(r"verbatim:?\s*(.*)", body, re.S | re.I)
+        q = short(v.group(1) if v else body, 60)
+        who = "jrb via" if OWNER.search(body) else "relayed by"
+        return f"{who} {snd}", t, f"tell: {q}"
+    ok = [r for r in gh.get("reviews", []) if r["state"] == "APPROVED"]
+    if ok:
+        r = ok[-1]
+        return r["author"], ts(r["at"]), "approved the PR on GitHub"
+    acts = [e for e in ev if e[0] == "act"]
+    if acts:
+        _, t, a = acts[0]
+        rd = any(e[0] == "skill" and e[2] == "rd" and e[1] <= t
+                 for e in ev)
+        why = "after the rd skill" if rd else "no word found"
+        return "agent", t, f"shipped it itself ({a}), {why}"
+    if asked:
+        t, snd = asked[-1]
+        return "unknown", t, f"word only asked for (tell from {snd})"
+    return "unknown", 0, reason
+
+
+QUERY = """query($owner:String!,$name:String!,$n:Int!){viewer{login}
+repository(owner:$owner,name:$name){pullRequest(number:$n){state isDraft
+mergeable mergeStateStatus reviewDecision labels(first:20){nodes{name}}
+latestReviews(first:20){nodes{state submittedAt author{login}}}
+reviewThreads(first:100){nodes{isResolved}}
+commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){
+nodes{__typename ... on CheckRun{name conclusion status}
+... on StatusContext{context state}}}}}}}}}}"""
+
+
+def root_of(u):
+    return u["path"].split("/.worktrees/")[0]
+
+
+def github(u, offline):
+    """The open PR's state, {} when there is none to ask about."""
+    if offline:
+        return {}
+    root = root_of(u)
+    if not os.path.isdir(root):
+        return {}
+    m = re.match(r"#(\d+):(\w+)", u["pr"])
+    if not m and u["branch"] not in ("-", "(detached)"):
+        _, out, _ = run(["gh", "pr", "list", "--head", u["branch"],
+                         "--state", "all", "--json", "number,state",
+                         "--limit", "1"], cwd=root)
+        try:
+            p = json.loads(out)[0]
+            u["pr"] = f"#{p['number']}:{p['state'].lower()}"
+            m = re.match(r"#(\d+):(\w+)", u["pr"])
+        except (ValueError, IndexError, KeyError):
+            pass
+    if not m or m.group(2) != "open":
+        return {}
+    _, out, _ = run(["gh", "api", "graphql", "-F", "owner={owner}", "-F",
+                     "name={repo}", "-F", f"n={m.group(1)}", "-f",
+                     f"query={QUERY}"], cwd=root)
+    try:
+        d = json.loads(out)["data"]
+        p = d["repository"]["pullRequest"]
+    except (ValueError, KeyError, TypeError):
+        return {"error": True}
+    me = d["viewer"]["login"]
+    roll = (((p["commits"]["nodes"] or [{}])[0].get("commit") or {})
+            .get("statusCheckRollup") or {})
+    ctx = (roll.get("contexts") or {}).get("nodes") or []
+    red = sorted({c.get("name") or c.get("context") for c in ctx
+                  if c.get("conclusion") in ("FAILURE", "TIMED_OUT",
+                                             "CANCELLED", "STARTUP_FAILURE")
+                  or c.get("state") in ("FAILURE", "ERROR")})
+    pend = [c for c in ctx if c.get("status") in (
+        "QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED")
+        or c.get("state") in ("PENDING", "EXPECTED")]
+    return {
+        "draft": p["isDraft"], "mergeable": p["mergeable"],
+        "merge": p["mergeStateStatus"], "decision": p["reviewDecision"],
+        "labels": [x["name"] for x in p["labels"]["nodes"]],
+        "threads": sum(not x["isResolved"]
+                       for x in p["reviewThreads"]["nodes"]),
+        "red": red, "pending": len(pend), "checks": len(ctx),
+        "reviews": [{"state": r["state"], "at": r["submittedAt"],
+                     "author": (r["author"] or {}).get("login", "?")}
+                    for r in p["latestReviews"]["nodes"]
+                    if (r["author"] or {}).get("login") != me],
+    }
+
+
+def local(u):
+    p = u["path"]
+    if not os.path.isdir(p):
+        return ["worktree gone"]
+    out = []
+    _, st, _ = run(["git", "-C", p, "status", "--porcelain"])
+    if st.strip():
+        out.append("uncommitted changes")
+    rc, n, _ = run(["git", "-C", p, "rev-list", "--count", "@{u}..HEAD"])
+    if rc == 0 and n.strip() not in ("", "0"):
+        out.append(f"{n.strip()} commits unpushed")
+    return out
+
+
+def board_files(u):
+    slug = os.path.basename(u["path"])
+    out = []
+    for r in rows(os.path.join(BOARDS, u["repo"] + ".waiting")):
+        if r[0] == slug and len(r) > 3:
+            on = f" ({r[6]})" if len(r) > 6 and r[6] else ""
+            out.append(f"w8{on}: {short(r[3], 40)}, till "
+                       f"{r[2].replace('T', ' ')}")
+    for r in rows(os.path.join(BOARDS, u["repo"] + ".blocked")):
+        if r[0] == slug:
+            out.append("wt rb: " + next((x for x in r[2:] if x), "?"))
+    for r in rows(os.path.join(BOARDS, u["repo"] + ".snoozed")):
+        if r[0] == slug and len(r) > 2:
+            out.append("snoozed till " + r[2].replace("T", " "))
+    return out
+
+
+def blockers(u, gh):
+    st = u["pr"].split(":")[-1] if u["pr"] != "-" else ""
+    if st == "merged":
+        return []
+    out = []
+    if not st:
+        out.append("no PR")
+    elif st == "closed":
+        out.append("PR closed")
+    elif gh.get("error"):
+        out.append("PR state unknown (gh failed)")
+    elif gh:
+        if gh["draft"]:
+            out.append("draft")
+        if gh["red"]:
+            out.append("CI red: " + short(", ".join(gh["red"]), 50))
+        elif gh["pending"]:
+            out.append(f"CI pending ({gh['pending']}/{gh['checks']})")
+        if gh["mergeable"] == "CONFLICTING" or gh["merge"] == "DIRTY":
+            out.append("conflicts with base")
+        elif gh["merge"] == "BEHIND":
+            out.append("behind base")
+        if gh["decision"] == "CHANGES_REQUESTED":
+            out.append("changes requested")
+        elif gh["decision"] == "REVIEW_REQUIRED":
+            out.append("review required")
+        if gh["threads"]:
+            out.append(f"{gh['threads']} unresolved threads")
+        out += [f"label: {x}" for x in gh["labels"] if NOMERGE.search(x)]
+    out += local(u)
+    if "quiet" in u["why"].split(","):
+        out.append("wt quiet")
+    out += board_files(u)
+    if u["status"] == "idle":
+        out.append(f"agent idle {u['idle']}")
+    elif u["status"] in ("shell", "dormant", "stale"):
+        out.append(f"no agent running ({u['status']})")
+    return out
+
+
+def report(u, offline):
+    gh = github(u, offline)
+    return word(u, gh), blockers(u, gh)
+
+
+def block(r, u, w, bl):
+    head = f"{u['repo']} {u['session']}"
+    meta = " · ".join(x for x in (u["pr"].replace(":", " "), u["status"],
+                                  u["board"]) if x != "-")
+    lines = [short(head, 80), "  " + short(meta, 78)]
+    giver, t, ev = w
+    lines += textwrap.wrap(f"{giver}, {when(t)}: {ev}" if t else
+                           f"{giver}: {ev}", 80,
+                           initial_indent="  word:   ",
+                           subsequent_indent=" " * 10)
+    if not bl:
+        bl = ["none" + (" (merged)" if u["pr"].endswith("merged") else "")]
+    lines += textwrap.wrap("; ".join(bl), 80, initial_indent="  blocks: ",
+                           subsequent_indent=" " * 10)
+    return "\n".join(lines)
+
+
+def main(argv):
+    tsv = "--tsv" in argv
+    offline = "--offline" in argv
+    refs = [a for a in argv if not a.startswith("--")]
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__.strip())
+        return 0
+    m = os.fstat(0).st_mode
+    if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
+        refs = [r.strip() for r in sys.stdin if r.strip()]
+    if not refs:
+        _, out, _ = run(["wt", "ls", "board:SHIPPING", "--refs"])
+        refs = out.split()
+        if not refs:
+            print("wd shipblocked: nothing under SHIPPING", file=sys.stderr)
+            return 0
+    units, bad = resolve(refs)
+    live = [(r, u) for r, u in units if u]
+    with ThreadPoolExecutor(8) as ex:
+        res = list(ex.map(lambda x: report(x[1], offline), live))
+    for (r, u), (w, bl) in zip(live, res):
+        if tsv:
+            print("\t".join([r, w[0], when(w[1]), w[2],
+                             "; ".join(bl) or "-"]))
+        else:
+            print(block(r, u, w, bl) + "\n")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
