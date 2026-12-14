@@ -26,9 +26,13 @@ helps or hurts.
   happens in its child, built off base in its own worktree; head
   tells the child, or starts one with `wt` if none is live (`wt
   fix|feat` in a child makes head's child too, off base). Head's
-  own job shrinks to routing tells: landing on head and restacks
-  are code, and subagents in head are for judgment only, never for
-  a child's ticket.
+  job is routing tells: landing on head and restacks are code, and
+  head never runs an agent on a child's ticket or a restack.
+- Anything on head not owned by a live child disappears at the next
+  restack, so work reaches head only through a child and `head-status
+  land`. No hand-made "port" worktrees: a finished child that needs
+  a fix gets a temporary agent worktree (harness isolation), not
+  `wt`.
 - Head holds no follow-up of its own: each goes, in the same turn,
   to where code tracks it. A child's future step goes to that
   child (`wt rb '#N'` lifts on merge, or `wt w8 --on …`; the plan
@@ -50,6 +54,7 @@ helps or hurts.
   (queued on a per-head lock, fast-forward or replay, push, stack
   restart); no session pushes head by hand. A second bounce prints
   `hotspot`: the change likely can't ship alone (next bullet).
+  `land` refuses a commit whose subject names no ticket.
 - When a change can't ship alone (it needs another unshipped change,
   or half-exposes something), say so. Then ship them together, or
   ship one first.
@@ -88,8 +93,7 @@ has the full usage.
   child under WAITING ON YOU (asks, pings and OWNER REVIEW) and the
   board's sections (SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE,
   BLOCKED, SNOOZED, PAUSED), a stalled child marked `[stalled: why]`
-  at the top of its group; then ORPHANS, IN BASE, STILL ON HEAD,
-  HOTSPOT, and JUDGMENT DUE.
+  at the top of its group; then IN BASE, STILL ON HEAD, HOTSPOT.
 - Find X: `head-status <sel>` prints a card per match, batched.
   Selectors: a ticket (`ABC-12`, or a bare `12`), a group (`stalled`,
   `on-me`, `rd`, `rp`, `ra`, … as `wt` names the sections), `all`,
@@ -99,57 +103,17 @@ has the full usage.
   child whose commit owns what he commented on; tell that child.
 - The ship asks: `head-status on-me` lists them (`ship word?`). Bring him one
   line per child, `#PR (TICKET), what it does: what his try needs`.
-- Tokens are the cost: what's mechanical stays in code, and only
-  judgment reaches an agent, once a day. The code restack
-  (`head-status sync`, every minute) drops head's in-base commits
-  within a minute of a merge, replays the rest onto base, resets
-  head's worktree, pushes and restarts a running stack; it waits
-  while head is dirty or mid-git-operation, not on its session
-  (IN BASE, STILL ON HEAD says why). A push a pre-push hook stops
-  with a fix commit gets one more push, the fix folded into the
-  commit it formats (never an orphan); one still refused shows as
-  NOT PUSHED and sync retries it every minute. A restack conflict
-  is the owning child's, never head's: the code leaves head alone,
-  retries it with rerere, and tells (once) the live child whose
-  ticket the commit names to rebase its own branch onto base with
-  rerere on and resolve it, never reporting back to head (a
-  conflict that doesn't reproduce goes on its doc's `Open:`, for
-  him); the next minute's restack replays that recorded resolution
-  (IN BASE, STILL ON HEAD names who it waits on). No live child:
-  the commit is an orphan, under ORPHANS.
-- ORPHANS are head commits with no ship path (no ticket, or one with
-  no live child and no open PR; in-base ones the code restack
-  drops). HOTSPOT: a child bounced twice landing, overlapping the
-  tickets it names. JUDGMENT DUE (orphans or a hotspot, the first
-  catch-up of the day) means spawn the subagents its arrow names
-  that turn, in parallel, unasked: orphans → the orphan one; a
-  hotspot → the restack one (say ship together or one first).
-  In-base commits and restack conflicts never start one: the code
-  drops the first and the owning child resolves the second.
-  Once the orphan one gives a conflicting orphan an owner, that
-  child's flow resolves it. Per orphan the orphan one drops
-  it (dead), hands it to the live child whose area it is (brief
-  that child), or starts a new child for it. It returns
-  `<sha> drop|<ticket>` lines; the restack applies them (drop, or
-  reword the subject to name the ticket).
-- The restack subagent starts only for a hotspot or
-  orphan lines the orphan one returned to apply; it needs nothing
-  from him:
-  1. First `head-status restack`: the code drops in-base commits and
-     replays the rest. Only when orphan lines remain does the agent
-     work by hand: in its own worktree, on a side branch
-     `<head>-restack` off head's restacked tip, apply them, never a
-     full rebase of what the code already did. The result must load and
-     its tests pass (the files it touched).
-  2. Report the sha and the head tip it was built on. `land`
-     refuses a restack branch (not a child; it would replay
-     merge-base..sha), so the head session moves head: tip unchanged
-     → `git reset --hard <sha>`, `git push
-     --force-with-lease=<head>:<old tip>`, `dev down; dev up
-     --tunnel`; tip moved → the restack agent picks the new commits
-     on first.
-  A restack drops commits, never a child. A child leaves
-  head-status only on `wt done` / `wt cancel`.
+- Restacks are code, never head's: `head-status sync` (every
+  minute) drops head's in-base commits and its orphans (a commit
+  naming no ticket, or a ticket with no live child), replays the
+  rest, resets head's worktree, pushes and restarts a running stack.
+  Each drop stays reachable under `refs/restack/<head>/` (with the
+  pre-restack tip) and the log names it. A restack conflict is the
+  owning child's: the code leaves head alone and tells that child,
+  which resolves it in its own branch. Head takes no turn for any
+  of it.
+- HOTSPOT: a child bounced twice landing, overlapping the tickets
+  it names; that child says ship together or one first.
 - M-w on head shows `head-status --full all` as a launchd job last
   wrote it (every minute), then head's doc. `*` on a ticket in the
   overview jumps to its card.
@@ -184,7 +148,7 @@ the inbox workstream, configured in the overlay).
   lands on head, then `WT_NO_ATTACH=1 wt fix|feat <child ticket
   url>` in head's worktree: the child starts off base, its kickoff
   names `head-child`, and it builds, lands and ships from there. A
-  head commit naming only the parent has no ship path: it looks
-  shipped to anyone trying head, and never reaches prod. A ship
+  head commit naming only the parent has no ship path: the next
+  restack drops it. A ship
   branch never names the parent: ship hooks move the ticket the
   branch names.

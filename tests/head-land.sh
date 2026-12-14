@@ -4,7 +4,8 @@
 # fast-forwards head, replays a pick prepared on an older tip, bounces
 # a conflict with head's tip and the files (the second bounce names
 # the overlapping tickets, and the overview shows a HOTSPOT), refuses
-# a dirty head worktree, and queues two lands on one lock. Temp repo,
+# a commit naming no ticket or a ticket no live child owns, and a
+# dirty head worktree, and queues two lands on one lock. Temp repo,
 # HOME and LOCAL_CONFIG; no origin remote until the push checks (a
 # local bare one, gh faked): a pre-push hook's fix commit is folded
 # into head's tip and gets one more push, one already on head counts as
@@ -56,6 +57,22 @@ check 'a pick off head tip fast-forwards head' \
 check 'it prints the landed sha' 'grep -q "^landed " "$_t/out"'
 check 'head worktree is reset to it' 'test "$(cat "$_h/a.txt")" = alpha'
 
+child abc-9-bare n.txt 'n' 'wip: no ticket here'
+_was="$(tip)"
+land abc-9-bare; _rc=$?
+check 'a commit naming no ticket is refused and head left alone' \
+  'test $_rc -ne 0 && test "$(tip)" = "$_was" &&
+   grep -q "no ticket in .*wip: no ticket here" "$_t/err"'
+sed -i '' '/^abc-9-bare	/d' "$LOCAL_CONFIG/worktrees/app.children"
+
+child abc-10-other o.txt 'o' 'feat(other): a ticket nobody holds (QRS-1)'
+_was="$(tip)"
+land abc-10-other; _rc=$?
+check 'a commit naming a ticket no live child owns is refused' \
+  'test $_rc -ne 0 && test "$(tip)" = "$_was" &&
+   grep -q "no live child owns QRS-1: the restack would drop it" "$_t/err"'
+sed -i '' '/^abc-10-other	/d' "$LOCAL_CONFIG/worktrees/app.children"
+
 child abc-3-beta b.txt 'beta' 'feat(beta): add b (ABC-3)'
 land abc-3-beta
 check 'a pick off an older tip replays onto head' \
@@ -75,9 +92,9 @@ land abc-4-gamma
 check 'the second bounce names the overlapping ticket' \
   'grep -q "hotspot: .*overlaps ABC-2" "$_t/err"'
 (cd "$_h" && head-status) > "$_t/ov"
-check 'the overview shows the hotspot and cues the agents' \
+check 'the overview shows the hotspot, no agent cue' \
   'grep -q "^HOTSPOT ABC-4: bounced 2× landing, overlaps ABC-2" "$_t/ov" &&
-   grep -q "^JUDGMENT DUE: .*1 hotspots → .*restack subagent" "$_t/ov"'
+   ! grep -q "^JUDGMENT DUE" "$_t/ov"'
 
 echo dirty > "$_h/a.txt"
 child abc-5-delta d.txt 'delta' 'feat(delta): add d (ABC-5)'
@@ -140,9 +157,8 @@ echo 'formatted' > "$_h/w.txt"
 git -C "$_h" commit -q --no-verify -am "style: prettier (pre-push)"
 git -C "$_h" push -q --no-verify origin feat/me/abc-1-head
 (cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
-check 'a hook fix on head is no orphan and the overview names it' \
-  '! grep -q "^ORPHANS" "$_t/ov" && ! grep -q "^JUDGMENT DUE" "$_t/ov" &&
-   grep -q "^HOOK FIXES ON HEAD: 1 pre-push commits" "$_t/ov"'
+check 'a hook fix on head: the overview names it' \
+  'grep -q "^HOOK FIXES ON HEAD: 1 pre-push commits" "$_t/ov"'
 (cd "$_h" && head-status restack)
 check 'the restack folds it into the commit before, keeps the rest, pushes' \
   'test "$(git -C "$_h" log -1 --format=%s)" = "feat(zeta): add w (ABC-7)" &&

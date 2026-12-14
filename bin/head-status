@@ -12,15 +12,20 @@
                                  (a child with no unit: stderr)
   head-status sync               write `--full all` of every head to
                                  its M-w cache, then restack each head
-                                 with in-base commits, hook fixes or
-                                 an owed push (launchd
-                                 com.jrasmusbm.head-status-sync, every
-                                 minute)
-  head-status restack            drop head's in-base commits and
-                                 replay the rest onto base in memory,
-                                 a pre-push hook's fix commit folded
-                                 into the commit before it (only
-                                 fixes: onto head's own base)
+                                 (launchd com.jrasmusbm.head-status-
+                                 sync, every minute)
+  head-status restack            when head has in-base commits,
+                                 orphans, hook fixes or an owed push:
+                                 drop the in-base commits and the
+                                 orphans (a commit not in base naming
+                                 no ticket, or a ticket with no live
+                                 child and no open PR; none while gh
+                                 gives no PR list) and replay the rest
+                                 in memory onto base, or onto the
+                                 merge-base when only orphans go, a
+                                 pre-push hook's fix commit folded
+                                 into the commit before it (it counts
+                                 as that one, never an orphan)
                                  (merge-tree; a conflict retried in a
                                  scratch worktree with rerere, which
                                  applies a resolution recorded
@@ -38,19 +43,27 @@
                                  head's tip; a failed push is
                                  retried every minute, NOT PUSHED
                                  until it goes through), and `dev
-                                 restart` its
-                                 running stack. A conflict leaves head
+                                 restart` its running stack. Dropped
+                                 orphans stay reachable, undoable:
+                                 refs/restack/<head>/before (the old
+                                 tip) and refs/restack/<head>/<sha>
+                                 each, logged as `head-status restack
+                                 <head>: dropped <shas> (refs/restack/
+                                 <head>/)`. A conflict leaves head
                                  alone and tells, once, the live child
                                  whose ticket the commit names to
                                  rebase its branch onto base with
                                  rerere on and resolve it: the next
                                  minute's restack replays that
-                                 resolution. No live child: the commit
-                                 is an orphan (ORPHANS). IN BASE,
-                                 STILL ON HEAD says which it waits on.
+                                 resolution; a failed tell retries
+                                 next minute. IN BASE, STILL ON HEAD
+                                 says which it waits on.
   head-status land <sha>         run in a child: land <sha>, prepared
                                  on a branch off head's tip, onto
-                                 head. Fast-forward, else replay its
+                                 head. Refuses a commit whose subject
+                                 names no ticket, or a ticket no live
+                                 child owns (the restack would drop
+                                 it). Fast-forward, else replay its
                                  commits onto head's current tip in
                                  memory, then move head as restack
                                  does. Queued: one per-head lock,
@@ -66,7 +79,7 @@
 Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
                    that number (two match: error naming both)
-  stalled (any group), on-me, orphans, or a board section as `wt` names it:
+  stalled (any group), on-me, or a board section as `wt` names it:
   in-progress (ip), owner-review (rd), shipping, prod-review (rp),
   to-announce (ra), blocked (rb), snoozed (sz), paused     a group
   all              every live child, in overview order
@@ -77,22 +90,14 @@ Selectors, comma-joined or as separate args, mean "any of":
 Overview groups, in order: WAITING ON YOU (asks, a child's ping,
 and OWNER REVIEW, the ship word's wait), then the board sections
 SHIPPING (with its date when snoozed to ship then), IN PROGRESS,
-PROD REVIEW, TO ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then ORPHANS
-(head commits not in base with no live ship path: no ticket, or a
-ticket with no live child and no open PR); then IN BASE, STILL ON
-HEAD (commits base has, with the code restack's state: on a conflict,
-the child it told or the orphan it waits on); HOOK FIXES ON HEAD,
-pre-push hook commits the restack folds (they count as the ticket of
-the commit before them, never an orphan); NOT PUSHED while
-origin's head is behind head's tip, with why the last push failed;
-HOTSPOT per child that bounced
-twice landing; REPORTS, children's tells to head not yet shown; then
-JUDGMENT DUE, the only cue for agents: orphans
-(→ orphan subagent), a hotspot (→ restack subagent; a restack
-conflict is its child's, never one), shown until the day's
-first overview outside `sync` (a .due-<head> stamp), so judgment
-waits for the morning's catch-up. A child stays listed
-until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
+PROD REVIEW, TO ANNOUNCE, BLOCKED, SNOOZED, PAUSED; then IN BASE,
+STILL ON HEAD (commits base has, with the code restack's state: on a
+conflict, the child it told); HOOK FIXES ON HEAD, pre-push hook
+commits the restack folds; NOT PUSHED while origin's head is behind
+head's tip, with why the last push failed; HOTSPOT per child that
+bounced twice landing; REPORTS, children's tells to head not yet
+shown. Orphans get no line: the restack drops them. A child stays
+listed until `wt done`/`wt cancel`. One line per child: ticket, PR, state,
 time in state, `[stalled: why]` past a stall limit (stalled rows lead
 their group; the `stalled` selector picks them), what it does.
 
@@ -250,6 +255,14 @@ def ticket_of(text):
     return m.group(0).upper() if m else None
 
 
+def fold_tickets(commits):
+    """A pre-push hook's fix commit takes the ticket of the commit
+    before it: it is part of that one."""
+    for p, c in zip(commits, commits[1:]):
+        if HOOK_FIX.search(c['subj']):
+            c['fold'], c['ticket'] = True, p['ticket']
+
+
 def tnum(t):
     return int(t.rsplit('-', 1)[1])
 
@@ -351,9 +364,7 @@ def compute_git_state(hpath, base, repo, head):
                         'subj': subj, 'ticket': ticket_of(subj),
                         'area': m.group(1).lower() if m else None,
                         'left': 0})
-    for p, c in zip(commits, commits[1:]):
-        if HOOK_FIX.search(c['subj']):
-            c['fold'], c['ticket'] = True, p['ticket']
+    fold_tickets(commits)
     fn = cache_path(repo, f'.commits-{head}.json')
     try:
         kept = json.load(open(fn))
@@ -429,14 +440,15 @@ def gh_repo(root):
     return m.group(1) if m else ''
 
 
-def prs(root, since):
+def prs(root, since, strict=False):
     """My PRs, open ones with CI counts, closed ones updated since
     <since>: one GraphQL request, its searches split by date to stay
     under 100. A closed PR doesn't change, so they are kept in
     .prs.json next to the M-w caches, and only those closed since the
     last run (a day's margin) are asked for again. Open ones are kept
     too: outside `sync`, a .prs.json under PRS_AGE old (sync refreshes
-    it every minute) answers without asking gh (~2s)."""
+    it every minute) answers without asking gh (~2s). strict: None
+    when gh gives no answer, not the closed ones kept."""
     repo = gh_repo(root)
     if not repo:
         return []
@@ -473,7 +485,7 @@ def prs(root, since):
         data = json.loads(out)['data']
     except (ValueError, KeyError, TypeError):
         print('head-status: gh gave no PRs', file=sys.stderr)
-        return list(kept['prs'].values())
+        return None if strict else list(kept['prs'].values())
     res = []
     for k, v in data.items():
         if v['issueCount'] > len(v['nodes']):
@@ -773,14 +785,76 @@ def what_of(ch):
     return ch['subj'] or ch['slug']
 
 
+# --- ship paths -------------------------------------------------------
+
+def head_since(hpath, base):
+    """When head's oldest commit not in base was made: the PR list's
+    start, so every caller shares one .prs.json."""
+    return min(map(int, sh('git', '-C', hpath, 'log', '--format=%at',
+                           f'{base}..HEAD').split() or [NOW - 14 * D]))
+
+
+def name_tickets(commits, allprs):
+    """Fill in the ticket of a commit whose subject lost it from its
+    PR's title (a hook fix then takes it too): ticket -> its commits."""
+    by_title = ticket_by_title(allprs)
+    for c in commits:
+        c['ticket'] = c['ticket'] or by_title.get(bare(c['subj']))
+    fold_tickets(commits)
+    bytk = {}
+    for c in commits:
+        bytk.setdefault(c['ticket'], []).append(c)
+    return bytk
+
+
+def live_children(head, kids, bd, reg, tickets):
+    """(ticket -> its live child's slug, ticket -> (slug, done|canceled)
+    of a closed one). Live: a child of head not `wt done`/`wt cancel`
+    (or back on the board), or a board worktree named for a ticket in
+    <tickets> (not a port, not head)."""
+    def closed(slug):
+        r = reg.get(slug, [])
+        return len(r) > 4 and r[4] in ('Done', 'Canceled') \
+            and slug not in bd
+
+    children, ended = {}, {}
+    for slug in kids:
+        t = ticket_of(slug)
+        if t and not closed(slug):
+            children.setdefault(t, slug)
+        elif t:
+            ended[t] = (slug, reg[slug][4].lower())
+    for t in tickets:
+        if t and t not in children and t != ticket_of(head):
+            pre = t.lower() + '-'
+            m = next((b for b, (s, full) in bd.items()
+                      if b.startswith(pre) and b != head
+                      and not full.startswith('port/')), None)
+            if m:
+                children[t] = m
+    return children, ended
+
+
+def orphans_of(bytk, children, allprs):
+    """Head commits not in base with no ship path: no ticket, or a
+    ticket with no live child and no open PR."""
+    bypr = pr_by_ticket(allprs, set(children.values()))
+    out = []
+    for t, cs in bytk.items():
+        pr = bypr.get(t) if t else None
+        if t in children or t and pr and pr['state'] == 'OPEN':
+            continue
+        out += [c for c in cs if not c['inbase']]
+    return out
+
+
 # --- main -------------------------------------------------------------
 
 def collect():
     root, repo, head, base, kids = locate()
     hpath = os.path.join(root, '.worktrees', head)
     with cf.ThreadPoolExecutor(8) as ex:
-        since = min(map(int, sh('git', '-C', hpath, 'log', '--format=%at',
-                                 f'{base}..HEAD').split() or [NOW - 14 * D]))
+        since = head_since(hpath, base)
         gfut = ex.submit(git_state, hpath, base, repo, head)
         pfut = ex.submit(prs, root, since)
         bd = board(repo)
@@ -791,34 +865,10 @@ def collect():
                                              repo + '.pings'))
                  if len(r) > 5 and r[1] == head and r[2].isdigit()]
         rseen = int(read(cache_path(repo, f'.reports-{head}')) or 0)
-        def closed(slug):
-            r = reg.get(slug, [])
-            return len(r) > 4 and r[4] in ('Done', 'Canceled') \
-                and slug not in bd
-
-        children, ended = {}, {}
-        for slug in kids:
-            t = ticket_of(slug)
-            if t and not closed(slug):
-                children.setdefault(t, slug)
-            elif t:
-                ended[t] = (slug, reg[slug][4].lower())
         commits = gfut.result()
         allprs = pfut.result()
-        by_title = ticket_by_title(allprs)
-        for c in commits:
-            c['ticket'] = c['ticket'] or by_title.get(bare(c['subj']))
-        bytk = {}
-        for c in commits:
-            bytk.setdefault(c['ticket'], []).append(c)
-        for t in bytk:
-            if t and t not in children and t != ticket_of(head):
-                pre = t.lower() + '-'
-                m = next((b for b, (s, full) in bd.items()
-                          if b.startswith(pre) and b != head
-                          and not full.startswith('port/')), None)
-                if m:
-                    children[t] = m
+        bytk = name_tickets(commits, allprs)
+        children, ended = live_children(head, kids, bd, reg, bytk)
         chs = {}
         for t, slug in children.items():
             path = os.path.join(root, '.worktrees', slug)
@@ -863,23 +913,10 @@ def collect():
         c['pr'] = bypr.get(t)
         c['group'], c['state'], c['for'], c['stall'], c['why'] = \
             judge(c)
-    orphans, nochild = [], []
-    for t, cs in bytk.items():
-        if t in chs:
-            continue
-        out = [c for c in cs if not c['inbase']]
-        pr = bypr.get(t) if t else None
-        if not out:
-            continue
-        if t and pr and pr['state'] == 'OPEN':
-            nochild.append((t, pr, out))
-        else:
-            orphans.append((t, pr, out))
     return {'repo': repo, 'head': head, 'base': base, 'commits': commits,
             'chs': chs,
             'ended': {t: (os.path.join(root, '.worktrees', s), how)
                       for t, (s, how) in ended.items() if t not in chs},
-            'orphans': orphans, 'nochild': nochild,
             'inbase': sum(c['inbase'] for c in commits),
             'folds': sum(bool(c.get('fold')) for c in commits),
             'tip': sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip(),
@@ -948,34 +985,15 @@ def overview(st):
     print(f'{st["head"]}: {len(st["commits"])} commits on {st["base"]}, '
           f'{st["tickets"]} tickets, {len(chs)} live children')
     for g, rows, parked in layout(st):
-        extra = st['nochild'] if g == 'IN PROGRESS' else []
-        if not rows and not extra and not parked:
+        if not rows and not parked:
             continue
         print(g)
         for c in rows:
             print(row(c))
-        for t, pr, out in extra:
-            print(cut(f' {t:<9} #{pr["number"]:<5} {ci_state(pr)}, no '
-                      f'child, {len(out)} head commits  · {pr["title"]}'))
         for k, ts in parked.items():
             print(textwrap.fill(' '.join(ts), WIDTH,
                                 initial_indent=f' {k} ({len(ts)}): ',
                                 subsequent_indent='   '))
-    if st['orphans']:
-        print('ORPHANS (head commits not in base, no live ship path)')
-        for t, pr, out in sorted(st['orphans'], key=lambda o: o[0] or ''):
-            if t:
-                why = f'#{pr["number"]} {pr["state"].lower()}' if pr \
-                    else 'no PR'
-                print(cut(f' {t} ({why}): ' + ', '.join(
-                    c['short'] for c in out) + f'  {out[-1]["subj"]}'))
-            else:
-                seen = {}
-                for c in out:
-                    seen.setdefault(c['subj'], []).append(c['short'])
-                for s, shas in seen.items():
-                    n = f' ×{len(shas)}' if len(shas) > 1 else ''
-                    print(cut(f' {shas[0]}{n} {s}'))
     mark = st['mark'].split(' ', 2)
     if st['inbase']:
         why = mark[2] if mark[0] == 'conflict' and mark[1] == st['tip'] \
@@ -1008,18 +1026,6 @@ def overview(st):
         if not os.environ.get('HEAD_STATUS_SYNC'):
             write(cache_path(st['repo'], f'.reports-{st["head"]}'),
                   str(int(NOW)))
-    due = cache_path(st['repo'], f'.due-{st["head"]}')
-    today = time.strftime('%Y-%m-%d', time.localtime(NOW))
-    if (st['orphans'] or st['hotspots']) and read(due) < today:
-        hot = len(st['hotspots'])
-        who = ' and '.join(
-            n for n, on in (('orphan', st['orphans']),
-                            ('restack', hot)) if on)
-        print(f'JUDGMENT DUE: {len(st["orphans"])} orphans'
-              f'{f", {hot} hotspots" if hot else ""}'
-              f' → {who} subagent{"s" if " and " in who else ""}')
-        if not os.environ.get('HEAD_STATUS_SYNC'):
-            write(due, today)
 
 
 def card(st, c):
@@ -1109,8 +1115,6 @@ def select(st, sels):
         elif s.lower() in SEL_GROUPS:
             add(t for t, c in chs.items()
                 if c['group'] == SEL_GROUPS[s.lower()])
-        elif s.lower() == 'orphans':
-            add(t for t, _, _ in st['orphans'] if t)
         elif s.startswith('@'):
             a = s[1:].lower()
             add(t for t, c in chs.items()
@@ -1200,15 +1204,16 @@ def sync_one(root, slug):
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status children: {slug}: hook failed',
               file=sys.stderr)
-    if re.search(r'^(IN BASE, STILL ON HEAD|HOOK FIXES ON HEAD|NOT PUSHED'
-                 r'): ', out, re.M):
-        p = subprocess.run([sys.executable, os.path.abspath(__file__),
-                            'restack'],
-                           cwd=os.path.join(root, '.worktrees', slug),
-                           capture_output=True, text=True)
-        if p.returncode:
-            print(f'head-status restack: {slug}: {p.stderr.strip()}',
-                  file=sys.stderr)
+    # Restack decides itself: orphans have no overview line.
+    p = subprocess.run([sys.executable, os.path.abspath(__file__),
+                        'restack'],
+                       cwd=os.path.join(root, '.worktrees', slug),
+                       capture_output=True, text=True)
+    if p.returncode:
+        print(f'head-status restack: {slug}: {p.stderr.strip()}',
+              file=sys.stderr)
+    elif p.stderr.strip():
+        print(p.stderr.strip(), file=sys.stderr)
 
 
 LAND_WAIT = int(os.environ.get('HEAD_LAND_WAIT', 600))
@@ -1307,7 +1312,7 @@ def rerere_tree(hpath, tip, c):
 def tell_owner(root, repo, kids, head, base, bad):
     """Tell the live child whose ticket bad names to resolve its
     conflict with base in its own branch, recorded by rerere: its
-    slug, or None (no live child: an orphan, or the tell failed)."""
+    slug, or None (no live child, or the tell failed)."""
     reg = side(repo, 'registry')
     slug = next((s for s in kids if bad['ticket']
                  and ticket_of(s) == bad['ticket']
@@ -1352,10 +1357,23 @@ def dev_session(hpath):
     return None
 
 
+def orphans(root, repo, head, base, kids, hpath, commits):
+    """Head's orphan commits (orphans_of), tickets named as collect
+    names them; none while gh gives no PR list."""
+    allprs = prs(root, head_since(hpath, base), strict=True)
+    if allprs is None:
+        return []
+    bytk = name_tickets(commits, allprs)
+    children, _ = live_children(head, kids, board(repo),
+                                side(repo, 'registry'), bytk)
+    return orphans_of(bytk, children, allprs)
+
+
 def restack():
-    """Drop head's in-base commits and replay the rest onto base, when
-    nobody is mid-change on head. Writes the outcome to the
-    .restack-<head> mark the overview reads."""
+    """Drop head's in-base commits and orphans, replay the rest onto
+    base (only orphans: onto the merge-base), when nobody is mid-change
+    on head. Writes the outcome to the .restack-<head> mark the
+    overview reads; a drop of orphans logs one line to stderr."""
     root, repo, head, base, kids = locate()
     hpath = os.path.join(root, '.worktrees', head)
     mark = cache_path(repo, f'.restack-{head}')
@@ -1364,7 +1382,10 @@ def restack():
     if not branch:
         return
     commits = git_state(hpath, base, repo, head)
-    if not any(c['inbase'] or c.get('fold') for c in commits):
+    orph = {c['sha'] for c in orphans(root, repo, head, base, kids, hpath,
+                                      commits)}
+    if not orph and not any(c['inbase'] or c.get('fold')
+                            for c in commits):
         if owed_push(hpath, branch) and not busy(hpath):
             with head_lock(repo, head, 0) as got:
                 if got and owed_push(hpath, branch):
@@ -1381,9 +1402,10 @@ def restack():
             return
         if sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip() != old:
             return
-        keep = [c for c in commits if not c['inbase']]
+        keep = [c for c in commits
+                if not c['inbase'] and c['sha'] not in orph]
         onto = sh('git', '-C', hpath, 'rev-parse', base).strip() \
-            if len(keep) < len(commits) else \
+            if any(c['inbase'] for c in commits) else \
             sh('git', '-C', hpath, 'merge-base', base, old).strip()
         new, bad = replay(hpath, onto, keep, rerere=True)
         if bad:
@@ -1393,12 +1415,24 @@ def restack():
                                            bad):
                 why = f'waits on {bad["ticket"]} {told}'
             else:
-                why = (f'waits on orphan {bad["short"]} (conflict, no '
-                       'live child)')
+                why = (f'waits on {bad["ticket"]} (conflict in '
+                       f'{bad["short"]}, tell failed, retries every '
+                       'minute)')
             write(mark, f'conflict {old} {why}')
             return
+        dropped = [c for c in commits if c['sha'] in orph]
+        if dropped:
+            ns = f'refs/restack/{head}'
+            sh('git', '-C', hpath, 'update-ref', f'{ns}/before', old)
+            for c in dropped:
+                sh('git', '-C', hpath, 'update-ref', f'{ns}/{c["sha"]}',
+                   c['sha'])
         note = move_head(hpath, branch, old, new, 'head-status restack')
-        if note:
+        if note is not None and dropped:
+            print(f'head-status restack {head}: dropped '
+                  f'{" ".join(c["short"] for c in dropped)} ({ns}/)',
+                  file=sys.stderr)
+        if note is not None:
             n = sum(bool(c.get('fold')) for c in keep)
             write(mark, f'restacked {old[:9]} → {new[:9]}, '
                   f'{len(commits) - len(keep)} commits dropped'
@@ -1524,7 +1558,7 @@ def land(ref):
     tip. A conflict exits 1 naming head's tip and the files, counting
     the child's bounces; the second names the head tickets it
     overlaps."""
-    root, repo, head, base, _ = locate()
+    root, repo, head, base, kids = locate()
     hpath = os.path.join(root, '.worktrees', head)
     slug = os.path.basename(sh('git', 'rev-parse',
                                '--show-toplevel').strip())
@@ -1549,15 +1583,37 @@ def land(ref):
                                old]).returncode:
             print(f'already on head: {old[:11]}')
             return
-        if not subprocess.run(['git', 'merge-base', '--is-ancestor', old,
-                               sha]).returncode:
+        mb = sh('git', 'merge-base', sha, old).strip()
+        cs = [{'sha': ln[:40], 'short': ln[:11], 'subj': ln[41:]}
+              for ln in sh('git', 'log', '--reverse', '--no-merges',
+                           '--format=%H %s', f'{mb}..{sha}'
+                           ).splitlines()]
+        for c in cs:
+            c['ticket'] = ticket_of(c['subj'])
+        fold_tickets(cs)
+        bare = [c for c in cs if not c['ticket']]
+        if bare:
+            sys.exit('head-land: no ticket in '
+                     + ', '.join(f'{c["short"]} "{c["subj"]}"'
+                                 for c in bare)
+                     + ': name the ticket that ships it in the subject, '
+                     'head left alone')
+        tks = {c['ticket'] for c in cs}
+        live, _ = live_children(head, kids, board(repo),
+                                side(repo, 'registry'), tks)
+        lost = tks - set(live)
+        if lost:
+            bypr = pr_by_ticket(prs(root, head_since(hpath, base)) or [],
+                                set(live.values()))
+            lost = {t for t in lost
+                    if (bypr.get(t) or {}).get('state') != 'OPEN'}
+        if lost:
+            sys.exit(f'head-land: no live child owns {", ".join(sorted(lost))}'
+                     ': the restack would drop it a minute later; name a '
+                     'live child\'s ticket, head left alone')
+        if mb == old:
             new = sha
         else:
-            mb = sh('git', 'merge-base', sha, old).strip()
-            cs = [{'sha': ln[:40], 'short': ln[:11], 'subj': ln[41:]}
-                  for ln in sh('git', 'log', '--reverse', '--no-merges',
-                               '--format=%H %s', f'{mb}..{sha}'
-                               ).splitlines()]
             new, bad = replay(hpath, old, cs)
             if bad:
                 bounce(repo, head, ticket, hpath, base, old, bad)

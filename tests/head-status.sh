@@ -2,11 +2,11 @@
 #
 # tests/head-status.sh [BIN] — `head-status` sorts a head's children
 # into groups from the board, the children's sessions and one gh call;
-# a commit squash-merged into base counts as in base, a commit whose
-# content base lacks and that no child or open PR carries is an
-# orphan; selectors pick cards; sync restacks in code (drops in-base
-# commits, skips a dirty head, tells the child owning a conflicting
-# commit, replays its rerere resolution). Temp repo, HOME
+# a commit squash-merged into base counts as in base; selectors pick
+# cards; sync restacks in code (drops in-base commits and orphans, a
+# commit no child or open PR carries, under refs/restack/, skips a
+# dirty head, tells the child owning a conflicting commit, replays its
+# rerere resolution; only orphans: base stays put). Temp repo, HOME
 # and LOCAL_CONFIG; gh is a fake that prints one GraphQL answer, tmux
 # and dev fakes stand in for a running stack.
 
@@ -130,7 +130,6 @@ cat "$_t/out"
 grp() { awk -v g="$1" '/^[A-Z]/ { on = index($0, g) == 1 } on' "$_t/out"; }
 check 'one gh call' 'test "$(grep -c "api graphql" "$FAKE/calls")" = 1'
 touch "$FAKE/open-only"
-rm "$_t"/cache/head-status/app/.due-*
 head-status > "$_t/out2" 2>&1
 rm "$FAKE/open-only"
 check 'closed PRs are kept: a run gh gives only open ones says the same' \
@@ -151,24 +150,14 @@ check 'no STALLED group' '! grep -q "^STALLED" "$_t/out"'
 check 'ABC-9 on the board in TO ANNOUNCE' \
   'grp "TO ANNOUNCE" | grep -q "ABC-9 .*#9"'
 check 'wt done child is gone' '! grep -q ABC-7 "$_t/out"'
-check 'unticketed commit is an orphan' \
-  'grp ORPHANS | grep -q "a stray tweak"'
-check 'shipped ticket with a lost commit is an orphan' \
-  'grp ORPHANS | grep -q "ABC-4 (#11 merged)"'
+check 'no ORPHANS, no JUDGMENT DUE, no no-child rows' \
+  '! grep -q "^ORPHANS\|^JUDGMENT\|no child" "$_t/out"'
+head-status abc-11 > "$_t/lost" 2>&1
 check 'a subject without its ticket takes it from its PR title' \
-  'grp ORPHANS | grep -q "ABC-11 (#13 merged)" &&
-   ! grp ORPHANS | grep -q "^ [0-9a-f]* feat(eps)"'
-check 'ticket with no child nor PR is an orphan' \
-  'grp ORPHANS | grep -q "XYZ-3 (no PR)"'
+  'grep -q "^## ABC-11: no live child; 1 head commits" "$_t/lost"'
 check 'squash-merged ABC-2 and ABC-4 v1 count as in base' \
   'grep -q "^IN BASE, STILL ON HEAD: 2 commits, code restack: within" \
    "$_t/out"'
-check 'orphans alone cue the orphan subagent: JUDGMENT DUE' \
-  'grep -qx "JUDGMENT DUE: 4 orphans → orphan subagent" \
-   "$_t/out"'
-head-status > "$_t/again" 2>&1
-check 'JUDGMENT DUE: once a day, outside sync' \
-  '! grep -q "^JUDGMENT DUE" "$_t/again"'
 check 'the head ticket is no child' '! grep -q "ABC-1 " "$_t/out"'
 
 head-status abc-3 > "$_t/card" 2>&1
@@ -230,6 +219,8 @@ check 'sync leaves them unread; the next overview has read them' \
 check 'its card keeps the newest' \
   'grep -q "^  report .* ago: live: deployed fine" "$_t/repc"'
 rm "$_w/app.pings"
+mkdir -p "$_r/.worktrees/xyz-3-key"
+printf 'xyz-3-key\tabc-1-head\n' >> "$_w/app.children"
 head-status --full abc-5 > "$_t/full" 2>&1
 check '--full prints overview and cards' \
   'grep -q "^SHIPPING" "$_t/full" && grep -q "^## ABC-5" "$_t/full"'
@@ -270,6 +261,12 @@ printf 'abc-12-moved-head\tfeat/me/abc-12-moved-head\n' >> "$_w/app.registry"
 printf '#!/bin/sh\necho "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"
 echo "said $*"\necho "failed $*" >&2\n' > "$FAKE/bin/jrb-hook"
 chmod +x "$FAKE/bin/jrb-hook"
+printf '#!/bin/sh\nprintf "%%s|" "$@" >> "$FAKE/tell"; echo >> "$FAKE/tell"
+test ! -f "$FAKE/tell-fails"\n' > "$FAKE/bin/wt-tell"
+chmod +x "$FAKE/bin/wt-tell"
+_pre="$(git -C "$_h" rev-parse HEAD)"
+_orph="$(git -C "$_h" log --format=%H --grep='stray tweak' \
+  --grep='lost its tag' --grep='extra the PR lost' origin/main..HEAD)"
 WT_SYNC_REPOS="$_r" head-status sync \
   2> "$_t/sync.err"
 _sync=$?
@@ -296,7 +293,9 @@ check 'the hook'"'"'s output and errors go to the sync log, by head' \
 check 'sync writes --full all to the cache' \
   'cmp -s "$_t/cache/head-status/app/abc-1-head" "$_t/all"'
 check 'a stale head entry: exit 0, quiet, named in its cache' \
-  'test $_sync = 0 && ! grep -v "^head-status children " "$_t/sync.err" &&
+  'test $_sync = 0 &&
+   ! grep -v "^head-status children \|^head-status restack abc-1-head: " \
+     "$_t/sync.err" &&
    grep -qx "stale head entry: abc-7-old-head has no worktree: drop it from \
 app.heads" "$_t/cache/head-status/app/abc-7-old-head"'
 check 'a head entry whose worktree moved branch: says so, not "drop it"' \
@@ -307,7 +306,7 @@ done" "$_t/cache/head-status/app/abc-12-moved-head"'
 subjs() { git -C "$_h" log --format=%s origin/main..HEAD; }
 check 'sync restacks in code: the in-base commits are gone' \
   '! subjs | grep -q "(ABC-2)\|(ABC-5)" &&
-   test "$(subjs | wc -l | tr -d " ")" = 7 &&
+   test "$(subjs | wc -l | tr -d " ")" = 4 &&
    test "$(git -C "$_h" merge-base HEAD origin/main)" = \
      "$(git -C "$_r" rev-parse main)" &&
    test -z "$(git -C "$_h" status --porcelain -uno)"'
@@ -316,6 +315,22 @@ check 'the rest keep their authors' \
 for _i in 1 2 3 4 5 6 7 8 9 10; do
   test -s "$FAKE/dev" && break; sleep 0.2; done
 check 'the running stack restarts' 'grep -qx "s1 restart" "$FAKE/dev"'
+check 'an unticketed orphan is dropped' '! subjs | grep -q "stray tweak"'
+check 'tickets with no live child nor open PR are dropped (ABC-4, ABC-11)' \
+  '! subjs | grep -q "extra the PR lost\|lost its tag" &&
+   subjs | grep -q "(XYZ-3)"'
+_rs() { git -C "$_r" for-each-ref --format='%(objectname) %(refname)' \
+  refs/restack/abc-1-head/; }
+check 'each dropped orphan and the old tip stay under refs/restack/' \
+  '_rs | grep -qx "$_pre refs/restack/abc-1-head/before" &&
+   for _o in $_orph; do
+     _rs | grep -qx "$_o refs/restack/abc-1-head/$_o" || exit 1; done &&
+   test "$(_rs | wc -l | tr -d " ")" = 4'
+check 'one log line names the drop' \
+  'test "$(grep -c "^head-status restack abc-1-head: dropped " \
+     "$_t/sync.err")" = 1 &&
+   grep -qE "^head-status restack abc-1-head: dropped [0-9a-f]+ [0-9a-f]+ \
+[0-9a-f]+ \(refs/restack/abc-1-head/\)$" "$_t/sync.err"'
 head-status > "$_t/after" 2>&1
 check 'nothing in base left on head' '! grep -q "^IN BASE" "$_t/after"'
 
@@ -326,33 +341,29 @@ git -C "$_r" add b.txt g.txt
 git -C "$_r" commit -q -m 'feat(beta): ready to ship (ABC-3) (#3)'
 git -C "$_r" update-ref refs/remotes/origin/main main
 _old="$(git -C "$_h" rev-parse HEAD)"
-echo dirt >> "$_h/c.txt"
+echo dirt >> "$_h/f.txt"
 head-status restack
 head-status > "$_t/dirty" 2>&1
 check 'a dirty head is left alone, and says why' \
   'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
    grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: skipped \
 (uncommitted changes)" "$_t/dirty"'
-git -C "$_h" checkout -q c.txt
+git -C "$_h" checkout -q f.txt
+touch "$FAKE/tell-fails"
 head-status restack
 head-status > "$_t/conflict" 2>&1
-check 'a conflict with no live child leaves head, waits on the orphan' \
+rm "$FAKE/tell-fails"
+check 'a conflict whose tell fails leaves head, retries next minute' \
   'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
    test -z "$(git -C "$_h" status --porcelain -uno)" &&
    grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: waits on \
-orphan [0-9a-f]* (conflict, no live child)" "$_t/conflict" &&
-   ! grep -qi "restack conflict" "$_t/conflict"'
-
-printf '#!/bin/sh\nprintf "%%s|" "$@" >> "$FAKE/tell"; echo >> "$FAKE/tell"\n' \
-  > "$FAKE/bin/wt-tell"
-chmod +x "$FAKE/bin/wt-tell"
-mkdir -p "$_r/.worktrees/xyz-3-key"
-printf 'xyz-3-key\tabc-1-head\n' >> "$_w/app.children"
+XYZ-3 (conflict in [0-9a-f]*, tell failed, retries every minute)" \
+     "$_t/conflict"'
 head-status restack
 head-status restack
 head-status > "$_t/told" 2>&1
 check 'a conflict tells the child that owns the commit, once' \
-  'test "$(wc -l < "$FAKE/tell" | tr -d " ")" = 1 &&
+  'test "$(wc -l < "$FAKE/tell" | tr -d " ")" = 2 &&
    grep -q "^$_r/.worktrees/xyz-3-key|restack:abc-1-head:[0-9a-f]*|" \
      "$FAKE/tell" && grep -q "(g.txt).*rerere.enabled=true rebase" \
      "$FAKE/tell" &&
@@ -375,4 +386,20 @@ check 'its resolution, recorded by rerere, replays head' \
    test "$(cat "$_h/g.txt")" = "const otherKey = \"both, resolved\";" &&
    ! subjs | grep -q "ready to ship" &&
    ! git -C "$_r" worktree list | grep -q head-restack-'
+
+_mb="$(git -C "$_h" merge-base HEAD origin/main)"
+git -C "$_r" commit -q --allow-empty -m 'chore: base moves on'
+git -C "$_r" update-ref refs/remotes/origin/main main
+echo 'const wip = "nobody ships this";' > "$_h/w.txt"
+git -C "$_h" add w.txt && git -C "$_h" commit -q -m 'wip: stray again'
+echo 'const qrs = "a ticket nobody holds";' > "$_h/q.txt"
+git -C "$_h" add q.txt && git -C "$_h" commit -q -m 'feat: q (QRS-1)'
+head-status restack 2> "$_t/only.err"
+check 'only orphans to drop: dropped, base not pulled in under the rest' \
+  '! subjs | grep -q "stray again\|QRS-1" &&
+   test "$(git -C "$_h" merge-base HEAD origin/main)" = "$_mb" &&
+   test "$(git -C "$_h" rev-parse HEAD)" = "$(git -C "$_h" rev-parse \
+     refs/restack/abc-1-head/before~2)" &&
+   grep -q "^head-status restack abc-1-head: dropped .* .* (refs/" \
+     "$_t/only.err"'
 exit $_fail
