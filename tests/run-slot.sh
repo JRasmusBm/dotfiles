@@ -318,9 +318,35 @@ _check "park: never a chat whose prompt isn't free (copy mode)" \
   'run-slot close old | grep -qx "keep	old	prompt not empty"'
 tmux send-keys -t =old:cli -X cancel
 _wait 'claude-pane-idle "$(tmux display-message -p -t =old:cli "#{pane_id}")"'
-run-slot close old >/dev/null
+# A turn starts between the check and the /exit: the first
+# claude-pane-idle (the check) marks the session busy, as Claude would.
+mkdir -p "$FAKE/flip"
+cat > "$FAKE/flip/claude-pane-idle" <<X
+#!/bin/sh
+test -f "$FAKE/flipped" || {
+  : > "$FAKE/flipped"
+  f="\$(grep -l '"sold"' "$CLAUDE_CONFIG_DIR"/sessions/*.json)"
+  gsed -i 's/"status":"idle"/"status":"busy"/' "\$f"
+}
+exec "$_bin/claude-pane-idle" "\$@"
+X
+chmod +x "$FAKE/flip/claude-pane-idle"
+_check "park: a chat busy by the time of its /exit is kept" \
+  'PATH="$FAKE/flip:$PATH" run-slot close old | grep -qx "keep	old	busy" \
+    && test "$(_cmd old)" = claude'
+gsed -i 's/"status":"busy"/"status":"idle"/' \
+  "$(grep -l '"sold"' "$CLAUDE_CONFIG_DIR"/sessions/*.json)"
+_check "park: closed, without waiting for it to exit" \
+  'run-slot close old | grep -q "^close	old	"'
+_wait 'test "$(_cmd old)" != claude'
 _check "park: closed and recorded with its session id" \
   'test "$(_cmd old)" != claude && run-slot ls | grep -q "^closed	old	%[0-9]*	sold	"'
+sleep 30 & _pid=$!
+run-slot reap "sold:$_pid:old:%1"
+_check "park: a Claude still up 5 s after /exit loses its closed row" \
+  '! grep -q "	sold	" "$_rs/closed" \
+    && grep -q "	close-failed	sold	.*old %1 still up" "$_rs/run-slot.log"'
+kill "$_pid"
 
 # --- w8 tells (RAS-28): another tell leaves the agent's wt w8 open and
 # reminds it; the deadline tell ends it and drops the overdue row
