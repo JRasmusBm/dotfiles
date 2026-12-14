@@ -1482,6 +1482,11 @@ _wt_review() {
 # fzf the active board, previewing PR state + last commit.
 # Echoes a branch.
 _pick_active_branch() {
+  # Piped or parallel (`wd wt rm`): no picker to answer, so none.
+  if ! test -t 0; then
+    echo "wt: no terminal to pick from; name the worktree" >&2
+    return 1
+  fi
   _of="$(_order_file)"
   if ! test -f "$_of"; then
     echo "No order file" >&2
@@ -1633,11 +1638,13 @@ _wt_evict() {
   if test "$_branch" = '.'; then
     _wt_evict_current
     return
+  elif test -z "$_branch" && test -n "$_wt_path_arg"; then
+    : # A detached checkout: no branch to pick, close or delete.
   elif test -z "$_branch" || test "$_branch" = ':'; then
     _branch="$(_pick_active_branch)"
   fi
 
-  if test -z "$_branch"; then
+  if test -z "$_branch" && test -z "$_wt_path_arg"; then
     exit 0
   fi
 
@@ -1681,9 +1688,12 @@ _wt_evict() {
     test -z "$_match_branch" || _branch="$_match_branch"
   fi
   _wt_name="$(basename "$_wt_path")"
+  # Board/Linear key: the branch, else (detached) the dir name; an
+  # empty key would match the board's blank slots.
+  _key="${_branch:-$_wt_name}"
   if test -n "${_WT_STATE:-}" && { { test "$_WT_STATE" = Done \
-    && ! _live_gate "$_branch" "$_wt_path"; } \
-    || ! _linear "$_WT_STATE" "$_branch"; }; then
+    && ! _live_gate "$_key" "$_wt_path"; } \
+    || ! _linear "$_WT_STATE" "$_key"; }; then
     echo "wt: not removing $_wt_name" >&2
     exit 1
   fi
@@ -1693,18 +1703,19 @@ _wt_evict() {
 
   # Pin the tip + register BEFORE removal so the branch is
   # resurrectable via `wt resume` after we delete it.
-  _sha="$(git -C "$_root" rev-parse -q --verify \
-    "refs/heads/$_branch^{commit}" \
+  _sha="$({ test -n "$_branch" && git -C "$_root" rev-parse -q \
+    --verify "refs/heads/$_branch^{commit}"; } \
     || git -C "$_wt_path" rev-parse -q --verify HEAD \
     || true)"
   _left="${_WT_STATE:-${_WT_ENDED:-}}"
-  test -n "$_left" || _left="$(_board_section "$_branch" "$_wt_name")"
+  test -n "$_left" || _left="$(_board_section "$_key" "$_wt_name")"
   if test -n "$_sha"; then
     git -C "$_root" update-ref "refs/wt/$_slug" "$_sha"
-    _registry_append "$_slug" "$_branch" "$_sha" "$_left"
+    _registry_append "$_slug" "${_branch:-DETACHED}" "$_sha" "$_left"
   fi
-  test "$_left" = Canceled && _close_my_prs "$_root" "$_branch"
-  _repo_hook rm "$_slug" "$_branch" "${_left:--}"
+  test "$_left" != Canceled || test -z "$_branch" \
+    || _close_my_prs "$_root" "$_branch"
+  _repo_hook rm "$_slug" "$_key" "${_left:--}"
   tsp unpin "$(_repo_name):$_slug" 2>/dev/null || true
 
   _of="$(_order_file)"
@@ -1716,7 +1727,7 @@ _wt_evict() {
   test "$_session" != "$(tmux-session-name-from-path "$_root")" \
     || _session=''
 
-  _board_drop "$_of" "$_branch" "$_wt_name"
+  _board_drop "$_of" "$_key" "$_wt_name"
   _unblock_dependents "$_slug"
   _snooze_drop "$_slug"
   _w8_drop "$_slug"
@@ -1724,7 +1735,7 @@ _wt_evict() {
   _notif_clear "$_wt_path"
   _saved_drop "$_session"
 
-  echo "wt: removing $_wt_name ($_branch) in background;" \
+  echo "wt: removing $_wt_name ($_key) in background;" \
     "undo with: wt resume $_slug" >&2
 
   # Heavy cleanup in the background, detached so it
@@ -1743,6 +1754,7 @@ _wt_evict() {
     fi
     git -C "$root" worktree prune 2>/dev/null
     for _ in 1 2 3; do
+      [ -n "$branch" ] || break
       git -C "$root" branch -D "$branch" 2>/dev/null && break
       git -C "$root" rev-parse -q --verify "refs/heads/$branch" \
         >/dev/null || break

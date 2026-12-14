@@ -30,17 +30,21 @@
 set -u
 _dirs=("$(dirname "$(realpath "$0")")" "$HOME/.private/bin")
 
-_meta() {  # file key: that header's value
-  head -20 "$1" | sed -n "s/^# wd-$2: *//p" | head -1
-}
-
-_subs() {  # name TAB aliases TAB help TAB path, one per subcommand
-  for f in "${_dirs[0]}"/wd-* "${_dirs[1]}"/wd-*; do
-    test -f "$f" && test -x "$f" || continue
-    printf '%s\t%s\t%s\t%s\n' "${f##*/wd-}" "$(_meta "$f" alias)" \
-      "$(_meta "$f" help)" "$f"
-  done
-}
+# name TAB aliases TAB help TAB path, one per subcommand: one awk
+# over every header, not a fork per file and key.
+_fs=()
+for f in "${_dirs[0]}"/wd-* "${_dirs[1]}"/wd-*; do
+  test -f "$f" && test -x "$f" && _fs+=("$f")
+done
+_subs="$(test ${#_fs[@]} -gt 0 && awk '
+  function out() { if (f != "") printf "%s\t%s\t%s\t%s\n", n, a, h, f }
+  FNR == 1 { out(); f = FILENAME; n = f; sub(/.*\/wd-/, "", n)
+    a = ""; h = "" }
+  FNR > 20 { nextfile }
+  a == "" && sub(/^# wd-alias: */, "") { a = $0 }
+  h == "" && sub(/^# wd-help: */, "") { h = $0 }
+  END { out() }' "${_fs[@]}")"
+_subs() { test -n "$_subs" && printf '%s\n' "$_subs"; }
 
 _clash="$(_subs | awk -F'\t' '{n = split($1 " " $2, w, " ")
   for (i = 1; i <= n; i++) if (w[i] != "") print w[i], $1}' |
