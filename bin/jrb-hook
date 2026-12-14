@@ -5,7 +5,11 @@
 # when trusted the way `dev trust` trusts .jrb/dev. Repo-specific
 # behaviour (env ports, deploy queues, ship status) lives there, not in
 # dotfiles. Events:
-#   add|rm|forget <slug>   a worktree arrived / left
+#   add|forget <slug>      a worktree arrived / was forgotten
+#   rm <slug> <branch> <how>
+#                          a worktree left; how: Done, Canceled (wt
+#                          done|cancel) or the board section it left
+#                          (wt rm|clean; `-` none)
 #   preview <slug>         extra lines for the `wt :` preview
 #   shipping <pr>          print y when a merged PR is already on its
 #                          way to production (wt merged parks it in
@@ -38,7 +42,7 @@
 
 _dir="$1" _event="$2"
 test -n "$_dir" && test -n "$_event" \
-  || { sed -n '3,37s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+  || { sed -n '3,41s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 shift 2
 _common="$(git -C "$_dir" rev-parse --path-format=absolute \
   --git-common-dir 2>/dev/null)" || exit 1
