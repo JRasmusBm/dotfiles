@@ -72,11 +72,15 @@ waits (queued in `pool`, `gh … --watch`, a poll loop's sleep):
 waiters must not fill the slots. One waiting on me (`waiting`,
 `idle`) or on background shells only (`shell`) holds no slot. An
 admitted start (a row in reserved) counts as working, and as
-RUN_SLOT_START_GB (0.5) less free memory, for
-RUN_SLOT_RESERVE seconds (120): a new Claude takes that long to show
-busy and reach its size, so the gauge lags: starts go as fast as
-that leaves room. A running turn is never paused; only starts wait,
-first in first out, revives and tells first.
+RUN_SLOT_START_GB (0.5) less free memory, until its Claude shows a
+status (busy counts as busy then, anything else frees the slot), for
+RUN_SLOT_RESERVE seconds (120) at most: a new Claude takes up to
+that long to show, so the gauge lags: starts go as fast as that
+leaves room. Its Claude: the one with the session id in a revive's
+ID, else one in the tmux session the ID names, whose status changed
+after the admit (a revived chat first shows its old status). A
+running turn is never paused; only starts wait, first in first out,
+revives and tells first.
 
 pool can't deadlock with it: only starts wait here, and a start
 runs no Bash, so nothing waiting here holds or wants pool units; an
@@ -269,11 +273,10 @@ def parker(ps):
     return parked
 
 
-def busy(skip=()):
-    """Busy sessions as (working, parked): parked ones only wait, and a
-    waiter must not hold a slot while nothing moves."""
-    b = [s for s in sessions()
-         if s.get('status') == 'busy' and s.get('sessionId') not in skip]
+def busy(ss):
+    """Busy sessions in ss as (working, parked): parked ones only wait,
+    and a waiter must not hold a slot while nothing moves."""
+    b = [s for s in ss if s.get('status') == 'busy']
     parked = parker(procs()) if b else None
     w = [s for s in b if not parked(s['pid'])]
     return w, [s for s in b if s not in w]
@@ -283,21 +286,41 @@ def reserved():
     return [r for r in rows(RESERVED) if float(r[0]) > NOW]
 
 
+SID = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+
+
+def shown(r, ss):
+    """Reserved row r was used and its Claude in ss has shown a status
+    since r was taken: `revive:[SESSION:]SID` by SID, `revive:SESSION`,
+    `tell:SESSION:KEY` and `new:SESSION` by tmux session."""
+    kind, _, rest = r[1].partition(':')
+    if r[2:] != ['1'] or not rest:
+        return False
+    parts = rest.split(':')
+    sid = parts[-1] if kind == 'revive' and SID.match(parts[-1]) else None
+    since = (float(r[0]) - RESERVE) * 1000
+    return any((s.get('statusUpdatedAt') or 0) >= since and (
+        s.get('sessionId') == sid if sid
+        else (s.get('tmux') or '').split(':')[0] == parts[0]) for s in ss)
+
+
 class Room:
     def __init__(self, skip=()):
-        w, p = busy(skip)
-        self.busy, self.parked = len(w), len(p)
+        ss = [s for s in sessions() if s.get('sessionId') not in skip]
+        self.w, self.p = busy(ss)
+        self.busy, self.parked = len(self.w), len(self.p)
         self.res = reserved()
+        self.starting = [r for r in self.res if not shown(r, ss)]
         self.free = free_gb()
         self.pressure = pressure()
 
     @property
     def working(self):
-        return self.busy + len(self.res)
+        return self.busy + len(self.starting)
 
     @property
     def free_after(self):
-        return self.free - START_GB * len(self.res)
+        return self.free - START_GB * len(self.starting)
 
     def ok(self, kind):
         if kind == 'revive':
@@ -329,7 +352,9 @@ class Room:
         return 'room'
 
     def take(self, id_, used):
-        self.res.append([NOW + RESERVE, id_, int(used)])
+        r = [NOW + RESERVE, id_, int(used)]
+        self.res.append(r)
+        self.starting.append(r)
         write(RESERVED, self.res)
 
 
@@ -963,15 +988,14 @@ def focused(pane):
 def ls():
     room = Room()
     print(f'room: {room.why()}; {room.busy} busy + {room.parked} parked + '
-          f'{len(room.res)} '
+          f'{len(room.starting)} '
           f'starting / {CAP}, {room.free:.1f} GB free, '
           f'pressure {room.pressure}')
-    w, p = busy()
-    for s in p:
+    for s in room.p:
         print(f'parked\t{(s.get("tmux") or s.get("cwd", "")).split(":")[0]}')
-    for s in w:
+    for s in room.w:
         print(f'busy\t{(s.get("tmux") or s.get("cwd", "")).split(":")[0]}')
-    for r in room.res:
+    for r in room.starting:
         until = time.strftime('%H:%M:%S', time.localtime(float(r[0])))
         print(f'starting\t{r[1]} until {until}')
     for r in queue():
