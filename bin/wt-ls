@@ -465,6 +465,18 @@ def norm(v):
     return " ".join(re.split(r"[\s_-]+", v.casefold())).strip()
 
 
+def boards(v, units, _c={}):
+    """Board names v names: the exact name, else every one it prefixes
+    or whose word initials it spells (ship, nf, pr, ip)."""
+    if v not in _c:
+        names = {norm(u["board"] if u["board"] != "-" else "none")
+                 for u in units.values()}
+        _c[v] = {v} if v in names else {
+            n for n in names if n.startswith(v)
+            or "".join(w[0] for w in n.split()) == v.replace(" ", "")}
+    return _c[v]
+
+
 def bad_filter(filters):
     """The first `dim:value` filter naming no known dim, else None."""
     for f in filters:
@@ -530,7 +542,8 @@ def matches(u, units, filters, tps=None):
                 ok = v in (norm(u["session"]), norm(u["head"][6:])
                            if u["head"].startswith("child:") else "")
             elif d == "board":
-                ok = norm(u["board"] if u["board"] != "-" else "none") == v
+                ok = norm(u["board"] if u["board"] != "-" else "none") \
+                    in boards(v, units)
             elif d == "topic":
                 ok = norm(topic(u, tps or {})) == v
             else:

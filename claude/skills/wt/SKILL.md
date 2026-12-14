@@ -26,7 +26,8 @@ status (working, idle, shell, dormant, stale) with its board row,
 head and PR; `wt wc [filter] [--by repo,board,topic]` only counts
 them, per status, then per repo, board section and priority. A
 filter is a status, repo, session glob or `dim:value` (`board:`,
-`topic:`, `repo:`, `head:`; case and `-`/`_`/space alike), the
+`topic:`, `repo:`, `head:`; case and `-`/`_`/space alike; a board by prefix or
+initials: `board:ship`, `board:nf`), the
 same for ls, wc and actions: `wt ls dormant board:shipping` lists
 what a wc count holds. Piped (or `--refs`), `wt ls` prints one
 opaque ref per unit (`--view` keeps the grouped view: an agent's
