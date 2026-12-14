@@ -72,8 +72,11 @@ session: never `kill-server` it, and a test's tmux gets its own
   nodes; a customer post waits in `wt ra` for my send. `wt done` /
   `wt cancel` are reversible (`wt resume`): run them yourself, never
   ask. `wt forget` is the only destroy.
-- An isolated subagent's worktree is swept after 6 idle hours: cherry-pick
-  what you keep into your branch right away.
+- An isolated subagent's worktree (`.claude/worktrees/agent-*`) is
+  not a unit: `wt ls`/`wc` never show it. `wt clean` sweeps it after
+  6 idle hours, and deletes one whose dir is gone at once (git's
+  entry, registry rows, merged branch): cherry-pick what you keep
+  into your branch right away.
 - `wt id` prints the slug, to point another agent at you.
 
 ## Start new work

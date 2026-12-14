@@ -29,6 +29,10 @@ flag is given; nothing is started at boot (RAS-187).
         a closed one `wt cancel`, a gone worktree leaves the saved
         list; untouched or branch-gone ones are named, left to you
 
+Claude's isolated subagent worktrees (.claude/worktrees/agent-*) are
+never listed or counted, live or gone: they are not units of work
+(`wt clean --agents` sweeps them).
+
 Statuses (in this order; within one, board section order, then the
 ticket number):
   working  Claude mid-turn (its session file says busy)
@@ -276,8 +280,12 @@ def fetch_prs(repo, root):
     return m
 
 
+AGENT = re.compile(r"/\.claude/worktrees/agent-[^/]*$")
+
+
 def worktrees(root):
-    """(path, branch) of every worktree, the main checkout first."""
+    """(path, branch) of every worktree, the main checkout first;
+    Claude's subagent worktrees (.claude/worktrees/agent-*) left out."""
     out, path = [], None
     for ln in run(["git", "-C", root, "worktree", "list",
                    "--porcelain"]).splitlines():
@@ -286,7 +294,7 @@ def worktrees(root):
             out.append([path, ""])
         elif ln.startswith("branch ") and out:
             out[-1][1] = ln[7:].replace("refs/heads/", "", 1)
-    return out
+    return [w for w in out if not AGENT.search(w[0])]
 
 
 def gone_upstream(root):
