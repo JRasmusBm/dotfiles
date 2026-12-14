@@ -1,0 +1,127 @@
+#!/bin/sh
+# wd-help: I want these on head now: opt in, say which are on, tell the rest
+#
+# wd head [REF...]
+#   wls repo:app board:ip | wd head
+#
+# Refs as args, else a piped stdin (one per line); none: this help.
+# One line per unit:
+#   - not a head's child: `wt parent <default head>` in its worktree
+#     (the repo's `wt head default`, or its only head). Refused (its
+#     branch holds head's own commits): its agent is told to rebase
+#     onto base and join.
+#   - then each head involved runs `head-status autoland` once, so
+#     whatever lands cleanly is on head before anyone is told.
+#   - on head: says so. Off it (autoland's conflict, no ticket,
+#     mid-rebase, head mid-change): its agent is told now, a wake
+#     (wt-tell, key wd-head:<day>:<tip>), to get its commits onto
+#     head; a conflict's tell carries autoland's note (rerere).
+# A head among the refs is skipped. Exits 1 when a ref was not
+# placed or a tell was not sent.
+
+set -u
+case "${1:-}" in
+  -h|--help) sed -n '4,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
+esac
+_nl='
+'
+_refs=""
+for _a in "$@"; do _refs="$_refs$_a$_nl"; done
+if test -z "$_refs" && { test -p /dev/stdin || test -f /dev/stdin; }; then
+  _refs="$(cat)"
+fi
+_refs="$(printf '%s\n' "$_refs" | cut -f1 | sed '/^[[:space:]]*$/d')"
+if test -z "$_refs"; then
+  sed -n '4,/^$/s/^# \{0,1\}//p' "$0"
+  exit 0
+fi
+
+_t="$(mktemp -d "${TMPDIR:-/tmp}/wd-head.XXXX")"
+trap 'rm -rf "$_t"' EXIT
+_rc=0
+_wtd="${LOCAL_CONFIG:?}/worktrees"
+printf '%s\n' "$_refs" | wt ref --keyed > "$_t/rows" || _rc=1
+: > "$_t/skip"
+
+_default_head() {  # repo
+  _dh="$(cat "$_wtd/$1.default-head" 2>/dev/null)" || _dh=""
+  if test -n "$_dh" && grep -qxF "$_dh" "$_wtd/$1.heads" 2>/dev/null; then
+    echo "$_dh"
+  elif test "$(grep -c . "$_wtd/$1.heads" 2>/dev/null)" = 1; then
+    grep . "$_wtd/$1.heads"
+  fi
+}
+
+_tell() {  # slug path msg
+  _tip="$(git -C "$2" rev-parse --short HEAD 2>/dev/null)"
+  _out="$(CLAUDE_MSG_FROM="wd head (jrb)" wt-tell "$2" \
+    "wd-head:$(date +%F):${_tip:-none}" "" "$3" </dev/null 2>&1)"
+  _out="$(printf '%s\n' "$_out" | sed '/^$/d' | tail -1)"
+  case "$_out" in *"not sent"*|*"not delivered"*) _rc=1 ;; esac
+  echo "${_out:-told}"
+}
+
+while IFS="$(printf '\t')" read -r _ref _ _slug _repo _ _ _ _ _hd _ _ _path _
+do
+  case "$_hd" in
+    child:*) continue ;;
+    head) echo "$_slug: is a head, skipped"
+      echo "$_ref" >> "$_t/skip"; continue ;;
+  esac
+  echo "$_ref" >> "$_t/skip"
+  _dh="$(_default_head "$_repo")"
+  if test -z "$_dh"; then
+    echo "$_slug: no default head in $_repo (\`wt head default\`)"
+    _rc=1
+    continue
+  fi
+  if _out="$(cd "$_path" 2>/dev/null && wt parent "$_dh" </dev/null 2>&1)"
+  then
+    echo "$_slug: joined $_dh"
+    printf '%s\n' "$_ref" >> "$_t/joined"
+  else
+    _why="$(echo "${_out:-no worktree at $_path}" | sed 's/^wt: //' \
+      | head -1)"
+    printf '%s: not joined (%s): ' "$_slug" "$_why"
+    _tell "$_slug" "$_path" "Rasmus wants your branch on head $_dh now \
+(wd head), but \`wt parent $_dh\` refused: $_why. Rebase onto base \
+keeping only your own commits, then run \`wt parent $_dh\` here: \
+autoland lands it the minute after."
+  fi
+done < "$_t/rows"
+touch "$_t/joined"
+awk -F'\t' 'FILENAME == ARGV[1] { s[$1] = 1; next }
+  FILENAME == ARGV[2] { j[$1] = 1; next }
+  !s[$1] || j[$1]' "$_t/skip" "$_t/joined" "$_t/rows" > "$_t/live"
+
+# Each head once: what lands cleanly is on head before anyone is told.
+cut -f1 "$_t/live" | WT_REF_ROWS="$_t/live" head-status dim \
+  | while IFS="$(printf '\t')" read -r _r _j; do
+    _p="$(awk -F'\t' -v r="$_r" '$1 == r {print $12}' "$_t/live")"
+    printf '%s\t%s\n' "${_p%%/.worktrees/*}" "$(echo "$_j" | jq -r .head)"
+  done | sort -u | while IFS="$(printf '\t')" read -r _root _h; do
+    (cd "$_root/.worktrees/$_h" 2>/dev/null && head-status autoland) \
+      >/dev/null 2>&1
+  done
+cut -f1 "$_t/live" | WT_REF_ROWS="$_t/live" head-status dim > "$_t/dim"
+
+while IFS="$(printf '\t')" read -r _ref _ _slug _repo _ _ _ _ _hd _ _ _path _
+do
+  _j="$(grep -F "$_ref	" "$_t/dim" | head -1 | cut -f2-)"
+  if test -z "$_j"; then
+    echo "$_slug: no head child (wt parent refused?)"
+    continue
+  fi
+  _h="$(echo "$_j" | jq -r .head)"
+  _st="$(echo "$_j" | jq -r .state)"
+  _why="$(echo "$_j" | jq -r '.why // ""')"
+  if test "$_st" = on; then
+    echo "$_slug: on $_h"
+    continue
+  fi
+  printf '%s: %s (%s): ' "$_slug" "$_st" "$_why"
+  _tell "$_slug" "$_path" "Rasmus wants your branch on head $_h now (wd \
+head), and it is not on it: $_why. Get your commits onto head now; \
+autoland lands your branch the minute after it replays cleanly."
+done < "$_t/live"
+exit "$_rc"

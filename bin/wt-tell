@@ -45,7 +45,9 @@
 # (`wt quiet`) gets nothing: the tell is held, `wt quiet off` tells it.
 # WT_QUIET_SEND set (`wt quiet send`): told though it is quiet.
 # CLAUDE_MSG_FROM names the sender (claude-msg's from=), kept through
-# a queued run, a quiet hold and a fresh chat's prompt.
+# a queued run, a quiet hold and a fresh chat's prompt. A head child's
+# tell ends with the landing note autoland queued for it, once per
+# chat (`head-status note`): autoland tells nobody.
 
 _told="${LOCAL_CONFIG:?}/wt-told"
 # Sent, not yet read: worktree, key, chat, msg id, epoch, pinged (0/1).
@@ -91,6 +93,14 @@ _w8_open() {
       printf " If this tell was that event, run wt w8 done; else it " \
         "stays open."
     }' "$_wf" 2>/dev/null
+}
+# A head child's landing note autoland queued (head-status note), once
+# per chat: a tell is a turn, the next one it waits for.
+_head_note() {
+  grep -q "^$_slug	" "$LOCAL_CONFIG/worktrees/$_repo.children" \
+    2>/dev/null || return 0
+  _hn="$(head-status note --chat "$1" "$_root" 2>/dev/null)"
+  test -z "$_hn" || printf ' Also: %s' "$_hn"
 }
 _told_k() { grep -qxF "$_root	$1" "$_told" 2>/dev/null; }
 _sent_k() {
@@ -411,7 +421,8 @@ if _told_k "$_key" || _sent_k; then
 fi
 # Its socket refused it, or its record is unreadable: retrying won't
 # help, so it is not delivered, loudly, once, and nobody retries.
-_mid="$(claude-msg "$_chat" "$_prompt$(_w8_open)")" || {
+_mid="$(claude-msg "$_chat" \
+  "$_prompt$(_w8_open)$(_head_note "$_chat")")" || {
   _unlock
   _why="claude-msg could not hand it to chat $_chat"
   _msg="${_msg:+$_msg: }not delivered: $_why"

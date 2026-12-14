@@ -32,19 +32,43 @@ head.
                                  is mid-rebase, or while another run
                                  holds head's lock (sync runs overlap).
                                  Same patches as head has: only
-                                 recorded. A conflict leaves
-                                 that child out and, once per child
-                                 tip, pings Rasmus on the child's row
-                                 (notify, class fail) and tells the
-                                 child's agent to resolve it on its
-                                 branch with rerere; it retries every
-                                 minute. A child whose slug names no
-                                 ticket can't land: one ping. State:
-                                 .landed-<head>.json (child -> its
-                                 tip landed, or the conflict). Its
-                                 first run on a head with commits of
-                                 its own records each child's tip as
-                                 landed and moves nothing.
+                                 recorded. Children land oldest tip
+                                 first; one that conflicts is retried
+                                 once the pass's others landed, so an
+                                 unlanded sibling's change never
+                                 blames it. A conflict still there
+                                 leaves that child out, wakes nobody
+                                 and pings nobody: it is recorded
+                                 (commit, files, head's tip) for the
+                                 overview's NOT ON HEAD, `wls
+                                 land.state:conflict` and `head-status
+                                 note`, which hands the child's agent
+                                 how to resolve it (with rerere) at
+                                 its next turn; it retries every
+                                 minute and the note goes once it
+                                 lands. A child whose slug names no
+                                 ticket can't land: one ping, and a
+                                 note. State: .landed-<head>.json
+                                 (child -> its tip landed, or the
+                                 conflict). Its first run on a head
+                                 with commits of its own records each
+                                 child's tip as landed and moves
+                                 nothing.
+  head-status note [--hook|--chat ID] [DIR]   what DIR's (default
+                                 .) child must do to get on head, when
+                                 autoland recorded it off head: once
+                                 per chat and conflict with --chat
+                                 (wt-tell appends it to any tell),
+                                 --hook takes cwd and chat from a
+                                 Claude hook's JSON on stdin (the
+                                 UserPromptSubmit hook: the agent's
+                                 next turn); nothing once it landed
+  head-status dim                `wt ls`'s land dim (wt-dim-land):
+                                 refs on stdin, `ref TAB json` per
+                                 child: head, state (on, conflict,
+                                 noticket, pending), why, sha, subj,
+                                 files, head_tip. `wls
+                                 land.state:conflict`
   head-status restack            when head has in-base commits,
                                  orphans, hook fixes or an owed push:
                                  drop the in-base commits and the
@@ -70,11 +94,10 @@ head.
                                  running stack. Dropped orphans stay
                                  reachable under refs/restack/<head>/
                                  (`before`, the old tip, and each sha),
-                                 logged. A conflict leaves head alone
-                                 and, as autoland's, pings on the
-                                 owning child's row and tells its
-                                 agent; the next minute's restack
-                                 replays its rerere resolution.
+                                 logged. A conflict leaves head alone,
+                                 pings on the owning child's row and
+                                 tells its agent; the next minute's
+                                 restack replays its rerere resolution.
 
 Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
@@ -1140,20 +1163,31 @@ def rerere_tree(hpath, tip, c):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def flag_child(root, slug, key, what, tell):
-    """A landing or restack that a child's commit stops: a fail ping
-    on the child's row in Rasmus's inbox, and a tell to its agent,
-    which owns the fix."""
+def ping(root, slug, key, what):
+    """A fail ping on the child's row in Rasmus's inbox."""
     path = os.path.join(root, '.worktrees', slug)
     env = dict(os.environ, NOTIFY_CLASS='fail', NOTIFY_CTX=slug,
                NOTIFY_REF=key)
     env.pop('TMUX_PANE', None)
-    for cmd in (['notify', slug, what], ['wt-tell', path, key, what, tell]):
-        try:
-            subprocess.run(cmd, cwd=path, env=env, capture_output=True,
-                           timeout=60)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+    try:
+        subprocess.run(['notify', slug, what], cwd=path, env=env,
+                       capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def flag_child(root, slug, key, what, tell):
+    """A restack that a child's commit stops: a ping on its row, and a
+    tell to its agent, which owns the fix."""
+    ping(root, slug, key, what)
+    path = os.path.join(root, '.worktrees', slug)
+    env = dict(os.environ)
+    env.pop('TMUX_PANE', None)
+    try:
+        subprocess.run(['wt-tell', path, key, what, tell], cwd=path,
+                       env=env, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def resolve_msg(head, base, bad, why):
@@ -1237,6 +1271,28 @@ def pids(hpath, cs):
         'git', '-C', hpath, 'patch-id', '--stable', stdin=out).splitlines())
 
 
+def land_one(hpath, base, tip, t, cur):
+    """Child tip cur (ticket t) replayed onto head's tip: its commits
+    replace head's for t, the rest of head kept, with rerere. (new
+    tip, None); (None, None) when head has the same patches already;
+    (None, the commit that conflicts)."""
+    mine = log_of(hpath, f'{base}..{cur}')
+    hc = log_of(hpath, f'{base}..{tip}')
+    if pids(hpath, mine) == pids(hpath, [c for c in hc
+                                          if c['ticket'] == t]):
+        return None, None
+    first = next((i for i, c in enumerate(hc) if c['ticket'] == t), None)
+    if first is None:
+        onto, rest = tip, []
+    else:
+        onto = sh('git', '-C', hpath, 'rev-parse',
+                  f'{hc[first]["sha"]}^').strip()
+        rest = [c for c in hc[first:] if c['ticket'] != t]
+    for c in mine:
+        c['as'] = t
+    return replay(hpath, onto, rest + mine, rerere=True)
+
+
 def autoland():
     """Land each live child whose branch moved: its commits replace
     head's for its ticket, all in one move of head (see the header).
@@ -1266,12 +1322,8 @@ def land(root, repo, head, base, kids):
                 not os.path.isdir(os.path.join(root, '.worktrees', slug)):
             continue
         if rec.get(slug, {}).get('why') != 'no ticket':
-            flag_child(root, slug, f'land:{head}:{slug}:noticket',
-                       f'can\'t land on {head}: no ticket',
-                       f'head-status autoland: {slug} names no ticket, so '
-                       f'its commits can\'t land on head {head} (the '
-                       'restack drops a commit no live child\'s ticket '
-                       'names). `wt parent off` here if it is not head\'s.')
+            ping(root, slug, f'land:{head}:{slug}:noticket',
+                 f'can\'t land on {head}: no ticket')
             rec[slug] = {'why': 'no ticket', 'bad': ''}
     old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
     if not os.path.exists(fn) and sh('git', '-C', hpath, 'rev-list', '-1',
@@ -1281,43 +1333,43 @@ def land(root, repo, head, base, kids):
                                                        slug))}
         write(fn, json.dumps(rec))
         return
-    tip, moved = old, []
-    for t, slug in sorted(live.items()):
+    todo = []
+    for t, slug in live.items():
         path = os.path.join(root, '.worktrees', slug)
         cur = child_tip(path)
-        r = rec.get(slug, {})
-        if not cur or r.get('tip') == cur or git_op(path):
+        if not cur or rec.get(slug, {}).get('tip') == cur or git_op(path):
             continue
-        mine_c = log_of(hpath, f'{base}..{cur}')
-        hc = log_of(hpath, f'{base}..{tip}')
-        theirs = [c for c in hc if c['ticket'] == t]
-        if pids(hpath, mine_c) == pids(hpath, theirs):
+        todo.append((sh('git', '-C', hpath, 'log', '-1', '--format=%ct',
+                        cur).strip(), t, slug, cur))
+    tip, moved, bads = old, [], {}
+    todo.sort()
+    while todo:
+        left = []
+        for item in todo:
+            _, t, slug, cur = item
+            new, bad = land_one(hpath, base, tip, t, cur)
+            if bad:
+                bads[slug] = (cur, bad)
+                left.append(item)
+                continue
+            bads.pop(slug, None)
             rec[slug] = {'tip': cur}
-            continue
-        first = next((i for i, c in enumerate(hc) if c['ticket'] == t),
-                     None)
-        if first is None:
-            onto, rest = tip, []
-        else:
-            onto = sh('git', '-C', hpath, 'rev-parse',
-                      f'{hc[first]["sha"]}^').strip()
-            rest = [c for c in hc[first:] if c['ticket'] != t]
-        for c in mine_c:
-            c['as'] = t
-        new, bad = replay(hpath, onto, rest + mine_c, rerere=True)
-        if bad:
-            why = (f'conflict in {bad["short"]} "{cut(bad["subj"], 60)}": '
-                   f'{" ".join(bad.get("files") or [])}')
-            if r.get('bad') != cur:
-                flag_child(root, slug, f'land:{head}:{cur[:11]}',
-                           f'not landed on {head}: {why}',
-                           resolve_msg(head, base, bad,
-                                       'head-status autoland'))
-            rec[slug] = {'tip': r.get('tip'), 'bad': cur, 'why': why}
-            continue
-        tip = new
-        moved.append(slug)
-        rec[slug] = {'tip': cur}
+            if new:
+                tip = new
+                moved.append(slug)
+        if len(left) == len(todo):
+            break
+        todo = left
+    for slug, (cur, bad) in bads.items():
+        r = rec.get(slug, {})
+        rec[slug] = {'tip': r.get('tip'), 'bad': cur,
+                     'why': f'conflict in {bad["short"]} '
+                            f'"{cut(bad["subj"], 60)}": '
+                            f'{" ".join(bad.get("files") or [])}',
+                     'sha': bad['sha'], 'subj': bad['subj'],
+                     'files': bad.get('files') or [], 'head_tip': tip,
+                     'since': r.get('since') if r.get('bad') == cur
+                     else int(NOW)}
     if tip != old:
         note = None
         if not busy(hpath) and sh(
@@ -1332,6 +1384,116 @@ def land(root, repo, head, base, kids):
                   f'{" ".join(moved)}{note}', file=sys.stderr)
     if rec != was:
         write(fn, json.dumps(rec))
+
+
+def child_at(path):
+    """(root, repo, slug, head) of the head child whose worktree path
+    is, else None."""
+    path = os.path.realpath(path).rstrip('/')
+    if '/.worktrees/' not in path:
+        return None
+    root, rest = path.split('/.worktrees/', 1)
+    slug, repo = rest.split('/')[0], os.path.basename(root)
+    wtd = os.path.join(CONF, 'worktrees')
+    head = next((r[1] for r in tsv(os.path.join(wtd, repo + '.children'))
+                 if len(r) > 1 and r[0] == slug), None)
+    if not head or head not in {r[0] for r in tsv(
+            os.path.join(wtd, repo + '.heads'))}:
+        return None
+    return root, repo, slug, head
+
+
+def land_state(root, repo, slug, head):
+    """A child's landing, as the land dim shows it: head, state (on,
+    conflict, noticket, pending) and why, plus the conflict's record."""
+    path = os.path.join(root, '.worktrees', slug)
+    rec = landings(repo, head).get(slug) or {}
+    cur = child_tip(path)
+    out = {'head': head}
+    if cur and rec.get('tip') == cur:
+        out['state'] = 'on'
+    elif rec.get('why') == 'no ticket':
+        out.update(state='noticket', why=f'{slug} names no ticket')
+    elif cur and rec.get('bad') == cur:
+        out.update({k: rec[k] for k in ('why', 'sha', 'subj', 'files',
+                                         'head_tip', 'since') if k in rec},
+                   state='conflict')
+    else:
+        hpath = os.path.join(root, '.worktrees', head)
+        out.update(state='pending', why=(
+            'no branch of its own' if not cur else
+            'it is mid-rebase' if git_op(path) else
+            f'head {head} has {busy(hpath)}' if busy(hpath) else
+            'not landed yet (autoland, every minute)'))
+    return out
+
+
+def note_text(root, repo, slug, head, st):
+    """What the child's agent must do to get on head, or ''."""
+    base = sh('git', '-C', root, 'symbolic-ref',
+              'refs/remotes/origin/HEAD').strip().replace(
+                  'refs/remotes/', '') or 'origin/main'
+    if st['state'] == 'noticket':
+        return (f'head-status autoland: {slug} names no ticket, so its '
+                f'commits can\'t land on head {head} (the restack drops a '
+                'commit no live child\'s ticket names). `wt parent off` '
+                'here if it is not head\'s.')
+    if st['state'] != 'conflict' or 'sha' not in st:
+        return ''
+    bad = {'sha': st['sha'], 'short': st['sha'][:11], 'subj': st['subj'],
+           'files': st['files']}
+    return resolve_msg(head, base, bad, 'head-status autoland (queued for '
+                       'your next turn, nothing woke you for it)')
+
+
+def note(args):
+    """`head-status note`: the child's queued landing note, once per
+    chat and conflict when a chat is named (see the header)."""
+    chat, path = '', '.'
+    if args[:1] == ['--hook']:
+        try:
+            d = json.loads(sys.stdin.read() or '{}')
+        except ValueError:
+            return
+        chat, path = d.get('session_id') or '', d.get('cwd') or ''
+    elif args[:1] == ['--chat'] and len(args) > 1:
+        chat, args = args[1], args[2:]
+        path = args[0] if args else '.'
+    elif args:
+        path = args[0]
+    top = sh('git', '-C', path, 'rev-parse', '--show-toplevel').strip() \
+        if path and os.path.isdir(path) else ''
+    at = child_at(top) if top else None
+    if not at:
+        return
+    st = land_state(*at)
+    text = note_text(*at, st)
+    if not text:
+        return
+    if chat:
+        seen = cache_path(at[1], f'.noted-{at[2]}')
+        key = f'{chat} {st.get("sha") or st["state"]}'
+        if key in read(seen).splitlines():
+            return
+        with open(seen, 'a') as fh:
+            fh.write(key + '\n')
+    print(text)
+
+
+def dim():
+    """`head-status dim`: refs on stdin, `ref TAB json` per child."""
+    refs = [ln.split('\t', 1)[0].strip() for ln in sys.stdin
+            if ln.strip()]
+    rows = os.environ.get('WT_REF_ROWS')
+    text = read(rows) if rows else sh('wt', 'ref', '--keyed',
+                                      stdin='\n'.join(refs))
+    for ln in text.splitlines():
+        f = ln.split('\t')
+        if len(f) < 12 or f[0] not in refs:
+            continue
+        at = child_at(f[11])
+        if at:
+            print(f'{f[0]}\t{json.dumps(land_state(*at))}')
 
 
 def dev_session(hpath):
@@ -1589,6 +1751,12 @@ def main():
         return
     if args == ['autoland']:
         autoland()
+        return
+    if args[:1] == ['note']:
+        note(args[1:])
+        return
+    if args == ['dim']:
+        dim()
         return
     full, refs = '--full' in args, '--refs' in args
     args = [a for a in args if a not in ('--full', '--refs')]

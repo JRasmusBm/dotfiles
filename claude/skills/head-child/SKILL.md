@@ -18,11 +18,13 @@ alone moves it.
   never push head or touch its worktree.
 - Commit only code that loads: head runs the stack he tries things
   on. A subject naming no ticket lands with yours appended.
-- A conflict: code leaves head alone, pings Rasmus on your row, and
-  tells you with the commit and the files. The fix is yours, on your
-  branch, with rerere on (the tell names the commands). The next
-  minute replays head with your resolution. If it never reproduces,
-  put it on your doc's `Open:` line.
+- A conflict: code leaves head alone and wakes nobody. At the start
+  of your next turn you get a note with the commit and the files. The
+  fix is yours, on your branch, with rerere on (the note names the
+  commands): the resolution goes in the shared rr-cache, and the next
+  minute replays head with it. When Rasmus wants it on head now (`wd
+  head`), you are told at once. If it never reproduces, put it on
+  your doc's `Open:` line.
 - `head-status` (in your worktree) shows what's on head. Your row
   says `not on head: ...` while you are off it.
 

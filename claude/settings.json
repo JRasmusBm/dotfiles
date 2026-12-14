@@ -59,6 +59,11 @@
             "type": "command",
             "command": "~/.claude/skill-fresh.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "~/.bin/head-status note --hook 2>/dev/null || true",
+            "timeout": 10
           }
         ]
       }

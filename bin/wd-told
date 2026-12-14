@@ -41,7 +41,7 @@ bl = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bl)
 sb = bl.sb
 
-KEY = re.compile(r"^wd-([\w-]+):(\d{4}-\d\d-\d\d)$")
+KEY = re.compile(r"^wd-([\w-]+):(\d{4}-\d\d-\d\d)(?::[\w.-]+)?$")
 OLD = {"tryresume": "tryresume", "shipp": "ship"}
 
 

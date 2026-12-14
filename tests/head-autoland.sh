@@ -4,7 +4,10 @@
 # child whose branch moved, no agent: its commits replace head's for its
 # ticket (a subject naming none gets the child's), an unmoved child is
 # left alone, a dirty head is skipped, a conflict leaves the child off
-# head, pings my inbox on its row and tells its agent once per tip, a
+# head and wakes nobody: recorded on the child (land dim), its rerere
+# note queued for the child's next turn (head-status note, once per
+# chat, gone once it lands), retried after the pass's others land and
+# landed by a resolution rerere recorded, a
 # child whose slug names no ticket pings once, a run overlapping one
 # that lands keeps the landings recorded. Temp repo, HOME and
 # LOCAL_CONFIG; notify and wt-tell faked; no origin remote until the
@@ -98,24 +101,68 @@ check 'one dropped from its branch is dropped from head' \
 
 child abc-4-gamma a.txt 'gamma' 'feat(gamma): also rewrite a (ABC-4)'
 _was="$(tip)"
+_g="$_r/.worktrees/abc-4-gamma"
 land
 land
 (cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
 check 'a conflict leaves head and the child off it' \
   'test "$(tip)" = "$_was" && grep -A3 "^NOT ON HEAD" "$_t/ov" |
    grep -q "ABC-4 .*conflict in .*: a.txt"'
-check 'it pings my inbox on the child row, once per tip' \
-  'test "$(lines notify)" = 1 &&
-   grep -q "^fail|land:abc-1-head:[0-9a-f]*|$_r/.worktrees/abc-4-gamma|abc-4-gamma|not landed on abc-1-head: conflict" \
-     "$FAKE/notify"'
-check 'and tells the child agent to resolve it with rerere, once' \
-  'test "$(lines tell)" = 1 && grep -q "^$_r/.worktrees/abc-4-gamma|land:" \
-     "$FAKE/tell" && grep -q "rerere.enabled=true rebase" "$FAKE/tell"'
-git -C "$_r/.worktrees/abc-4-gamma" reset -q --hard "$_base"
-child abc-4-gamma g.txt 'gamma' 'feat(gamma): g instead (ABC-4)'
+check 'it wakes nobody: no ping, no tell' \
+  'test "$(lines notify)" = 0 && test "$(lines tell)" = 0'
+_j="$XDG_CACHE_HOME/head-status/app/.landed-abc-1-head.json"
+check 'it is recorded on the child: commit, files, head tip' \
+  'jq -e --arg g "$(git -C "$_g" rev-parse HEAD)" --arg h "$_was" \
+     ".[\"abc-4-gamma\"] | .bad == \$g and .sha == \$g and
+      .files == [\"a.txt\"] and .head_tip == \$h" "$_j" > /dev/null'
+(cd "$_g" && head-status note --chat c1) > "$_t/n1"
+(cd "$_g" && head-status note --chat c1) > "$_t/n2"
+(cd "$_g" && head-status note --chat c2) > "$_t/n3"
+check "its note waits for the child's next turn: rerere, once per chat" \
+  'grep -q "rerere.enabled=true rebase" "$_t/n1" && grep -q a.txt "$_t/n1" &&
+   test ! -s "$_t/n2" && test -s "$_t/n3"'
+printf '{"session_id":"c3","cwd":"%s"}' "$_g" \
+  | head-status note --hook > "$_t/n4"
+check 'the prompt hook gives it, from the chat cwd' \
+  'grep -q "rerere.enabled=true rebase" "$_t/n4"'
+printf '%s\n' "$(git -C "$_g" rev-parse HEAD)" | WT_REF_ROWS="$_t/rows" \
+  sh -c "printf 'r4\tx\tabc-4-gamma\tapp\t\t\t\t\tchild:abc-1-head\t\t\t$_g\n' \
+    > $_t/rows; echo r4 | wt-dim-land" > "$_t/dim"
+check 'the land dim shows it: wls land.state:conflict' \
+  'grep -q "^r4	.*\"state\": \"conflict\"" "$_t/dim" &&
+   grep -q "\"head\": \"abc-1-head\"" "$_t/dim"'
+
+git -C "$_r" worktree add -q --detach "$_t/scratch" "$_was"
+git -C "$_t/scratch" -c rerere.enabled=true cherry-pick \
+  "$(git -C "$_g" rev-parse HEAD)" > /dev/null 2>&1
+echo 'alpha gamma' > "$_t/scratch/a.txt"
+git -C "$_t/scratch" add a.txt
+git -C "$_t/scratch" -c rerere.enabled=true commit -q --no-edit \
+  > /dev/null 2>&1
+git -C "$_r" worktree remove --force "$_t/scratch"
 land
-check 'a new tip that applies lands, and pings no more' \
-  'test "$(tip)" != "$_was" && test "$(lines notify)" = 1'
+check 'its resolution, recorded by rerere, lands the retried conflict' \
+  'test "$(cat "$_h/a.txt")" = "alpha gamma" && test "$(tip)" != "$_was" &&
+   test "$(lines notify)" = 0'
+(cd "$_g" && head-status note --chat c9) > "$_t/n5"
+check 'and its note is gone once it lands' 'test ! -s "$_t/n5"'
+
+git -C "$_r" worktree add -q -b fix/me/abc-9-qa "$_r/.worktrees/abc-9-qa" \
+  "$_base"
+printf 'abc-9-qa\tabc-1-head\n' >> "$LOCAL_CONFIG/worktrees/app.children"
+printf 'q\n' > "$_r/.worktrees/abc-9-qa/c.txt"
+git -C "$_r/.worktrees/abc-9-qa" add c.txt
+git -C "$_r/.worktrees/abc-9-qa" commit -q -m 'feat(qa): c is q (ABC-9)'
+land
+child abc-10-pa c.txt 'p' 'feat(pa): c is p (ABC-10)'
+git -C "$_r/.worktrees/abc-9-qa" rm -q c.txt
+printf 'q\n' > "$_r/.worktrees/abc-9-qa/d.txt"
+git -C "$_r/.worktrees/abc-9-qa" add d.txt
+git -C "$_r/.worktrees/abc-9-qa" commit -q --amend -m 'feat(qa): d is q (ABC-9)'
+land
+check "a conflict is retried once the pass's others landed" \
+  'test "$(cat "$_h/c.txt")" = p && test "$(cat "$_h/d.txt")" = q &&
+   ! jq -e ".[\"abc-10-pa\"].bad" "$_j" > /dev/null'
 
 _was="$(tip)"
 rm "$XDG_CACHE_HOME/head-status/app/.landed-abc-1-head.json"
@@ -131,7 +178,7 @@ printf 'misc\tabc-1-head\n' >> "$LOCAL_CONFIG/worktrees/app.children"
 land
 land
 check 'a child whose slug names no ticket pings once' \
-  'test "$(lines notify)" = 2 && grep -q "|misc|can.t land on abc-1-head: no ticket" \
+  'test "$(lines notify)" = 1 && grep -q "|misc|can.t land on abc-1-head: no ticket" \
      "$FAKE/notify"'
 gsed -i '/^misc	/d' "$LOCAL_CONFIG/worktrees/app.children"
 
