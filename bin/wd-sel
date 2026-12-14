@@ -1,6 +1,5 @@
 #!/bin/sh
 # wd-help: pick some of the piped refs in fzf, then run a wd subcommand
-# wd-alias: pick
 #
 # wd sel [SUBCOMMAND [ARG...]]
 #   wt ls board:ra | wd sel done      pick which of them are done

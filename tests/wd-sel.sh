@@ -46,8 +46,6 @@ r:gamma"'
 _check "a subcommand gets its args and the picks on stdin" \
   'test "$(echo "$_in" | FZF_DEFAULT_OPTS=--filter=gam "$_s" sel echo x 2>/dev/null)" = "args x
 r:gamma"'
-_check "by its alias" \
-  'test "$(echo "$_in" | FZF_DEFAULT_OPTS=--filter=bet "$_s" pick 2>/dev/null)" = "r:beta"'
 echo "$_in" | FZF_DEFAULT_OPTS=--filter=zzz "$_s" sel echo > "$_t/out" 2>/dev/null
 _check "nothing picked: exit 130, the subcommand never runs" \
   'test $? -eq 130 && ! test -s "$_t/out"'
