@@ -13,12 +13,11 @@ flag is given; nothing is started at boot (RAS-187).
         the quiet line, then per status its total, per repo, and
         indented under it per board section and per topic:
           dormant 152  (big 140, small 12)
-            board  none 120, IN PROGRESS 20, P0 12
+            board  none 120, IN PROGRESS 20, SHIPPING 12
             topic  other 130, Threads 15, Tooling 7
         --by repo,board,topic (default all): which breakdowns. Board:
         the unit's board section, `none` with no row. Topic: the
-        priority (`prio`) its branch or session names a ticket of,
-        by the outcome's text before `:`; `other` when on none.
+        unit's topic, `other` when it has none.
         --tsv: status dim value count, one row per nonzero count.
         Drill into a count: `wt ls dormant board:SHIPPING` (FILTER)
   wt ls FILTER... --revive [--agents]   bring dormant units back:
@@ -231,16 +230,34 @@ def git_root(d):
 
 
 def board(repo):
-    """branch-or-slug -> (section, section rank)."""
-    out, sec, rank = {}, None, 0
-    for ln in rows(os.path.join(BOARDS, repo)):
+    """branch-or-slug -> (section, section rank). A row moved into a
+    section from elsewhere (moved_from) shows and sorts as its origin
+    section, as if never moved."""
+    f = os.path.join(BOARDS, repo)
+    came = moved_from(f)
+    secs, ents = [], []
+    for ln in rows(f):
         t = ln[0].strip()
         if t.startswith("# "):
-            sec, rank = t[2:], rank + 1
-        elif t and sec:
-            out.setdefault(t, (sec, rank))
-            out.setdefault(t.rsplit("/", 1)[-1], (sec, rank))
+            secs.append(t[2:])
+        elif t and secs:
+            ents.append((t, secs[-1]))
+    rank = {}
+    for i, s in enumerate(secs):
+        rank.setdefault(s.upper(), i + 1)
+    out = {}
+    for t, s in ents:
+        s = came.get(t, s)
+        v = (s, rank.get(s.upper(), len(secs) + 1))
+        out.setdefault(t, v)
+        out.setdefault(t.rsplit("/", 1)[-1], v)
     return out
+
+
+def moved_from(f):
+    """entry -> the section it was moved out of: the board's side file
+    (`prio sync` keeps <board>.p0 as entry<TAB>section)."""
+    return {r[0]: r[1] for r in rows(f + ".p0") if len(r) > 1 and r[1]}
 
 
 def heads(repo):
@@ -569,7 +586,13 @@ def resolve(refs, offline, field, keyed):
     return rc
 
 
+<<<<<<< Updated upstream
 def matches(u, units, filters, tps):
+||||||| Stash base
+def matches(u, units, filters, tps=None):
+=======
+def matches(u, units, filters):
+>>>>>>> Stashed changes
     if not filters or "all" in filters:
         return True
     kinds = {}
@@ -584,8 +607,14 @@ def matches(u, units, filters, tps):
                 ok = norm(u["board"] if u["board"] != "-" else "none") \
                     in named("board", v, units, tps, loose=True)
             elif d == "topic":
+<<<<<<< Updated upstream
                 ok = norm(topic(u, tps)) in named("topic", v, units, tps,
                                                   loose=True)
+||||||| Stash base
+                ok = norm(topic(u, tps or {})) == v
+=======
+                ok = norm(topic_of(u)) == v
+>>>>>>> Stashed changes
             else:
                 ok = norm(u["repo"]) == v
         elif f in ORDER:
@@ -660,6 +689,9 @@ def show(sel, tsv):
         print(f"# {st.upper()} ({len(group)})")
         for u in group:
             extra = [u["repo"], u["board"]]
+            tp = topic_of(u)
+            if tp != "other":
+                extra.append(tp)
             if u["idle"] != "-":
                 extra.append("idle " + u["idle"])
             if u["agent"] != "-":
@@ -673,10 +705,24 @@ def show(sel, tsv):
         print()
 
 
-def topics():
-    """TICKET -> short outcome, as prio links them: the tickets sync
-    last read (priorities.tickets), else the last snapshot that held
-    the ticket open (priorities.log, so a done one older than a week
+def topic_of(u, _c={}):
+    """The unit's topic, `other` when it has none: the one seam show,
+    counts and filters read. Its branch or session names a ticket;
+    ticket_topics() maps tickets to topics."""
+    if "t" not in _c:
+        _c["t"] = ticket_topics()
+    for n in (u["branch"], u["session"]):
+        for t in TICKETS.findall(n or ""):
+            if t.upper() in _c["t"]:
+                return _c["t"][t.upper()]
+    return "other"
+
+
+def ticket_topics():
+    """TICKET -> its topic. Today from prio: its outcomes, short, as
+    prio links them:
+    the tickets sync last read (priorities.tickets), else the last
+    snapshot that held the ticket open (priorities.log, so a done one older than a week
     still counts), when that outcome is still ranked. Files only."""
     ranked = {}
     for r in rows(PRIO):
@@ -703,14 +749,6 @@ def short(outcome):
 TICKETS = re.compile(r"(?<![a-z0-9])([a-z]+-[0-9]+)(?![0-9])", re.I)
 
 
-def topic(u, tps):
-    for n in (u["branch"], u["session"]):
-        for t in TICKETS.findall(n or ""):
-            if t.upper() in tps:
-                return tps[t.upper()]
-    return "other"
-
-
 def wrap(head, items):
     """HEAD then ITEMS joined by ", ", wrapped at 80 columns under the
     first item."""
@@ -727,12 +765,11 @@ def wrap(head, items):
 
 
 def counts(sel, tsv, dims):
-    tps = topics() if "topic" in dims else {}
     by = {st: {d: {} for d in dims} for st in ORDER}
     for u in sel:
         vals = {"repo": u["repo"],
                 "board": u["board"] if u["board"] != "-" else "none",
-                "topic": topic(u, tps) if "topic" in dims else ""}
+                "topic": topic_of(u) if "topic" in dims else ""}
         for d in dims:
             b = by[u["status"]][d]
             b[vals[d]] = b.get(vals[d], 0) + 1
@@ -960,9 +997,14 @@ def main(argv):
               + ", ".join(d + ":" for d in FILTER_DIMS), file=sys.stderr)
         return 2
     units = collect("--offline" in flags)
+<<<<<<< Updated upstream
     tps = topics() if filters else {}
+||||||| Stash base
+    tps = topics() if any(f.startswith("topic:") for f in filters) else None
+=======
+>>>>>>> Stashed changes
     sel = sorted((u for u in units.values()
-                  if matches(u, units, filters, tps)), key=sort_key)
+                  if matches(u, units, filters)), key=sort_key)
     force = "--force" in flags
     if "--revive" in actions:
         return revive(sel, units, "--agents" in flags, force)
