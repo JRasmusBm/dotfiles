@@ -201,6 +201,9 @@ _check "ref: refs back to their --tsv rows, in order, args or stdin" \
     | cut -f2 | tr "\n" " ")" = "x-14 x-12 " \
     && test "$(wt-ls --offline idle | wt-ls --offline --resolve | cut -f1,2)" \
       = "idle	x-11"'
+_check "ref: a piped line's first TAB field is its ref" \
+  'test "$(printf "wt1:r/x-12\t{\"a\":1}\n" \
+    | wt-ls --offline --resolve --keyed | cut -f1,3)" = "wt1:r/x-12	x-12"'
 _check "ref: --field prints one column" \
   'wt-ls --offline --resolve --field path wt1:r/x-12 \
     | grep -qx "/.*/r/.worktrees/x-12"'

@@ -484,7 +484,7 @@ def main(argv):
         return 0
     m = os.fstat(0).st_mode
     if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
-        refs = [r.strip() for r in sys.stdin if r.strip()]
+        refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
     if not refs:
         _, out, _ = run(["wt", "ls", "board:SHIPPING", "--refs"])
         refs = out.split()

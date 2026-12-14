@@ -1,7 +1,8 @@
 #!/bin/bash
 #
 # wd — worktree do: run a subcommand on worktree refs (`wt ls` refs),
-# given as args or piped on stdin.
+# given as args or piped on stdin, one per line: a line's first TAB
+# field, so `ref<TAB>…` rows (a filter's output) pipe on as they are.
 #
 #   wd                      list the subcommands
 #   wd <name|alias> [ARG...]   run one; args and stdin pass through
