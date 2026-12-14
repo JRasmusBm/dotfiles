@@ -54,6 +54,19 @@ is "badge: P1 for rank 2 before blocked" \
   "#[fg=red,bold]P1#[default] #[fg=red]blocked "
 rm "$_b.blocked"
 
+_o="$_r/.worktrees/other"
+_g() {
+  _d="$1"; shift
+  git -C "$_d" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t "$@"
+}
+_c() { echo "$2" > "$1/f"; _g "$1" add f; _g "$1" commit -q -m "$2"; }
+_c "$_r" main
+_c "$_o" other
+_g "$_o" rebase -q main > /dev/null 2>&1
+is "badge: mid-rebase (detached), its section by the rebased branch" \
+  "$(wt-badge "$_o")" "#[fg=yellow]in progress "
+_g "$_o" rebase --abort
+
 prio warn feat/jrb/new-thing 2> "$_t/err"; _rc=$?
 is "warn: exit 0 (never blocks)" "$_rc" 0
 grep -q 'P1 Two: abc-2-two (no agent)' "$_t/err" \
