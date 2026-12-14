@@ -172,6 +172,13 @@ _check "filter: topic:, and dims narrow each other" \
 _check "filter: a dim prefix spells it (t:, b:)" \
   'test "$(_ls t:ship-it --tsv | cut -f2)" = x-14 \
     && test "$(_ls dormant b:ship --tsv | cut -f2)" = x-12'
+_check "filter: topic: fuzzy (prefix, word, letters in order), bare too" \
+  'test "$(_ls t:ship --tsv | cut -f2)" = x-14 \
+    && test "$(_ls t:with --tsv | cut -f2)" = x-12 \
+    && test "$(_ls t:shpit --tsv | cut -f2)" = x-14 \
+    && test "$(_ls second --tsv | cut -f2)" = x-12'
+_check "filter: a dim: value naming nothing lists the names" \
+  '_ls t:zzz --tsv | grep -q "topics: other"'
 _check "filter: wc and actions take the same grammar" \
   '_ls --wc board:shipping --by repo | grep -qx "dormant 1  (r 1)"'
 _check "filter: an unknown dim is refused" \

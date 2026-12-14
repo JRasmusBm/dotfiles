@@ -57,7 +57,10 @@ for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
 children); a dim takes any prefix (`t:Threads`). Values ignore
 case, and space, `-` and `_` match alike: `board:in-progress` =
-`board:"IN PROGRESS"`. Filters of one kind
+`board:"IN PROGRESS"`. A board or topic value picks by the first
+of: exact, prefix or word initials (`b:ip`), a word's prefix
+(`t:errors`), a substring, its letters in order (`t:thrd`). A bare
+word is a board, else a topic, by exact, prefix or initials. Filters of one kind
 widen, of different kinds narrow, so a wc line drills down as
 `wt ls dormant board:SHIPPING`. An action needs at least one.
 
@@ -467,21 +470,43 @@ def norm(v):
     return " ".join(re.split(r"[\s_-]+", v.casefold())).strip()
 
 
-def boards(v, units, warn=False, _c={}):
-    """Board names v names: the exact name, else every one it prefixes
-    or whose word initials it spells (ship, nf, pr, ip)."""
-    if v not in _c:
-        names = {norm(u["board"] if u["board"] != "-" else "none")
-                 for u in units.values()}
-        _c[v] = {v} if v in names else {
-            n for n in names if n.startswith(v)
-            or "".join(w[0] for w in n.split()) == v.replace(" ", "")}
-        _c[v] = (_c[v], sorted(names))
-    hits, names = _c[v]
-    if not hits and warn:
-        print(f"wt ls: board:{v}: no board; boards: " + ", ".join(names),
-              file=sys.stderr)
-    return hits
+def pick(v, names, loose):
+    """Names v picks: the exact name, else every one it prefixes or
+    whose word initials it spells (ship, nf, ip); loose (a dim:
+    filter) goes on: a word it prefixes (errors), it inside one
+    (ool), its letters in order (thrd)."""
+    tiers = [lambda n: n == v,
+             lambda n: n.startswith(v)
+             or "".join(w[0] for w in n.split()) == v.replace(" ", "")]
+    if loose:
+        sub = re.compile(".*?".join(map(re.escape, v.replace(" ", ""))))
+        tiers += [lambda n: any(w.startswith(v) for w in n.split()),
+                  lambda n: v in n,
+                  lambda n: bool(sub.search(n.replace(" ", "")))]
+    for t in tiers:
+        hits = {n for n in names if t(n)}
+        if hits:
+            return hits
+    return set()
+
+
+def names(dim, units, tps):
+    return {norm(u["board"] if u["board"] != "-" else "none")
+            if dim == "board" else norm(topic(u, tps))
+            for u in units.values()}
+
+
+def named(dim, v, units, tps, loose=False, _c={}):
+    """dim's names (board or topic) v picks; a dim: filter that picks
+    none warns once with the names there are."""
+    k = (dim, v, loose)
+    if k not in _c:
+        ns = names(dim, units, tps)
+        _c[k] = pick(v, ns, loose)
+        if not _c[k] and loose:
+            print(f"wt ls: {dim}:{v}: no {dim}; {dim}s: "
+                  + ", ".join(sorted(ns)), file=sys.stderr)
+    return _c[k]
 
 
 def expand(filters):
@@ -544,7 +569,7 @@ def resolve(refs, offline, field, keyed):
     return rc
 
 
-def matches(u, units, filters, tps=None):
+def matches(u, units, filters, tps):
     if not filters or "all" in filters:
         return True
     kinds = {}
@@ -557,9 +582,10 @@ def matches(u, units, filters, tps=None):
                            if u["head"].startswith("child:") else "")
             elif d == "board":
                 ok = norm(u["board"] if u["board"] != "-" else "none") \
-                    in boards(v, units, warn=True)
+                    in named("board", v, units, tps, loose=True)
             elif d == "topic":
-                ok = norm(topic(u, tps or {})) == v
+                ok = norm(topic(u, tps)) in named("topic", v, units, tps,
+                                                  loose=True)
             else:
                 ok = norm(u["repo"]) == v
         elif f in ORDER:
@@ -568,10 +594,15 @@ def matches(u, units, filters, tps=None):
         elif any(x["repo"] == f for x in units.values()):
             ok = u["repo"] == f
             k = "repo"
-        elif not any(c in f for c in "*?[") and boards(norm(f), units):
+        elif not any(c in f for c in "*?[") and named(
+                "board", norm(f), units, tps):
             ok = norm(u["board"] if u["board"] != "-" else "none") \
-                in boards(norm(f), units)
+                in named("board", norm(f), units, tps)
             k = "board"
+        elif not any(c in f for c in "*?[") and named(
+                "topic", norm(f), units, tps):
+            ok = norm(topic(u, tps)) in named("topic", norm(f), units, tps)
+            k = "topic"
         else:
             ok = fnmatch.fnmatchcase(u["session"], f) or \
                 fnmatch.fnmatchcase(u["branch"], f)
@@ -929,7 +960,7 @@ def main(argv):
               + ", ".join(d + ":" for d in FILTER_DIMS), file=sys.stderr)
         return 2
     units = collect("--offline" in flags)
-    tps = topics() if any(f.startswith("topic:") for f in filters) else None
+    tps = topics() if filters else {}
     sel = sorted((u for u in units.values()
                   if matches(u, units, filters, tps)), key=sort_key)
     force = "--force" in flags
