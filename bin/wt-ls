@@ -21,9 +21,10 @@ flag is given; nothing is started at boot (RAS-187).
           dormant 152  (big 140, small 12)
             board  none 120, IN PROGRESS 20, SHIPPING 12
             topic  other 130, Threads 15, Tooling 7
-        --by repo,board,topic (default all): which breakdowns. Board:
-        the unit's board section, `none` with no row. Topic: the
-        unit's topic, `other` when it has none.
+        --by repo,board,topic,linear (default all): which
+        breakdowns. Board: the unit's board section, `none` with no
+        row. Topic: the unit's topic, `other` when it has none.
+        Linear: its ticket's state, `none` with no ticket.
         --tsv: status dim value count, one row per nonzero count
         (unstarted: dim team where the others have repo).
         Piped (no --tsv/--view): the counted refs, as `wt ls` piped.
@@ -47,9 +48,9 @@ flag is given; nothing is started at boot (RAS-187).
         Stalled: the turn ended with none of those, the session died
         or Claude exited (dormant). wt-sync runs `wt ls all
         --stall --offline` every minute
-  wt ls FILTER... --clean   stale units: a merged PR `wt done`,
-        a closed one `wt cancel`, a gone worktree leaves the saved
-        list and its session ends; untouched or branch-gone ones are
+  wt ls FILTER... --clean   stale units: a merged PR or Done ticket
+        `wt done`, a closed PR or Canceled ticket `wt cancel`, a
+        gone worktree leaves the saved list and its session ends; untouched or branch-gone ones are
         named, left to you
 
 Claude's isolated worktrees (.claude/worktrees/*, subagents' and
@@ -77,10 +78,12 @@ ticket number):
            no session. A repo's main checkout is a unit only while a
            Claude runs in it, or, its session not up, a saved chat
            waits to be revived: a bare terminal there is not work
-  stale    not working, warm or idle, and: PR merged or closed, upstream
-           branch gone, worktree gone, or untouched 14 days
-           (WT_LS_STALE_DAYS); a merged PR under PROD REVIEW, TO
-           ANNOUNCE or SHIPPING is not stale
+  stale    not working, warm or idle, and: its ticket Done or Canceled
+           (`ticket done`, `ticket canceled`), else its PR merged or
+           closed, else untouched 14 days (WT_LS_STALE_DAYS); or
+           upstream branch gone, worktree gone; a Done ticket or
+           merged PR under PROD REVIEW, TO ANNOUNCE or SHIPPING is
+           not stale
   unstarted  a Linear ticket not started (Backlog, Todo), mine or in a
            team of $WT_LS_TEAMS (default RAS), that no unit carries:
            work to pick (`wd start REF`). Its session is the slug a
@@ -89,17 +92,25 @@ ticket number):
            rows ordered by it), board its Linear state, age since its
            last update. Read from the cache
            $LOCAL_CONFIG/wt-ls.unstarted, never waited on: wt-sync
-           refreshes it every minute (`wt-ls --fetch-unstarted`), a
-           run finding it 5 minutes old refreshes it in the background;
-           actions (--revive, --stall, …) never touch one
+           refreshes it every minute (`wt-ls --fetch-linear`, with
+           the ticket states below), a run finding it 5 minutes old
+           refreshes it in the background; actions (--revive,
+           --stall, …) never touch one
+
+Every unit with a ticket in its branch or session (exp-2038, ras-12)
+shows its Linear state, `linear:Done` (`linear:?`: not in the cache
+yet); one with none shows nothing (--tsv `-`). The cache
+$LOCAL_CONFIG/wt-ls.linear is fetched with the unstarted one, the
+same way.
 
 FILTER: a status, a repo, a Linear team prefix (`ras`, `exp`: its
 tickets), a session (glob), `all`, or `dim:value`
 for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
 children), `pr:merged` (open, closed, `none`: no PR, or a number:
-`pr:625`), `slot:busy` (run-slot's view per session: busy,
-starting, parked, queued, idle, closed; `load` explains them); a dim
+`pr:625`), `linear:done` (a state by prefix: `linear:in-r`,
+`linear:none`: no ticket, `linear:?`: not cached yet),
+`slot:busy` (run-slot's view per session: busy, starting, parked, queued, idle, closed; `load` explains them); a dim
 takes any prefix (`t:Threads`). Values ignore
 case, and space, `-` and `_` match alike: `board:in-progress` =
 `board:"IN PROGRESS"`. A board or topic value picks by the first
@@ -135,9 +146,9 @@ last status change (`-`: neither known).
 --tsv: status session repo branch agent idle board head pr why path
 age hold (warm: its close time; idle: its keep reason) eta (a
 SHIPPING or PROD REVIEW row's `live ~21:40, 25m late`, wt-eta; shown
-on its row too) url (an unstarted ticket's Linear URL, else -), one
-row per unit, no headings; why has `quiet` for
-a quiet one (`wt quiet`: its tells are held). Working/warm/idle come
+on its row too) url (an unstarted ticket's Linear URL, else -) linear
+(its ticket's state, `?` not cached, `-` no ticket), one row per
+unit, no headings; why has `quiet` for a quiet one (`wt quiet`: its tells are held). Working/warm/idle come
 from Claude's session files (status, statusUpdatedAt) and run-slot's
 close rule, the signals run-slot uses. PR state: one `gh pr list` per repo, cached in
 $LOCAL_CONFIG/wt-ls.prs/: a cache older than 5 minutes is served and
@@ -183,10 +194,12 @@ SAVED = os.path.join(CFG, "tmux-revive.saved")
 CLOSED = os.path.join(CFG, "run-slots", "closed")
 BOARDS = os.path.join(CFG, "worktrees")
 PRS = os.path.join(CFG, "wt-ls.prs")
-DIMS = ["repo", "board", "topic"]
+DIMS = ["repo", "board", "topic", "linear"]
 STALE_DAYS = float(os.environ.get("WT_LS_STALE_DAYS", "14"))
 ORDER = ["working", "warm", "idle", "dormant", "stale", "unstarted"]
 UNSTARTED = os.path.join(CFG, "wt-ls.unstarted")
+LINEAR = os.path.join(CFG, "wt-ls.linear")
+DONE = {"completed": "ticket done", "canceled": "ticket canceled"}
 TEAMS = os.environ.get("WT_LS_TEAMS", "RAS").split()
 # An idle chat's run-slot reason (candidate()), as its short label.
 HOLDS = [("asked me", "asked me"), ("focused", "focused"),
@@ -420,31 +433,74 @@ def fetch_prs(repo, root):
     return m
 
 
-ISSUES = """query($f: IssueFilter, $a: String) {
+ISSUES = """query($f: IssueFilter, $a: String VARS) {
   issues(first: 100, after: $a, filter: $f) {
     nodes { identifier title url updatedAt state { name type }
             assignee { name isMe } }
-    pageInfo { hasNextPage endCursor } } }"""
+    pageInfo { hasNextPage endCursor } } TICKETS }"""
+TICKETS = "t%d: issues(first: 250, filter: $t%d) " \
+    "{ nodes { identifier state { name type } } }"
 
 
-def fetch_unstarted():
-    """Write the cache of unstarted tickets: Backlog or Todo, mine or in
-    a team of TEAMS. bin/prio's Linear client (its key, its fake)."""
+def fetch_linear():
+    """Write both Linear caches in one query (its first page): the
+    unstarted tickets (Backlog or Todo, mine or in a team of TEAMS)
+    and each unit's ticket's state, by team and number (a ticket
+    Linear doesn't have is left out). bin/prio's Linear client (its
+    key, its fake)."""
     gql = module("prio").gql
+    ids = sorted({tid(u) for u in collect(True, moving=False).values()
+                  if u["status"] != "unstarted"} - {""})
+    tv = {}
+    for i in range(0, len(ids), 250):
+        by = {}
+        for x in ids[i:i + 250]:
+            k, n = x.rsplit("-", 1)
+            by.setdefault(k, []).append(int(n))
+        tv[f"t{i // 250}"] = {"or": [
+            {"and": [{"team": {"key": {"eq": k}}}, {"number": {"in": ns}}]}
+            for k, ns in by.items()]}
     f = {"state": {"type": {"in": ["backlog", "unstarted"]}},
          "or": [{"assignee": {"isMe": {"eq": True}}},
                 {"team": {"key": {"in": TEAMS}}}]}
-    out, after = [], None
+    out, after, states = [], None, {}
     for _ in range(10):
-        d = gql(ISSUES, {"f": f, "a": after})["issues"]
+        q = ISSUES.replace("VARS", "".join(
+            f", ${k}: IssueFilter" for k in tv)).replace(
+            "TICKETS", " ".join(TICKETS % (j, j) for j in range(len(tv))))
+        d = gql(q, dict(tv, f=f, a=after))
+        for k in tv:
+            for v in (d.get(k) or {}).get("nodes", []):
+                states[v["identifier"].upper()] = [v["state"]["name"],
+                                                   v["state"]["type"]]
+        d = d["issues"]
         out += d["nodes"]
         if not d["pageInfo"]["hasNextPage"]:
             break
-        after = d["pageInfo"]["endCursor"]
-    tmp = f"{UNSTARTED}.{os.getpid()}.tmp"
-    with open(tmp, "w") as fh:
-        json.dump(out, fh)
-    os.replace(tmp, UNSTARTED)
+        after, tv = d["pageInfo"]["endCursor"], {}
+    for path, v in ((UNSTARTED, out), (LINEAR, states)):
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as fh:
+            json.dump(v, fh)
+        os.replace(tmp, path)
+
+
+def linear_cache(offline):
+    """(unstarted tickets, ticket id -> [state name, type]) from the
+    caches, never waited on: one 5 minutes old (or none) is refreshed
+    in the background."""
+    vals, old = [], False
+    for path, empty in ((UNSTARTED, []), (LINEAR, {})):
+        try:
+            with open(path) as fh:
+                vals.append(json.load(fh))
+            old = old or NOW - os.path.getmtime(path) >= 300
+        except (OSError, ValueError):
+            vals.append(empty)
+            old = True
+    if old and not offline:
+        later(LINEAR + ".lock", "--fetch-linear")
+    return vals
 
 
 def slug(i):
@@ -459,18 +515,8 @@ def slug(i):
     return i["identifier"].lower() + ("-" + s if s else "")
 
 
-def unstarted(units, offline):
-    """The unstarted tickets no unit carries, as units. Served from
-    the cache, never waited on: one 5 minutes old (or none) is
-    refreshed in the background."""
-    try:
-        with open(UNSTARTED) as fh:
-            issues = json.load(fh)
-        old = NOW - os.path.getmtime(UNSTARTED) >= 300
-    except (OSError, ValueError):
-        issues, old = [], True
-    if old and not offline:
-        later(UNSTARTED + ".lock", "--fetch-unstarted")
+def unstarted(units, issues):
+    """The unstarted tickets no unit carries, as units."""
     have = {f"{m.group(1)}-{m.group(2)}".casefold() for u in units.values()
             for m in [ticket_m(u["branch"], u["session"])] if m}
     out = []
@@ -493,7 +539,7 @@ def unstarted(units, offline):
             ["for " + a["name"] if a else "unassigned"],
             "saved": [], "agents": [], "closed": None, "main": False,
             "touched": t, "slot": [], "hold": "-", "eta": "-", "moves": None,
-            "url": i.get("url") or "-",
+            "url": i.get("url") or "-", "linear": st.get("name") or "?",
             "age": ago(t) if t else "-"})
     return out
 
@@ -553,6 +599,12 @@ def ticket_m(*names):
 def ticket(*names):
     m = ticket_m(*names)
     return int(m.group(2)) if m else 10 ** 9
+
+
+def tid(u):
+    """The unit's ticket id (EXP-2038), or ""."""
+    m = ticket_m(u["branch"], u["session"])
+    return f"{m.group(1)}-{m.group(2)}".upper() if m else ""
 
 
 def team(u):
@@ -777,6 +829,7 @@ def collect(offline, moving=True):
             units[s]["slot"] = v
     holds = box.get("hold", {})
     wake, w8 = box.get("wake", {}), w8s()
+    issues, states = linear_cache(offline)
     for u in list(units.values()):
         live = u["agents"]
         busy = [a for a in live if a.get("status") == "busy"]
@@ -813,11 +866,18 @@ def collect(offline, moving=True):
                     dict.fromkeys(x[:8] for x in sids))
         if u["path"] != "-" and not os.path.isdir(u["path"]):
             u["why"].append("worktree gone")
+        t = tid(u)
+        name, kind = states.get(t, ["?", ""]) if t else ["-", ""]
+        u["linear"] = name
         if not u["main"]:
             st = u["pr"].split(":")[-1]
-            if st in ("merged", "closed") and u["board"] not in NOT_STALE:
+            if kind in DONE and not live and \
+                    u["board"] not in NOT_STALE:
+                u["why"].append(DONE[kind])
+            elif st in ("merged", "closed") and \
+                    u["board"] not in NOT_STALE:
                 u["why"].append("pr " + st)
-            if os.path.isdir(u["path"]) and u["touched"] and \
+            elif os.path.isdir(u["path"]) and u["touched"] and \
                     NOW - u["touched"] > STALE_DAYS * 86400:
                 u["why"].append("untouched")
         u["age"] = ago(u["touched"]) if u["touched"] else "-"
@@ -832,12 +892,12 @@ def collect(offline, moving=True):
         if moving:
             u["moves"] = moves(u, wake, w8)
         u["url"] = "-"
-    for u in unstarted(units, offline):
+    for u in unstarted(units, issues):
         units.setdefault(u["session"], u)
     return units
 
 
-FILTER_DIMS = ["board", "topic", "repo", "head", "pr", "slot"]
+FILTER_DIMS = ["board", "topic", "repo", "head", "pr", "slot", "linear"]
 
 
 def names(dim, units):
@@ -1007,6 +1067,9 @@ def test(u, units, f):
             ok = norm(topic_of(u)) in named("topic", v, units, loose=True)
         elif d == "slot":
             ok = any(x.startswith(v) for x in u["slot"])
+        elif d == "linear":
+            ok = norm(u["linear"] if u["linear"] != "-" else "none") \
+                .startswith(v)
         elif d == "pr":
             n, _, st = u["pr"].partition(":")
             ok = (st or "none").startswith(v) or v.lstrip("#") \
@@ -1045,7 +1108,8 @@ def sort_key(u):
 
 
 COLS = ["status", "session", "repo", "branch", "agent", "idle", "board",
-        "head", "pr", "why", "path", "age", "hold", "eta", "url"]
+        "head", "pr", "why", "path", "age", "hold", "eta", "url",
+        "linear"]
 
 
 def cell(u, c):
@@ -1090,9 +1154,11 @@ def show(sel, tsv):
                 extra.append(f"kept: {u['hold']}")
             if u["agent"] != "-":
                 extra.append(u["agent"])
-            for c in ("head", "pr", "eta"):
-                if u[c] != "-":
-                    extra.append(u[c])
+            for c in ("head", "pr", "linear", "eta"):
+                if u[c] != "-" and not (c == "linear"
+                                        and u["status"] == "unstarted"):
+                    extra.append("linear:" + u[c] if c == "linear"
+                                 else u[c])
             if u["why"]:
                 extra.append(",".join(u["why"]))
             print(f"{u['session'][:w]:<{w}}  {u['age']:>4}  "
@@ -1133,7 +1199,8 @@ def counts(sel, tsv, dims):
     for u in sel:
         vals = {"repo": home(u),
                 "board": u["board"] if u["board"] != "-" else "none",
-                "topic": topic_of(u) if "topic" in dims else ""}
+                "topic": topic_of(u) if "topic" in dims else "",
+                "linear": u["linear"] if u["linear"] != "-" else "none"}
         for d in dims:
             b = by[u["status"]][d]
             b[vals[d]] = b.get(vals[d], 0) + 1
@@ -1349,9 +1416,9 @@ def clean(sel):
             say("forgot", u, "worktree gone")
             continue
         cmd = None
-        if "pr merged" in why:
+        if "pr merged" in why or "ticket done" in why:
             cmd = "done"
-        elif "pr closed" in why:
+        elif "pr closed" in why or "ticket canceled" in why:
             cmd = "cancel"
         if cmd is None:
             say("skip", u, ",".join(why) + ": wt done|cancel it yourself")
@@ -1381,8 +1448,8 @@ def main(argv):
     if argv[:1] == ["--fetch-prs"] and len(argv) == 3:
         fetch_prs(*argv[1:])
         return 0
-    if argv == ["--fetch-unstarted"]:
-        fetch_unstarted()
+    if argv == ["--fetch-linear"]:
+        fetch_linear()
         return 0
     dims, rest, i = DIMS, [], 0
     while i < len(argv):
@@ -1393,7 +1460,7 @@ def main(argv):
             i += 1 if "=" in a else 2
             dims = [d for d in DIMS if d in v.split(",")]
             if not dims or set(v.split(",")) - set(DIMS):
-                print("wt wc: --by takes repo,board,topic",
+                print("wt wc: --by takes " + ",".join(DIMS),
                       file=sys.stderr)
                 return 2
             continue

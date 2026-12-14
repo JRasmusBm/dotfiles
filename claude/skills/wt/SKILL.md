@@ -33,13 +33,15 @@ time; idle: past it, a keep reason holds it, e.g. a w8), then
 unstarted: Linear Backlog/Todo tickets, mine or RAS's, no unit yet
 (repo `linear`, shown and counted as its team, EXP or RAS, and
 filtered by it: `wls unstarted exp`; board its state; `wls unstarted
-| wd start` starts them, other wd subcommands skip them); `wt wc [filter] [--by repo,board,topic]` only counts
+| wd start` starts them, other wd subcommands skip them); `wt wc [filter] [--by repo,board,topic,linear]` only counts
 them, per status, then per repo, board section and topic. Topics
 are `topic`'s (`topic` lists them; `mv`, `link` to a Linear project,
 label or parent); `wt settopic T` moves the pane's unit, another's
 via `wd wt settopic T -- REF`. A
 filter is a status, repo, session glob or `dim:value` (`board:`,
-`topic:`, `repo:`, `head:`, `pr:merged|open|closed|none|625`; case and `-`/`_`/space alike; a board by prefix or
+`topic:`, `repo:`, `head:`, `pr:merged|open|closed|none|625`,
+`linear:done` (its ticket's state, a row's `linear:Done`; stale:
+`ticket done`); case and `-`/`_`/space alike; a board by prefix or
 initials: `board:ship`, `board:nf`, or bare: `wls dormant ship`), the
 same for ls, wc and actions: `wt ls dormant board:shipping` lists
 what a wc count holds. `-FILTER` excludes what it alone picks:
