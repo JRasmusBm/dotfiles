@@ -98,7 +98,7 @@ _check "a dormant unit is skipped; an unknown one too, exit 1" \
   'test "$_rc" = 1 && test ! -s "$LOG" \
     && printf "%s\n" "$_out" | grep -qx "skipped	nope: no such unit"'
 _reset
-_out="$(TMUX_PANE=%1 wd ks . wt-a </dev/null)"
+_out="$(TMUX_PANE=%1 wd ks . </dev/null)"
 _check "'.' finds the pane's unit and goes through --kill unskipped" \
   'test "$(cat "$LOG")" = "kill  pane=: wt1:r/wt-a "'
 _reset
@@ -110,6 +110,15 @@ _reset
 _out="$(wd ks r </dev/null)"; _rc=$?
 _check "a repo name is not a filter: no unit is called r, none die" \
   'test "$_rc" = 1 && test ! -s "$LOG"'
+_reset
+_out="$(echo wt1:r/wt-a | TMUX_PANE=%1 wd ks)"
+_check "the pane's own session piped in: wt ls --kill sees the pane" \
+  'test "$(cat "$LOG")" = "kill  pane=%1: wt1:r/wt-a "'
+_reset
+_out="$(cd "$_t" && touch wt-a && wd ks "foo wt-a" "*" </dev/null)"
+_check "an arg is one name: not split on spaces, not globbed" \
+  'test ! -s "$LOG" && printf "%s\n" "$_out" | grep -qx \
+    "skipped	foo wt-a: no such unit"'
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" = 0
