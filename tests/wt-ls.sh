@@ -26,6 +26,12 @@ cat > "$FAKE/bin/tmux-revive" <<'X'
 echo "tmux-revive $*" >> "$FAKE/log"
 test "$1" != start || sed 's/^/row /' >> "$FAKE/log"
 X
+# wt stall prints its move, as the real one does.
+cat > "$FAKE/bin/wt" <<'X'
+#!/bin/sh
+echo "wt $*" >> "$FAKE/log"
+test "$1" != stall || echo "wt: $2 → # moved" >&2
+X
 chmod +x "$FAKE/bin/"*
 
 _pass=0 _fail=0
@@ -366,6 +372,37 @@ _check "prs: then refreshed in the background" \
   'grep -q "\"fix/x-14\": \[9, \"OPEN\"\]" "$LOCAL_CONFIG/wt-ls.prs/r"'
 printf '{"fix/x-13": [7, "MERGED"], "fix/x-12": [6, "MERGED"]}' \
   > "$LOCAL_CONFIG/wt-ls.prs/r"
+
+_bd="$LOCAL_CONFIG/worktrees/r"
+cp "$_bd" "$_t/board"
+: > "$FAKE/log"
+_out="$(_ls all --stall)"
+_check "stall: IN PROGRESS rows nothing moves (idle, stale, dormant P0)" \
+  'grep -qx "wt stall fix/x-11 x-11" "$FAKE/log" \
+    && grep -qx "wt stall fix/x-13 x-13" "$FAKE/log" \
+    && grep -qx "wt stall fix/x-14 x-14" "$FAKE/log" \
+    && printf "%s\n" "$_out" | grep -qx "stalled	x-11"'
+_check "stall: never a working one, a row off IN PROGRESS or the main" \
+  '! grep -q "stall fix/x-10\|stall fix/x-12\|stall main" "$FAKE/log"'
+printf 'x-11\tfix/x-11\t2099-01-01T00:00\tci\t\t%s\n' "$_r" \
+  > "$_bd.waiting"
+: > "$FAKE/log"
+_ls x-11 --stall >/dev/null
+_check "stall: an open wt w8 moves it" '! test -s "$FAKE/log"'
+printf 'x-11\tfix/x-11\t2000-01-01T00:00\tci\t\t%s\t\ttold\n' "$_r" \
+  > "$_bd.waiting"
+_ls x-11 --stall >/dev/null
+_check "stall: an overdue, told w8 doesn't" \
+  'grep -qx "wt stall fix/x-11 x-11" "$FAKE/log"'
+rm -f "$_bd.waiting"
+printf '# STALLED\nfix/x-10\nfix/x-11\n' > "$_bd"
+: > "$FAKE/log"
+_out="$(_ls all --stall)"
+_check "stall: a STALLED row that moves again goes back, idle stays" \
+  'grep -qx "wt stall fix/x-10 x-10 back" "$FAKE/log" \
+    && ! grep -q "x-11" "$FAKE/log" \
+    && printf "%s\n" "$_out" | grep -qx "moving	x-10	mid-turn"'
+cp "$_t/board" "$_bd"
 
 : > "$FAKE/log"
 _check "action: needs a filter" \

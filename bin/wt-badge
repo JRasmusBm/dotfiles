@@ -89,6 +89,7 @@ case "$_section" in
   'TO ANNOUNCE') _c=blue ;;
   BLOCKED) _c=red ;;
   'NEEDS FOCUS') _c=red ;;
+  STALLED) _c=red ;;
   '') _c='#aaaaaa' _section='OFF BOARD' ;;
   *) _c='#aaaaaa' ;;
 esac

@@ -17,9 +17,12 @@
 #     ~/Library/LaunchAgents/com.jrasmusbm.wt-pr-watch.plist
 # First, offline too: tmux-revive snapshots the sessions and Claude
 # panes and, once the tmux server died or restarted, saves the old
-# ones for `wt ls` (it starts nothing); run-slot closes stalled Claude sessions and starts queued agents
-# (run-slot ls). `wt wake` in each repo of the list and each repo with a
-# snooze: a timed `wt sz` fires within a minute, after a reboot too.
+# ones for `wt ls` (it starts nothing); run-slot closes stalled Claude
+# sessions and starts queued agents (run-slot ls); `wt ls all --stall`
+# moves an IN PROGRESS row nothing moves to # STALLED, and one that
+# moves again back. `wt wake` in each repo of the list and each repo
+# with a snooze: a timed `wt sz` fires within a minute, after a reboot
+# too.
 # Then `prio sync`: board rows on a priority move into `# P0` (and back
 # out), and a priority's current step no worktree carries gets its own
 # inbox row. `topic sync`: linked topics' tickets into the topic cache.
@@ -44,6 +47,8 @@ tmux-revive >/dev/null 2>&1
 # Close stalled Claude sessions, then start what waits for room.
 run-slot close >/dev/null 2>&1
 run-slot pump >/dev/null 2>&1
+# The board tells the truth: no IN PROGRESS row nothing moves. Local.
+gtimeout -k 5 60 wt ls all --stall --offline >/dev/null 2>&1 </dev/null
 # Browser tabs are inventory too: close the ones left unfocused, count
 # them every 5th minute. Local, so before anything that can hang.
 btabs expire >/dev/null 2>&1
