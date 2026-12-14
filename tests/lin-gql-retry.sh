@@ -5,6 +5,8 @@
 # is reported with its HTTP status and the start of the body, then
 # retried once; a GraphQL error is reported and not retried. curl is
 # a fake that plays back one canned reply per call from $_t/replies.
+# A team's states are cached: a move is then one call; a move the
+# cache fails refetches them once and retries.
 # LIN defaults to this checkout's bin/lin.
 
 set -u
@@ -23,15 +25,15 @@ cat "$_t/replies/\$_n"
 rm "$_t/replies/\$_n"
 X
 chmod +x "$_t/bin/curl"
-export PATH="$_t/bin:$PATH" LINEAR_API_KEY=k LIN_RETRY_DELAY=0
+export PATH="$_t/bin:$PATH" LINEAR_API_KEY=k LIN_RETRY_DELAY=0 \
+  XDG_CACHE_HOME="$_t/cache"
 
 _fail=0
 ok() { echo "ok   $1"; }
 no() { echo "FAIL $1: $2"; _fail=1; }
 
-_issue='{"data":{"issue":{"id":"u1","state":{"name":"Todo"},
-"team":{"states":{"nodes":[{"id":"s1","name":"Todo"},
-{"id":"s2","name":"Done"}]}}}}}'
+_states='{"data":{"teams":{"nodes":[{"states":{"nodes":[
+{"id":"s1","name":"Todo"},{"id":"s2","name":"Done"}]}}]}}}'
 _ok='{"data":{"issueUpdate":{"success":true}}}'
 _page='<html>
 <body>502 Bad Gateway</body></html>'
@@ -45,18 +47,21 @@ _play() {
     printf '%s' "$_r" > "$_t/replies/$_i"
   done
 }
-_run() { "$_lin" state Done ABC-1 > "$_t/out" 2> "$_t/err"; }
+_run() {
+  rm -rf "$_t/cache"
+  "$_lin" state Done ABC-1 > "$_t/out" 2> "$_t/err"
+}
 _calls() { wc -l < "$_t/calls" | tr -d ' '; }
 
-_play "$_issue
+_play "$_states
 200" "$_ok
 200"
 if _run; then ok 'happy path'; else no 'happy path' "$(cat "$_t/err")"; fi
-grep -q 'ABC-1: Todo → Done' "$_t/err" \
+grep -q 'ABC-1: → Done' "$_t/err" \
   && ok 'happy path says the move' || no 'move msg' "$(cat "$_t/err")"
 
 _play "$_page
-502" "$_issue
+502" "$_states
 200" "$_ok
 200"
 if _run; then ok 'error page then JSON: retried, moved'
@@ -90,5 +95,32 @@ grep -q 'Entity not found' "$_t/err" \
   && ok 'says graphql message' || no 'gql msg' "$(cat "$_t/err")"
 test "$(_calls)" = 1 && ok 'graphql error not retried' \
   || no 'calls' "$(_calls)"
+
+_seed() {
+  mkdir -p "$_t/cache/lin/states"
+  printf 's1\tTodo\ns2\tDone\n' > "$_t/cache/lin/states/ABC"
+}
+_seed
+_play "$_ok
+200"
+"$_lin" state done ABC-2 > "$_t/out" 2> "$_t/err" \
+  && test "$(_calls)" = 1 && ok 'cached states: one call' \
+  || no 'cached' "$(_calls) $(cat "$_t/err")"
+
+_seed
+_play '{"errors":[{"message":"stateId not found"}]}
+400' "$_states
+200" "$_ok
+200"
+"$_lin" state Done ABC-3 > "$_t/out" 2> "$_t/err" \
+  && test "$(_calls)" = 3 && ok 'stale cache: refetched, retried' \
+  || no 'stale' "$(_calls) $(cat "$_t/err")"
+
+rm -rf "$_t/cache"
+_play "$_states
+200"
+"$_lin" state Nope ABC-4 > "$_t/out" 2> "$_t/err" && _rc=0 || _rc=$?
+test "$_rc" != 0 && grep -q "no state 'Nope'" "$_t/err" \
+  && ok 'unknown state: says so' || no 'unknown' "$(cat "$_t/err")"
 
 exit "$_fail"

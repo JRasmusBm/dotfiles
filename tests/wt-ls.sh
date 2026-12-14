@@ -356,7 +356,9 @@ _check "ref: an unknown ref fails on stderr, the rest still resolve" \
 cat > "$FAKE/bin/gh" <<'X'
 #!/bin/sh
 sleep 2
-echo '[{"number":9,"state":"OPEN","headRefName":"fix/x-14"}]'
+echo '[{"number":9,"state":"OPEN","headRefName":"fix/x-14"},
+{"number":8,"state":"MERGED","headRefName":"fix/x-15",
+"mergeCommit":{"oid":"abc"}}]'
 X
 chmod +x "$FAKE/bin/gh"
 touch -t 202001010000 "$LOCAL_CONFIG/wt-ls.prs/r"
@@ -369,7 +371,10 @@ for _i in 1 2 3 4 5 6 7 8; do
   grep -q x-14 "$LOCAL_CONFIG/wt-ls.prs/r" && break; sleep 0.5
 done
 _check "prs: then refreshed in the background" \
-  'grep -q "\"fix/x-14\": \[9, \"OPEN\"\]" "$LOCAL_CONFIG/wt-ls.prs/r"'
+  'grep -q "\"fix/x-14\": \[9, \"OPEN\", \"\"\]" "$LOCAL_CONFIG/wt-ls.prs/r"'
+_check "prs: a merged one keeps its merge commit" \
+  'grep -q "\"fix/x-15\": \[8, \"MERGED\", \"abc\"\]" \
+    "$LOCAL_CONFIG/wt-ls.prs/r"'
 printf '{"fix/x-13": [7, "MERGED"], "fix/x-12": [6, "MERGED"]}' \
   > "$LOCAL_CONFIG/wt-ls.prs/r"
 
