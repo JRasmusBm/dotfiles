@@ -11,7 +11,7 @@ else
 fi
 
 # Board sections in order: a missing one is added before the next.
-_WT_SECTIONS='P0|IN PROGRESS|OWNER REVIEW|SHIPPING|PROD REVIEW|PAUSED'
+_WT_SECTIONS='P0|IN PROGRESS|HEAD|OWNER REVIEW|SHIPPING|PROD REVIEW|PAUSED'
 _WT_SECTIONS="$_WT_SECTIONS|BLOCKED|SNOOZED|TO ANNOUNCE|NEEDS FOCUS"
 _WT_SECTIONS="$_WT_SECTIONS|TEAM REVIEW"
 
@@ -167,19 +167,26 @@ _snooze_date() {
   echo "$_sd"
 }
 
-# Move the board entry of <branch>/<dir> into <section>.
+# Move the board entry of <branch>/<dir> into <section>. A head
+# (`wt head`) stays in # HEAD whatever asks: it never ships itself,
+# its children do (RAS-188).
 _board_move() {
   _ensure_order_dir
   _bm_of="$(_order_file)"
   touch "$_bm_of"
+  _bm_to="$3"
+  if test "$_bm_to" != HEAD && _is_head "${2:-$(basename "$1")}"; then
+    echo "wt: ${2:-$1} is a head: stays in # HEAD, not # $_bm_to" >&2
+    _bm_to=HEAD
+  fi
   _bm_ln="$(_board_line "$_bm_of" "$1" "$2")"
   _bm_entry="$1"
   if test -n "$_bm_ln"; then
     _bm_entry="$($_sed -n "${_bm_ln}p" "$_bm_of")"
   fi
   _of_drop_line "$_bm_ln" "$_bm_of"
-  _of_place_in_section "$3" "$_bm_entry" "$_bm_of"
-  echo "wt: $_bm_entry → # $3" >&2
+  _of_place_in_section "$_bm_to" "$_bm_entry" "$_bm_of"
+  echo "wt: $_bm_entry → # $_bm_to" >&2
   tmux refresh-client -S 2>/dev/null || true
 }
 
@@ -216,9 +223,16 @@ _live_gate() {
   return 1
 }
 
+# A head's ticket stays In Progress until it ends (# HEAD has no
+# Linear state of its own).
 _linear() {
   _li_id="$(lin id "$2" 2>/dev/null)" || return 0
-  lin state "$1" "$_li_id" && return 0
+  _li_to="$1"
+  case "$_li_to" in
+    Done|Canceled) ;;
+    *) ! _is_head "$(basename "$2")" || _li_to='In Progress' ;;
+  esac
+  lin state "$_li_to" "$_li_id" && return 0
   echo "wt: Linear not updated" >&2
   return 1
 }
@@ -804,7 +818,9 @@ _wt_open() {
 # kickoff prompt both come from the command name.
 # Head branches (head-branch skill): `wt head` marks this worktree a
 # head ($LOCAL_CONFIG/worktrees/<repo>.heads, one slug per line; `wt
-# head off` unmarks it, children too). A `wt fix|feat` run in a
+# head off` unmarks it, children too, and sends its row from # HEAD
+# back to # IN PROGRESS). A head's row lives in # HEAD, its ticket In
+# Progress: no move takes it out (_board_move). A `wt fix|feat` run in a
 # head's worktree, or in one of its children's, records the new one as
 # that head's child (<repo>.children: child<TAB>head), branched off
 # origin/<base>: `notify` keeps the child's pings out of my inbox
@@ -812,6 +828,11 @@ _wt_open() {
 # `head-status` to show the head (RAS-182), stalls included.
 _heads_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).heads"
+}
+
+# Whether slug $1 is a head.
+_is_head() {
+  test -n "$1" && $_grep -qxF "$1" "$(_heads_file)" 2>/dev/null
 }
 
 _wt_head() {
@@ -825,9 +846,14 @@ _wt_head() {
     off) _cf="$LOCAL_CONFIG/worktrees/$(_repo_name).children"
       test ! -f "$_cf" || awk -F '\t' -v s="$_hs" '$2 != s' "$_cf" \
         | sponge "$_cf"
-      echo "wt: $_hs is no head; its children ping you again" ;;
+      echo "wt: $_hs is no head; its children ping you again"
+      test "$(_board_section "$(git branch --show-current)" "$_hs")" \
+        != HEAD \
+        || _board_move "$(git branch --show-current)" "$_hs" 'IN PROGRESS' ;;
     "") echo "$_hs" >> "$_hf"
-      echo "wt: $_hs is a head; children started here ping it in head-status" ;;
+      echo "wt: $_hs is a head; children started here ping it in head-status"
+      _board_move "$(git branch --show-current)" "$_hs" HEAD
+      _linear 'In Progress' "$(git branch --show-current)" || true ;;
     *) echo "Usage: wt head [off]" >&2; exit 1 ;;
   esac
 }
@@ -1949,6 +1975,7 @@ _wt_resume() {
       echo "wt: ticket was $_left; left off the board (wt ip to resume work)" >&2 ;;
     *)
       case "$_left" in ''|-) _left='IN PROGRESS' ;; esac
+      ! _is_head "$_slug" || _left=HEAD
       if ! $_grep -qx "$_branch" "$_of" 2>/dev/null; then
         _of_place_in_section "$_left" "$_branch" "$_of"
       fi ;;

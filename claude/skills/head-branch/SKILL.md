@@ -189,7 +189,8 @@ to keep them:
 
 - Start: a parent ticket and `wt feat` for head, then `wt head` in
   it, so the children you start there ping you in `head-status`,
-  not him.
+  not him. Its row moves to the board's `# HEAD` and stays there
+  until `wt head off`: head never parks or ships itself.
 - Each change: a child ticket under the parent before its commit
   lands on head, one commit with a test, its subject naming that
   child. The child makes the commit on its local branch off head

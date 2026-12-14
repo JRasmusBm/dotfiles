@@ -73,6 +73,7 @@ fi
 
 case "$_section" in
   'IN PROGRESS') _c=yellow ;;
+  HEAD) _c=yellow ;;
   'TEAM REVIEW') _c=cyan ;;
   'OWNER REVIEW') _c=green ;;
   SHIPPING) _c=green
