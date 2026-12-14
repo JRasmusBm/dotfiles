@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-# wd-alias: do
 # wd-help: what each unit is doing now: its processes, and what for
-"""wd doing (do) — for each unit: what it is doing right now, the
+"""wd doing — for each unit: what it is doing right now, the
 processes it runs grouped by purpose, and what each is for.
 Deterministic, no LLM, fast: one ps, one lsof (cwds), tmux's panes,
 Claude's session files and transcript tails, the pool's state.
 
   wd doing [REF...] [--tsv]
-  wt ls board:nf | wd do
+  wt ls board:nf | wd doing
 
 Refs from args, else a piped stdin (one per line), else every unit
 with something running. Refs are opaque: each resolves through `wt
