@@ -1,0 +1,134 @@
+#!/bin/sh
+# wd-help: kill units' tmux sessions; a repo root's asks y/N first
+#
+# wd ks [-n] [--force] [UNIT...]
+#   wd ks                    pick SHELL units (no Claude) in fzf
+#   wd ks :                  pick from every unit whose session is up
+#   wd ks .                  this pane's own session
+#   wd ks RAS-123 wt1:r/foo  a ticket's unit, a ref
+#   wt ls shell dotfiles | wd ks
+#
+# UNIT: a ref (`wt ls` piped), `.` (this tmux session), a session
+# name or a ticket (its slug's prefix); a wider `wt ls` filter only
+# piped in, so a repo name is its root alone. Refs from args, else a
+# piped stdin, else the fzf pick. Each session goes through `wt ls
+# --kill`: saved first, so it lists as dormant and `wt ls NAME
+# --revive` brings it back (an idle Claude's chat too, with
+# --agents). A worktree's session dies without asking. A repo root's
+# (the main checkout) asks y/N on the terminal; no terminal, it is
+# skipped. A working Claude is skipped unless --force. The pane's
+# own session dies only as `.`, and last.
+# One line per unit: killed, skipped (and why) or `would kill` (-n).
+
+set -uf
+_dry="" _force="" _args=""
+_nl='
+'
+_tty="${WD_KS_TTY:-/dev/tty}"
+while test $# -gt 0; do
+  case "$1" in
+    -h|--help) sed -n '4,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -n|--dry-run) _dry=1 ;;
+    -f|--force) _force=--force ;;
+    *) _args="$_args$1$_nl" ;;
+  esac
+  shift
+done
+_flags="${_dry:+-n} $_force"
+
+_pick() {  # wt ls filters: fzf over their units, picks back into wd ks
+  _r="$(wt ls --refs "$@")"
+  test -n "$_r" || { echo "wd ks: no unit to pick" >&2; exit 0; }
+  # shellcheck disable=SC2086
+  printf '%s\n' "$_r" | "$(dirname "$(realpath "$0")")/wd" sel ks $_flags
+  exit $?
+}
+if test -z "$_args" && { test -p /dev/stdin || test -f /dev/stdin; }; then
+  _args="$(cut -f1 | sed '/^[[:space:]]*$/d')"
+  test -n "$_args" || { echo "wd ks: nothing piped in" >&2; exit 0; }
+  _args="$_args$_nl"
+fi
+test -n "$_args" || _pick shell
+test "$_args" != ":$_nl" || _pick shell idle working
+
+_here="$(test -z "${TMUX_PANE:-}" \
+  || tmux display-message -p -t "$TMUX_PANE" '#S' 2>/dev/null)"
+# Every unit once, keyed by ref. An arg names units only by ref,
+# session or ticket, never a wide `wt ls` filter: `dotfiles` is the
+# root's session, not every unit in the repo (pipe a filter in).
+_all="$(wt ls --refs all | wt ref --keyed)"
+_rc=0 _kill="" _self="" _ifs="$IFS" IFS="$_nl"
+for _a in $_args; do
+  IFS="$_ifs" _dot=""
+  test "$_a" != . || { _dot=1; _a="${_here:-.}"; }
+  # A ticket's slug prefix only when no unit has that exact name.
+  _row="$(printf '%s\n' "$_all" | awk -F'\t' -v a="$_a" '
+    BEGIN { t = tolower(a) }
+    $1 == a || $3 == a { print; n++; next }
+    t ~ /^[a-z]+-[0-9]+$/ && index($3, t "-") == 1 { p[++m] = $0 }
+    END { if (!n) for (i = 1; i <= m; i++) print p[i] }')"
+  if test -z "$_row"; then
+    echo "skipped	$_a: no such unit"
+    _rc=1
+    continue
+  fi
+  # ref, then wt ls --tsv: status session repo branch agent idle board
+  # head pr why path
+  _ifs="$IFS" IFS="$_nl"
+  for _l in $_row; do
+    IFS="$_ifs"
+    _ref="$(printf '%s' "$_l" | cut -f1)"
+    _st="$(printf '%s' "$_l" | cut -f2)"
+    _s="$(printf '%s' "$_l" | cut -f3)"
+    _p="$(printf '%s' "$_l" | cut -f12)"
+    case "$_st" in
+      shell|idle|working|stale) ;;
+      *) echo "skipped	$_s: not up ($_st)"; continue ;;
+    esac
+    # A root is a main checkout: its git dir is the common one.
+    _root=""
+    _g="$(git -C "$_p" rev-parse --absolute-git-dir --git-common-dir \
+      2>/dev/null)"
+    if test -n "$_g"; then
+      _gd="$(printf '%s\n' "$_g" | sed -n 1p)"
+      _gc="$(cd "$_p" && cd "$(printf '%s\n' "$_g" | sed -n 2p)" && pwd -P)"
+      test "$(cd "$_gd" && pwd -P)" != "$_gc" || _root=1
+    else
+      case "$_p" in */.worktrees/*) ;; *) _root=1 ;; esac
+    fi
+    if test -n "$_root"; then
+      if ! { : <"$_tty"; } 2>/dev/null; then
+        echo "skipped	$_s: a repo root; confirm it in a terminal"
+        continue
+      fi
+      printf '%s is the root of %s, not a worktree. Kill it? [y/N] ' \
+        "$_s" "$_p" >&2
+      read -r _y <"$_tty" || _y=""
+      case "$_y" in
+        y|Y|yes) ;;
+        *) echo "skipped	$_s: a repo root, not confirmed"; continue ;;
+      esac
+    fi
+    # Only `.` kills the pane's own session; `wt ls --kill` skips it
+    # when piped or named otherwise (an agent's own pane too).
+    if test -n "$_dot" && test "$_s" = "$_here"; then
+      _self="$_ref"
+    else
+      _kill="$_kill$_ref$_nl"
+    fi
+  done
+  IFS="$_nl"
+done
+IFS="$_ifs"
+
+_do() {  # refs on stdin
+  if test -n "$_dry"; then
+    wt ref --field session | sed 's/^/would kill	/'
+  else
+    wt ls --kill $_force
+  fi
+}
+test -z "$_kill" || printf '%s' "$_kill" | sort -u | _do
+# wt ls --kill skips the pane's own session: `.` asked for it by name.
+test -z "$_self" || printf '%s\n' "$_self" | TMUX_PANE='' _do
+exit "$_rc"
