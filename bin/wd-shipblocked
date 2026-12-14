@@ -452,7 +452,7 @@ def blockers(u, gh):
     if "quiet" in u["why"].split(","):
         out.append("wt quiet")
     out += board_files(u)
-    if u["status"] == "idle":
+    if u["status"] in ("warm", "idle"):
         out.append(f"agent idle {u['idle']}")
     elif u["status"] in ("shell", "dormant", "stale"):
         out.append(f"no agent running ({u['status']})")

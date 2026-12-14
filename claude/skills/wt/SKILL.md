@@ -22,8 +22,9 @@ them; never edit rows by hand or use raw `git worktree`. A head (`wt
 head`) lives in `# HEAD`, its ticket In Progress: it never ships
 itself, so no move takes it out (its children move as usual).
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
-status (working, idle, shell, dormant, stale) with its board row,
-head and PR; `wt wc [filter] [--by repo,board,topic]` only counts
+status (working, warm, idle, shell, dormant, stale) with its board
+row, head and PR (warm: idle under run-slot's close age, closes at a
+time; idle: past it, a keep reason holds it, e.g. a w8); `wt wc [filter] [--by repo,board,topic]` only counts
 them, per status, then per repo, board section and topic. Topics
 are `topic`'s (`topic` lists them; `mv`, `link` to a Linear project,
 label or parent); `wt settopic T` moves the pane's unit, another's

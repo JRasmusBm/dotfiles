@@ -295,7 +295,7 @@ def waits(u, offline):
         out.append(("jrb", "its question"))
     if not out:
         out.append(("agent", f"idle {u['idle']}, no wait recorded")
-                   if u["status"] == "idle" else no_claude(u))
+                   if u["status"] in ("warm", "idle") else no_claude(u))
     rank = ["jrb", "CI", "review", "base", "label", "github", "time",
             "agent", "quiet"]
     out.sort(key=lambda w: rank.index(w[0]) if w[0] in rank else 1)
