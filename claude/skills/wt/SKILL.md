@@ -37,7 +37,10 @@ filtered by it: `wls unstarted exp`; board its state; `wls unstarted
 them, per status, then per repo, board section and topic. Topics
 are `topic`'s (`topic` lists them; `mv`, `link` to a Linear project,
 label or parent); `wt settopic T` moves the pane's unit, another's
-via `wd wt settopic T -- REF`. A
+via `wd wt settopic T -- REF`. How my tickets moved (started,
+shipped, cancelled in Linear): `wt moved [DAY|FROM..TO] [--days N|
+--weeks N] [topic filter] [--by topic]` (`wlm`; header in
+bin/wt-moved). A
 filter is a status, repo, session glob or `dim:value` (`board:`,
 `topic:`, `repo:`, `head:`, `pr:merged|open|closed|none|625`,
 `linear:done` (its ticket's state, a row's `linear:Done`; stale:
