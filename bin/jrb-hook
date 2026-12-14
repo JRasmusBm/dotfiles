@@ -11,10 +11,12 @@
 #                          done|cancel) or the board section it left
 #                          (wt rm|clean; `-` none)
 #   preview <slug>         extra lines for the `wt :` preview
-#   accepted <pr>          print y when the ship queue accepted PR
-#                          <pr> (open or merged) for production: it is
-#                          on its way there (wt merged parks it in
-#                          PROD REVIEW, not SHIPPING)
+#   verdict <pr>           the ship queue's verdict on PR <pr>'s
+#                          production request: none, checking,
+#                          accepted (on its way: wt merged parks it
+#                          in PROD REVIEW), or rejected|failed|
+#                          cancelled TAB key TAB epoch TAB reason;
+#                          nothing when the queue can't say
 #   ship-steps <pr>        PR <pr>'s ship steps reached so far,
 #                          `step<TAB>epoch` each, of accepted, merged,
 #                          deploying, live (wt-eta)
