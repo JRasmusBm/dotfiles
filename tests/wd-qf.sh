@@ -2,7 +2,8 @@
 #
 # tests/wd-qf.sh — scenarios for `wd qf` against a fake `wt` (units in
 # $FAKE/units: ref, then its --tsv row), a fake tmux (sessions up in
-# $FAKE/up) and tmux-attach-to-session; each jump lands in $LOG.
+# $FAKE/up), tmux-attach-to-session and hs (down while $FAKE/nohs
+# exists); each jump and message lands in $LOG.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,6 +31,12 @@ case "$1" in
   has-session) grep -qx "${3#=}" "$FAKE/up" ;;
   display-message) echo "msg $2" >> "$LOG" ;;
 esac
+X
+cat > "$FAKE/bin/hs" <<'X'
+#!/bin/sh
+test ! -e "$FAKE/nohs" || exit 1
+shift 5; test "$1" = -- && shift
+echo "hud $1" >> "$LOG"
 X
 printf '#!/bin/sh\necho "go $1" >> "$LOG"\n' \
   > "$FAKE/bin/tmux-attach-to-session"
@@ -62,8 +69,14 @@ _check "a unit whose session is down: wt open in its worktree" \
   'test "$(_last)" = "open c $_r/.worktrees/c"'
 : > "$LOG"
 wd qf -m next
-_check "at the end: stops, says so on the status line" \
-  'test "$(cat "$LOG")" = "msg wd qf: no more units (3/3)"'
+_check "at the end: stops, the hud says so" \
+  'test "$(cat "$LOG")" = "hud 3/3 end"'
+: > "$LOG"
+touch "$FAKE/nohs"
+wd qf -m next
+rm "$FAKE/nohs"
+_check "no hs: tmux's status line instead" \
+  'test "$(cat "$LOG")" = "msg wd qf: 3/3 end"'
 wd qf prev 2>/dev/null
 _check "prev: back one" 'test "$(_last)" = "go b"'
 _check "ls: the list, > at its unit" \
@@ -80,8 +93,15 @@ _check "refs as args: a second list" \
   'test "$(_last)" = "open c $_r/.worktrees/c"'
 wd qf next 2>/dev/null
 _check "a repo root that is up: its session" 'test "$(_last)" = "go root"'
-wd qf older 2>/dev/null
-_check "older: the first list, at its unit" 'test "$(_last)" = "go b"'
+: > "$LOG"
+wd qf -m older
+_check "older: the first list, at its unit, the hud counts both" \
+  'test "$(cat "$LOG")" = "go b
+hud list 1/2 · 2/3"'
+: > "$LOG"
+wd qf -m older
+_check "older at the oldest: stays, says so" \
+  'test "$(cat "$LOG")" = "hud list 1/2 oldest"'
 _check "hist: both lists, > at the first" \
   'test "$(wd qf hist | cut -c1-14)" = ">  1   3 units
    2   2 units"'
@@ -99,7 +119,7 @@ sed -i '' '/^root$/d' "$FAKE/up"
 : > "$LOG"
 wd qf -m u:root
 _check "a repo root that is down: says so, no wt open" \
-  'test "$(cat "$LOG")" = "msg wd qf: root is down (wt ls root --revive)"'
+  'test "$(cat "$LOG")" = "hud root is down (wt ls root --revive)"'
 
 printf 'b\n' > "$FAKE/up"
 wd qf u:b u:root u:c 2>/dev/null
