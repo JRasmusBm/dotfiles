@@ -85,10 +85,11 @@ _pace_tick() {
 }
 
 _tick() {
-  # consume-first: burn the account whose weekly (and Fable) window
-  # resets soonest, instead of spreading usage evenly (best).
+  # priority-consume-first: highest cswap priority first, then the
+  # account whose weekly (and Fable) window resets soonest. Pin an
+  # account by priority (this week magnus is priority 2).
   cswap auto --once --threshold "${CSWAP_AUTO_THRESHOLD:-98}" \
-    --strategy consume-first --model Fable
+    --strategy priority-consume-first --model Fable
   _pace_tick
 }
 
