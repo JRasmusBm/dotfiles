@@ -43,17 +43,62 @@
 #                          TAB - TAB done|canceled
 # No hook, untrusted, or an event the hook doesn't handle: exit 1,
 # printing nothing (untrusted warns once per call on stderr).
+# An untrusted hook turns the repo's tells and verdicts off, so it is
+# loud: once per hook digest it notifies me (the repo, `dev trust`),
+# and while it lasts it is a row in $LOCAL_CONFIG/jrb-hook.untrusted
+# (hook, digest, since epoch), dropped once it runs trusted.
+#
+# jrb-hook untrusted     one banner line per hook untrusted now, for
+#                        the top of a status view (wt ls, wd shibl,
+#                        wd bl); nothing when all are trusted
+
+_state="${LOCAL_CONFIG:-$HOME/.config/jrasmusbm}/jrb-hook.untrusted"
+_trusted() {
+  grep -qxF "$(openssl sha256 "$1")" ~/..dev.digests 2>/dev/null
+}
+_forget() {
+  grep -qF "$1	" "$_state" 2>/dev/null || return 0
+  awk -F '\t' -v h="$1" '$1 != h' "$_state" | sponge "$_state"
+}
+
+if test "$1" = untrusted && test $# = 1; then
+  test -s "$_state" || exit 0
+  cut -f1 "$_state" | sort -u | while IFS= read -r _h; do
+    if ! test -x "$_h" || _trusted "$_h"; then
+      _forget "$_h"
+      continue
+    fi
+    _since="$(awk -F '\t' -v h="$_h" '$1 == h && (m == "" || $3 < m) \
+      { m = $3 } END { print m }' "$_state")"
+    _fmt='%H:%M'
+    test "$(date -r "$_since" +%F)" = "$(date +%F)" || _fmt='%m-%d %H:%M'
+    echo "! $(basename "$(dirname "$(dirname "$_h")")") hook untrusted" \
+      "since $(date -r "$_since" "+$_fmt"): tells and verdicts off" \
+      "(dev trust)"
+  done
+  exit 0
+fi
 
 _dir="$1" _event="$2"
 test -n "$_dir" && test -n "$_event" \
-  || { sed -n '3,45s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+  || { sed -n '3,54s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 shift 2
 _common="$(git -C "$_dir" rev-parse --path-format=absolute \
   --git-common-dir 2>/dev/null)" || exit 1
 _rh="$(dirname "$_common")/.jrb/wt-hook"
 test -x "$_rh" || exit 1
-if ! grep -qxF "$(openssl sha256 "$_rh")" ~/..dev.digests 2>/dev/null; then
+if ! _trusted "$_rh"; then
   echo "jrb-hook: skipped untrusted $_rh (run: dev trust $_rh)" >&2
+  _d="$(openssl sha256 "$_rh" | sed 's/.*= //')"
+  if ! grep -qF "$_rh	$_d	" "$_state" 2>/dev/null; then
+    printf '%s\t%s\t%s\n' "$_rh" "$_d" "$(date +%s)" >> "$_state"
+    _repo="$(basename "$(dirname "$(dirname "$_rh")")")"
+    NOTIFY_CLASS=env NOTIFY_CTX="$_repo" notify \
+      "$_repo hook untrusted" \
+      "Its tells and verdicts are off until you run: dev trust $_rh" \
+      >/dev/null 2>&1 || true
+  fi
   exit 1
 fi
+_forget "$_rh"
 exec "$_rh" "$_event" "$@"

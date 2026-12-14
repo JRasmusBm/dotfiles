@@ -737,6 +737,17 @@ def block(r, u, w, bl, gh):
     return "\n".join(lines)
 
 
+def banner(tsv):
+    """A repo hook that is off (jrb-hook untrusted) heads the view, so
+    it never looks normal without its data: stderr under --tsv."""
+    hook = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                        "jrb-hook")
+    _, out, _ = run([hook, "untrusted"], timeout=10)
+    if out.strip():
+        print(out.rstrip() + ("" if tsv else "\n"),
+              file=sys.stderr if tsv else sys.stdout)
+
+
 def main(argv):
     tsv = "--tsv" in argv
     offline = "--offline" in argv
@@ -747,6 +758,7 @@ def main(argv):
     if argv[:1] == ["--fetch"]:
         fetch(argv[1] if argv[1:] else ".")
         return 0
+    banner(tsv)
     m = os.fstat(0).st_mode
     if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
         refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
