@@ -153,6 +153,13 @@ fi
 function preexec() {
   timer=$(($($date_cmd +%s%0N)/1000000))
   _last_cmd="$1"
+  # Remember the thread this shell last resumed, for a bare `cr`.
+  local sep='(^|[;&|(][[:space:]]*)'
+  local cmd='(claude[[:space:]]([^;&|]*[[:space:]])?(--resume|-r)[[:space:]=]+|cr[[:space:]]+)'
+  if [[ "$1" =~ ${sep}${cmd}[\"\']?([^-[:space:]\"\'\;\&\|][^[:space:]\"\'\;\&\|]*) ]]
+  then
+    export CR_THREAD="${match[-1]}"
+  fi
 }
 
 function precmd() {

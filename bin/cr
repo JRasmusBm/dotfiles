@@ -1,18 +1,22 @@
 #!/bin/bash
 
+# cr          resume this shell's last thread: $CR_THREAD, which the
+#             zsh preexec sets on `claude --resume X` or `cr X`; else
+#             the directory's latest (claude --continue)
+# cr <args>   claude --resume <args>
+#
+# A failed resume says so (claude-pane failed) instead of opening a
+# fresh chat that buries the one it meant to resume.
+
 set -e
 
-_claude_resume() {
-  (
-    if test -n "$1"; then
-      (
-        claude --resume "$@"
-        return 0
-      )
-    fi
+if test -n "$1"; then
+  exec claude --resume "$@"
+fi
 
-    claude --continue "$@" || claude-pane failed --continue "$@"
-  )
-}
-
-_claude_resume "$@"
+if test -n "$CR_THREAD"; then
+  claude --resume "$CR_THREAD" \
+    || claude-pane failed --resume "$CR_THREAD"
+else
+  claude --continue || claude-pane failed --continue
+fi
