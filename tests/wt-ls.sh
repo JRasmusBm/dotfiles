@@ -192,7 +192,7 @@ _turn 10 "Done."
 _close="$(date -r $(( $(date +%s) + 50 * 60 )) +%H:%M)"
 _check "warm: idle under the close age, with when it may close" \
   'test "$(_st x-11)" = warm \
-    && _ls --tsv | grep -q "^warm	x-11	.*	$_close	-	-\$" \
+    && _ls --tsv | grep -q "^warm	x-11	.*	$_close	-	-	?\$" \
     && _ls warm | grep -q "^x-11 .*  closes $_close"'
 _check "warm: a filter of its own; idle no longer picks it" \
   'test "$(_ls warm --tsv | cut -f2)" = x-11 \
@@ -203,7 +203,7 @@ _check "wc: warm counts, with the earliest close" \
 _turn 70 "Want me to merge it?"
 _check "idle: past the close age, held by a keep reason" \
   'test "$(_st x-11)" = idle \
-    && _ls --tsv | grep -q "^idle	x-11	.*	asked me	-	-\$" \
+    && _ls --tsv | grep -q "^idle	x-11	.*	asked me	-	-	?\$" \
     && _ls idle | grep -q "^x-11 .*  kept: asked me"'
 _check "wc: idle's why line counts the keep reasons" \
   '_ls --wc idle | grep -A1 "^idle" | tail -1 | grep -q "^  why  asked me 1$"'
@@ -345,7 +345,7 @@ _check "dim ext: wc counts what it keeps" \
   '_ls --wc fake.title:✅ --by repo | grep -qx "dormant 1  (r 1)"'
 _check "dim ext: never from PATH; an unknown dim lists the ext ones" \
   '! _ls evil:x >/dev/null && ! grep -qs evil "$FAKE/log" \
-    && _ls nope:x | grep -q "pr:, slot:, fake:"'
+    && _ls nope:x | grep -q "pr:, slot:, linear:, fake:"'
 _check "dim ext: a failing dim warns, exits 1, keeps what it printed" \
   '_o="$(DIM_FAIL=1 wt-ls --offline --tsv fake:hello 2>&1)"; _rc=$?
    test $_rc = 1 && printf "%s\n" "$_o" | grep -q "wt-dim-fake exited 3" \
@@ -475,13 +475,19 @@ _check "clean: merged PR is wt done, gone worktree leaves the list" \
 _check "clean: a gone worktree's session still up ends" \
   '! tmux has-session -t =gone-2 2>/dev/null'
 
-# Unstarted tickets: the fetch through prio's Linear client (a fake
-# paging twice), then what wt ls makes of the cache. X-10 has a unit.
+# Linear: the fetch through prio's Linear client (a fake paging
+# twice, the units' ticket states on its first page), then what wt ls
+# makes of the caches. X-10 has a unit.
 cat > "$FAKE/linear" <<'X'
 #!/bin/sh
+_b="$(cat)"
+printf '%s\n' "$_b" >> "$FAKE/bodies"
 _i() { printf '{"identifier":"%s","title":"t","url":"https://linear.app/w/issue/%s/%s","updatedAt":"2020-01-01T00:00:00.000Z","state":{"name":"%s","type":"%s"},"assignee":%s}' "$@"; }
-if grep -q '"a": null'; then
-  printf '{"data":{"issues":{"nodes":[%s,%s],"pageInfo":{"hasNextPage":true,"endCursor":"c"}}}}' \
+_s() { printf '{"identifier":"%s","state":{"name":"%s","type":"%s"}}' "$@"; }
+if printf '%s' "$_b" | grep -q '"a": null'; then
+  printf '{"data":{"t0":{"nodes":[%s,%s,%s,%s]},"issues":{"nodes":[%s,%s],"pageInfo":{"hasNextPage":true,"endCursor":"c"}}}}' \
+    "$(_s X-10 Done completed)" "$(_s X-12 Done completed)" \
+    "$(_s X-13 Done completed)" "$(_s X-14 Canceled canceled)" \
     "$(_i RAS-7 RAS-7 do-the-thing Todo unstarted '{"name":"me","isMe":true}')" \
     "$(_i X-10 X-10 started Todo unstarted null)"
 else
@@ -491,7 +497,51 @@ else
 fi
 X
 chmod +x "$FAKE/linear"
-PRIO_LINEAR_CMD="$FAKE/linear" wt-ls --fetch-unstarted
+PRIO_LINEAR_CMD="$FAKE/linear" wt-ls --fetch-linear
+_check "linear: one query asks for every unit's ticket, its first page" \
+  'test "$(wc -l < "$FAKE/bodies")" -eq 2 \
+    && head -1 "$FAKE/bodies" | grep -qF "{\"eq\": \"GONE\"}}}, {\"number\": {\"in\": [1]}}" \
+    && head -1 "$FAKE/bodies" | grep -qF "{\"number\": {\"in\": [10, 11, 12, 13, 14]}}" \
+    && ! tail -1 "$FAKE/bodies" | grep -q "t0"'
+_check "linear: each row its ticket state; missing from the cache is ?" \
+  '_ls | grep -Eq "^x-12 .*#6:merged  linear:Done" \
+    && _ls | grep -Eq "^x-11 .*  linear:\?" \
+    && test "$(_ls --tsv | awk -F "\t" "\$2 == \"x-14\" { print \$16 }")" \
+      = Canceled \
+    && test "$(wt-ls --offline --resolve --field linear \
+      "$(wt-ls --offline --refs x-13)")" = Done'
+_check "linear: a Done or Canceled ticket, no Claude, is the stale reason" \
+  '_ls --tsv | grep -q "^stale	x-13	.*	ticket done	" \
+    && _ls --tsv | grep -q "^stale	x-14	.*	ticket canceled	" \
+    && ! _ls --tsv | grep -q "	x-13	.*pr merged" \
+    && test "$(_st x-10)" = working && test "$(_st x-12)" = dormant'
+_check "linear: filter by state prefix, any case; ? and none" \
+  'test "$(_ls linear:done --tsv | cut -f2 | sort | tr "\n" " ")" \
+      = "x-10 x-12 x-13 " \
+    && test "$(_ls l:CAN --tsv | cut -f2)" = x-14 \
+    && test "$(_ls "linear:?" stale --tsv | cut -f2)" = gone-1 \
+    && test "$(_ls linear:none --tsv | wc -l)" -eq 0'
+_check "linear: wc --by linear counts states" \
+  '_ls --wc stale --by linear | grep -qx "  linear  ? 1, Canceled 1, Done 1"'
+: > "$FAKE/log"
+_ls x-13 x-14 --clean >/dev/null
+_check "linear: clean is wt done for a Done ticket, cancel for Canceled" \
+  'grep -qx "wt done fix/x-13" "$FAKE/log" \
+    && grep -qx "wt cancel fix/x-14" "$FAKE/log"'
+printf '#!/bin/sh\nsleep 2\nexec "$FAKE/linear"\n' > "$FAKE/slow"
+chmod +x "$FAKE/slow"
+echo '{}' > "$LOCAL_CONFIG/wt-ls.linear"
+touch -t 202001010000 "$LOCAL_CONFIG/wt-ls.linear"
+rm -f "$LOCAL_CONFIG/wt-ls.linear.lock"
+_s0="$(date +%s)"
+PRIO_LINEAR_CMD="$FAKE/slow" wt-ls --tsv >/dev/null 2>&1
+_s1="$(date +%s)"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  grep -q Canceled "$LOCAL_CONFIG/wt-ls.linear" && break
+  sleep 0.5
+done
+_check "linear: a stale cache is refreshed in the background, not waited on" \
+  'test $((_s1 - _s0)) -lt 2 && grep -q Canceled "$LOCAL_CONFIG/wt-ls.linear"'
 _check "unstarted: the fetch pages through Linear into the cache" \
   'test "$(grep -o "\"identifier\"" "$LOCAL_CONFIG/wt-ls.unstarted" \
     | wc -l)" -eq 4'

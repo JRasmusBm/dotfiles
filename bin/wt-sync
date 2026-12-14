@@ -27,8 +27,9 @@
 # Then `prio sync`: board rows on a priority move into `# P0` (and back
 # out), and a priority's current step no worktree carries gets its own
 # inbox row. `topic sync`: linked topics' tickets into the topic cache.
-# `wt-ls --fetch-unstarted`: the unstarted Linear tickets `wt ls` lists
-# (one GraphQL call), off a metered link like the rest.
+# `wt-ls --fetch-linear`: the unstarted Linear tickets `wt ls` lists
+# and its units' ticket states (one GraphQL call), off a metered link
+# like the rest.
 # A passed `wt w8` deadline, in any repo, tells its agent once (wt-tell,
 # retried); one that passed since the last run, untold, in a listed repo
 # also gets its overdue inbox row (wt-cold --overdue, no other row), at
@@ -83,7 +84,7 @@ gtimeout -k 5 30 topic sync >/dev/null 2>&1 </dev/null
 if _metered && test "$(( $(date +%-M) % 5 ))" != 0; then
   exit 0
 fi
-gtimeout -k 5 30 wt-ls --fetch-unstarted >/dev/null 2>&1 </dev/null
+gtimeout -k 5 30 wt-ls --fetch-linear >/dev/null 2>&1 </dev/null
 
 # Every w8 deadline up to now, in any repo (rows written by `wt w8`
 # carry their main checkout; older ones resolve through the list): its
