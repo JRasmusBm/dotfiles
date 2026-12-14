@@ -532,6 +532,48 @@ _wt_match() {
     $2 == a || d == a || d == n { print; exit }'
 }
 
+# The path of the worktree $1 names, fuzzily: an exact branch, slug
+# or path (_wt_match); a Linear id or URL (ABC-12, abc-12: the slug
+# starting `abc-12-`); else by words, any case: split on `-` and
+# spaces, each word of $1 prefixes a word of the slug, in order
+# (`thr-head`, `threads head`: abc-1-threads-head). `:` picks with
+# fzf. Ambiguous or no match: lists candidates, fails.
+_wt_resolve() {
+  if test "$1" = :; then
+    _wr_s="$(_wt_worktrees | awk -F '\t' '{ sub(/.*\//, "", $1); print $1 }' \
+      | fzf --reverse --exact -i --prompt 'worktree> ')" || return 1
+    echo "$(_main_root)/.worktrees/$_wr_s"
+    return 0
+  fi
+  _wr_m="$(_wt_match "$1" | cut -f1)"
+  if test -n "$_wr_m"; then echo "$_wr_m"; return 0; fi
+  _wr_id="$(printf '%s' "$1" | sed -nE \
+    -e 's#.*linear\.app/.*/issue/([A-Za-z]+-[0-9]+).*#\1#p' \
+    -e 's#^([A-Za-z]+-[0-9]+)$#\1#p' | head -1 | tr '[:upper:]' '[:lower:]')"
+  _wr_m="$(_wt_worktrees | awk -F '\t' -v id="$_wr_id" -v q="$1" '
+    BEGIN { nq = split(tolower(q), qw, /[- ]+/) }
+    { d = $1; sub(/.*\//, "", d); l = tolower(d) }
+    id != "" { if (l == id || index(l, id "-") == 1) print $1; next }
+    { nw = split(l, w, /-/); j = 1
+      for (i = 1; i <= nq; i++) {
+        if (qw[i] == "") continue
+        while (j <= nw && index(w[j], qw[i]) != 1) j++
+        if (j > nw) next
+        j++
+      }
+      print $1 }')"
+  case "$_wr_m" in
+    "") echo "wt: no worktree matches '$1'; there are:" >&2
+      _wt_worktrees | awk -F '\t' '{ sub(/.*\//, "", $1); print "  " $1 }' >&2
+      return 1 ;;
+    *"
+"*) echo "wt: '$1' matches several worktrees:" >&2
+      printf '%s\n' "$_wr_m" | sed 's#.*/#  #' >&2
+      return 1 ;;
+  esac
+  echo "$_wr_m"
+}
+
 # Repos `wt :` lists together: every repo with worktrees, found as
 # a `.worktrees/` dir up to three levels under $WT_PROJECTS (default
 # ~/projects), plus the current repo and the $WT_GROUP entries.
@@ -914,8 +956,12 @@ _wt_open() {
 # Progress: no move takes it out (_board_move). A `wt fix|feat` run in a
 # head's worktree, or in one of its children's, records the new one as
 # that head's child (<repo>.children: child<TAB>head), branched off
-# origin/<base>: `notify` keeps the child's pings out of my inbox
-# and `wt-tell` its tells to the head out of the head's turns, for
+# origin/<base>. An existing unit joins with `wt parent <head>` in
+# its worktree, or `wt child <child>` in the head's (`off` leaves;
+# each names a worktree as _wt_resolve takes it), refused unless it
+# is off base.
+# `notify` keeps the child's pings out of my inbox and `wt-tell` its
+# tells to the head out of the head's turns, for
 # `head-status` to show the head (RAS-182), stalls included.
 _heads_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).heads"
@@ -963,6 +1009,122 @@ _this_head() {
   test ! -f "$_cf" || _th="$(awk -F '\t' -v s="$_th" '$1 == s { h = $2 }
     END { print h ? h : s }' "$_cf")"
   ! $_grep -qxF "$_th" "$(_heads_file)" 2>/dev/null || echo "$_th"
+}
+
+_children_file() {
+  echo "$LOCAL_CONFIG/worktrees/$(_repo_name).children"
+}
+
+# The head worktree $1 is a child of, if any.
+_parent_of() {
+  test ! -f "$(_children_file)" || awk -F '\t' -v s="$1" \
+    '$1 == s { h = $2 } END { if (h) print h }' "$(_children_file)"
+}
+
+# Make the unit at path $1 head $2's child: refused unless $2 is a
+# head, $1 is none and no other head's child, and $1 shares no commit
+# with head that base lacks (a child ships alone off base).
+_set_parent() {
+  _sp_slug="$(basename "$1")"
+  _sp_head="$2"
+  if ! _is_head "$_sp_head"; then
+    echo "wt: $_sp_head is no head of $(_repo_name) (\`wt head\` there)" >&2
+    exit 1
+  fi
+  if _is_head "$_sp_slug"; then
+    echo "wt: $_sp_slug is a head itself, no child" >&2
+    exit 1
+  fi
+  _sp_base="origin/$(_default_branch)"
+  git -C "$(_main_root)" fetch -q origin "$(_default_branch)" \
+    2>/dev/null || true
+  _sp_tip="$(git -C "$(_main_root)/.worktrees/$_sp_head" rev-parse HEAD)"
+  _sp_mb="$(git -C "$1" merge-base HEAD "$_sp_tip" 2>/dev/null)" || _sp_mb=""
+  if test -n "$_sp_mb" \
+    && ! git -C "$1" merge-base --is-ancestor "$_sp_mb" "$_sp_base"; then
+    echo "wt: $_sp_slug holds $_sp_head's own commits; a child is" \
+      "built off base and lands on head with \`head-status land\`:" >&2
+    git -C "$1" log --oneline --no-decorate "$_sp_base..$_sp_mb" \
+      | sed 's/^/  /' >&2
+    echo "Keep only its own: \`git rebase --onto $_sp_base" \
+      "$(git -C "$1" rev-parse --short "$_sp_mb")\` in $_sp_slug," \
+      "then retry." >&2
+    exit 1
+  fi
+  _board_lock
+  _sp_was="$(_parent_of "$_sp_slug")"
+  case "$_sp_was" in
+    "") printf '%s\t%s\n' "$_sp_slug" "$_sp_head" \
+          | _board_append "$(_children_file)"
+        _board_unlock
+        echo "wt: $_sp_slug is $_sp_head's child: its pings and tells" \
+          "go to head-status; it lands with \`head-status land\`" ;;
+    "$_sp_head") _board_unlock
+        echo "wt: $_sp_slug is already $_sp_head's child" ;;
+    *) _board_unlock
+        echo "wt: $_sp_slug is $_sp_was's child; \`wt parent off\`" \
+          "in it first" >&2
+        exit 1 ;;
+  esac
+}
+
+# Drop unit $1 from head $2's children (any head's when $2 is empty).
+_unset_parent() {
+  _up_was="$(_parent_of "$1")"
+  if test -z "$_up_was" || { test -n "$2" && test "$_up_was" != "$2"; }; then
+    echo "wt: $1 is no child of ${2:-any head}" >&2
+    exit 1
+  fi
+  _board_lock
+  awk -F '\t' -v s="$1" '$1 != s' "$(_children_file)" \
+    | sponge "$(_children_file)"
+  _board_unlock
+  echo "wt: $1 is no longer $_up_was's child"
+}
+
+# `wt parent <head>|:|off`, in the would-be child's worktree.
+_wt_parent() {
+  _require_worktree
+  _wp_path="$(git rev-parse --show-toplevel)"
+  case "$_wp_path" in
+    "$(_main_root)/.worktrees/"*) ;;
+    *) echo "wt: $_wp_path is no unit's worktree" >&2; exit 1 ;;
+  esac
+  case "${1:-}" in
+    "") echo "Usage: wt parent <head>|:|off   in the child; <head> as" \
+      "slug, branch, ticket or words of a slug" >&2
+      exit 1 ;;
+    off) _unset_parent "$(basename "$_wp_path")" "" ;;
+    :) _set_parent "$_wp_path" \
+      "$(fzf --reverse --exact -i --prompt 'head> ' < "$(_heads_file)")" ;;
+    *) _wp_h="$(_wt_resolve "$1")" || exit 1
+      _set_parent "$_wp_path" "$(basename "$_wp_h")" ;;
+  esac
+}
+
+# `wt child [off] <child>|:`, in a head's worktree.
+_wt_child() {
+  _require_worktree
+  _wc_head="$(basename "$(git rev-parse --show-toplevel)")"
+  if ! _is_head "$_wc_head"; then
+    echo "wt: $_wc_head is no head (\`wt head\` first, or" \
+      "\`wt parent <head>\` in the child)" >&2
+    exit 1
+  fi
+  _wc_off=""
+  test "${1:-}" != off || { _wc_off=1; shift; }
+  _wc_slug="${1:-}"
+  if test -z "$_wc_slug"; then
+    echo "Usage: wt child [off] <child>|:   in the head; <child>: a" \
+      "slug, branch, ticket or words of a slug" >&2
+    exit 1
+  fi
+  _wc_path="$(_wt_resolve "$_wc_slug")" || exit 1
+  if test -n "$_wc_off"; then
+    _unset_parent "$(basename "$_wc_path")" "$_wc_head"
+  else
+    _set_parent "$_wc_path" "$_wc_head"
+  fi
 }
 
 _wt_typed() {
@@ -2572,7 +2734,7 @@ _wt_clean() {
 }
 
 _usage() {
-  echo "Usage: wt [.|:|ls|quiet|open|wc|ref|add|fix|feat|review|id|doc|head|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|sh|rp|rm|done|cancel|clean|resume|forget|dedup|move|settopic|e]" >&2
+  echo "Usage: wt [.|:|ls|quiet|open|wc|ref|add|fix|feat|review|id|doc|head|parent|child|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|sh|rp|rm|done|cancel|clean|resume|forget|dedup|move|settopic|e]" >&2
 }
 
 # An agent's `wt add|fix|feat <free text>` makes a worktree with no
@@ -2622,6 +2784,8 @@ case "${1:-}" in
   id) _wt_id ;;
   doc) shift; _wt_doc "$@" ;;
   head) shift; _wt_head "$@" ;;
+  parent) shift; _wt_parent "$@" ;;
+  child) shift; _wt_child "$@" ;;
   pin) shift; _wt_pin "$@" ;;
   unpin) shift; _wt_unpin "$@" ;;
   rb) shift; _wt_block "$@" ;;
