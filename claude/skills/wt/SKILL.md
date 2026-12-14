@@ -35,8 +35,9 @@ opaque ref per unit; never parse one: `wt ref [--field COL] REF...`
 lists them. Who gave a ship word and what blocks the unit now:
 `wd shibl` (none: every SHIPPING row), not a read of its chat. My
 ship word to units: `wd ship REF... [-- ARGS]` (a /shipp tell). A
-new subcommand is one file, `bin/wd-<name>` with `# wd-help:` (and
-`# wd-alias:`) headers, nothing shared to edit (`bin/wd`). `--view`
+new subcommand is one file, `bin/wd-<name>` (a private one:
+`~/.private/bin/wd-<name>`; never from PATH) with `# wd-help:`
+(and `# wd-alias:`) headers, nothing shared to edit. `--view`
 keeps the grouped view in a pipe (an agent's Bash is one: pass it).
 Nothing comes back by itself after a restart: `wt ls <filter>
 --revive [--agents]` (a head brings its children), `--stop`, `--kill`, `--clean`; each needs a filter. `wt quiet

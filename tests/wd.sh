@@ -7,7 +7,8 @@ set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
 _t="$(mktemp -d /tmp/wd.XXXX)"
 test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
-mkdir -p "$_t/bin" "$_t/link"
+mkdir -p "$_t/bin" "$_t/link" "$_t/home/.private/bin"
+export HOME="$_t/home"
 cp "$_root/bin/wd" "$_t/bin/wd"
 ln -s "$_t/bin/wd" "$_t/link/wd"
 
@@ -40,6 +41,17 @@ _check "found through a symlink to wd" \
 "$_t/bin/wd" nope 2> "$_t/err"
 _check "an unknown one: exit 2 and a stderr line" \
   'test $? -eq 2 && grep -q "no subcommand .nope." "$_t/err"'
+printf '#!/bin/sh\n# wd-help: secret\necho "priv $*"\n' \
+  > "$HOME/.private/bin/wd-priv"
+chmod +x "$HOME/.private/bin/wd-priv"
+_check "a private one in ~/.private/bin is listed and runs" \
+  '"$_t/bin/wd" | grep -q "priv  *secret" &&
+   test "$(: | "$_t/bin/wd" priv q)" = "priv q"'
+mkdir -p "$_t/pathdir"
+printf '#!/bin/sh\necho planted\n' > "$_t/pathdir/wd-evil"
+chmod +x "$_t/pathdir/wd-evil"
+PATH="$_t/pathdir:$PATH" "$_t/bin/wd" evil 2> /dev/null < /dev/null
+_check "a wd-* elsewhere on PATH is never run" 'test $? -eq 2'
 _sub gamma 'al' 'does gamma'
 "$_t/bin/wd" beta 2> "$_t/err" < /dev/null
 _check "two scripts claiming one alias is an error" \
