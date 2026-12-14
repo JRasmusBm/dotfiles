@@ -4,8 +4,8 @@
 # in one of its children's, makes the new worktree that head's child
 # (<repo>.children) off origin/<base>, never off the child's own
 # commits (RAS-186); run in a worktree that is neither, it is no
-# child and starts at HEAD. A child's kickoff names the head-child
-# skill (RAS-195). Temp origin, clone, config; tmux, prio, flow-lead
+# child and starts at HEAD, unless the repo has a default head, which
+# it joins. A child's kickoff names the head-child skill (RAS-195). Temp origin, clone, config; tmux, prio, flow-lead
 # and jrb-hook are stubs.
 
 set -u
@@ -56,6 +56,7 @@ check 'started in the head: its child, off origin/main' \
 fix abc-2-child "from child"
 check 'started in a child: the same head'"'"'s child, off origin/main' \
   'child from-child && test "$(at from-child)" = "$_base"'
+echo abc-0-other >> "$LOCAL_CONFIG/worktrees/app.heads"
 fix abc-3-loose "from loose"
 check 'started in a worktree on no head: no child, at its HEAD' \
   '! grep -q "^from-loose" "$LOCAL_CONFIG/worktrees/app.children" &&
@@ -64,7 +65,13 @@ kickoff() { sed -nE 's#.*cat ([^)]*)\).*#\1#p' "$_t/keys" | tail -1 \
   | xargs cat; }
 fix abc-1-head https://linear.app/x/issue/ABC-9/kid
 check 'a child'"'"'s kickoff: run head-child first' \
-  'kickoff | grep -q "Head branch abc-1-head started you: run the head-child skill first"'
+  'kickoff | grep -q "You land on head branch abc-1-head: run the head-child skill first"'
 fix abc-3-loose https://linear.app/x/issue/ABC-8/loose
 check 'no head: no head-child in the kickoff' '! kickoff | grep -q head-child'
+git -C "$_t/app" worktree add -q -b fix/jrb/abc-4-clean \
+  "$_t/app/.worktrees/abc-4-clean" origin/main
+echo abc-1-head > "$LOCAL_CONFIG/worktrees/app.default-head"
+fix abc-4-clean https://linear.app/x/issue/ABC-7/joins
+check 'started on no head, a default head: joins it, the kickoff says so' \
+  'child abc-7-joins && kickoff | grep -q "head branch abc-1-head"'
 exit $_fail

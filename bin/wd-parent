@@ -1,0 +1,70 @@
+#!/bin/sh
+# wd-help: make units a head's children (opt in), or move them between heads
+#
+# wd parent [--dry-run] [--from OLD] HEAD [REF...]
+#   wls repo:app -head:main-head | wd parent main-head
+#   wls head:old-head | wd parent --from old-head new-head
+#
+# Refs as args after HEAD, else a piped stdin (one per line); none:
+# this help. Each ref's worktree runs `wt parent [--from OLD] HEAD`,
+# so wt's checks hold: HEAD must be a head, the unit no head and no
+# other head's child (OLD's is moved), its branch free of head's own
+# commits. One line per unit, the refusals on stderr, then a count:
+# `N joined, M refused`. Exits 1 when any was refused. The repo is
+# fetched once (its first unit), not per unit.
+# --dry-run: each ref, its path and the wt command; nothing changes.
+
+set -u
+_dry="" _from="" _head="" _refs=""
+_nl='
+'
+while test $# -gt 0; do
+  case "$1" in
+    -h|--help) sed -n '4,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    --dry-run|-n) _dry=1 ;;
+    --from) _from="${2:-}"; shift ;;
+    *) if test -z "$_head"; then _head="$1"
+       else _refs="$_refs$1$_nl"; fi ;;
+  esac
+  shift
+done
+if test -z "$_head"; then
+  sed -n '4,/^$/s/^# \{0,1\}//p' "$0"
+  exit 2
+fi
+if test -z "$_refs" && { test -p /dev/stdin || test -f /dev/stdin; }; then
+  _refs="$(cat)"
+fi
+_refs="$(printf '%s\n' "$_refs" | cut -f1 | sed '/^[[:space:]]*$/d')"
+if test -z "$_refs"; then
+  sed -n '4,/^$/s/^# \{0,1\}//p' "$0"
+  exit 0
+fi
+
+_t="$(mktemp -d "${TMPDIR:-/tmp}/wd-parent.XXXX")"
+trap 'rm -rf "$_t"' EXIT
+_rc=0
+printf '%s\n' "$_refs" | wt ref --keyed > "$_t/rows" || _rc=1
+set -- "$_head"
+test -z "$_from" || set -- --from "$_from" "$_head"
+if test -n "$_dry"; then
+  awk -F'\t' -v w="wt parent $*" '{print $1 "\t" $12 "\t" w}' "$_t/rows"
+  exit "$_rc"
+fi
+_ok=0 _no=0 _seen=" "
+while IFS="$(printf '\t')" read -r _ref _ _slug _repo _ _ _ _ _ _ _ _path _; do
+  _nf=1
+  case "$_seen" in *" $_repo "*) ;; *) _nf=""; _seen="$_seen$_repo " ;; esac
+  if _out="$(cd "$_path" 2>/dev/null \
+    && WT_NO_FETCH="$_nf" wt parent "$@" </dev/null 2>&1)"; then
+    _ok=$((_ok + 1))
+    echo "$_out" | tail -1
+  else
+    _no=$((_no + 1))
+    echo "wd parent: $_slug: $(echo "${_out:-no worktree at $_path}" \
+      | sed 's/^wt: //' | head -1)" >&2
+  fi
+done < "$_t/rows"
+echo "wd parent: $_ok joined, $_no refused"
+test "$_no" = 0 || _rc=1
+exit "$_rc"

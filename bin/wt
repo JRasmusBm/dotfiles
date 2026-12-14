@@ -959,11 +959,43 @@ _wt_open() {
 # origin/<base>. An existing unit joins with `wt parent <head>` in
 # its worktree, or `wt child <child>` in the head's (`off` leaves;
 # each names a worktree as _wt_resolve takes it), refused unless it
-# is off base. A head routes nothing: a child's pings, stalls and
-# tells are mine like any unit's, and code lands its branch on head
-# (head-status autoland).
+# is off base; `wt parent --from <old> <new>` moves it between heads.
+# A head routes nothing: a child's pings, stalls and tells are mine
+# like any unit's, and code lands its branch on head (head-status
+# autoland). Opt-out: `wt head default` makes a head the repo's
+# default (<repo>.default-head; none set and one head: that one), and
+# every `wt fix|feat|add` unit started elsewhere joins it as `wt
+# parent` would (a refusal is one line; the unit still starts). `wt
+# parent off` opts a unit out. A head needs no ticket (`wt add
+# <branch>`, then `wt head`).
 _heads_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).heads"
+}
+
+_default_head_file() {
+  echo "$LOCAL_CONFIG/worktrees/$(_repo_name).default-head"
+}
+
+# The repo's default head: its marker when that is still a head, else
+# the only head.
+_default_head() {
+  _dh="$(cat "$(_default_head_file)" 2>/dev/null)" || _dh=""
+  if test -n "$_dh" && _is_head "$_dh"; then
+    echo "$_dh"
+  elif test "$(grep -c . "$(_heads_file)" 2>/dev/null)" = 1; then
+    grep . "$(_heads_file)"
+  fi
+}
+
+# New unit at path $1 joins the default head, unless it already has
+# one; a refusal is one line on stderr.
+_auto_parent() {
+  _ap_h="$(_default_head)"
+  test -n "$_ap_h" && test -z "$(_parent_of "$(basename "$1")")" \
+    && ! _is_head "$(basename "$1")" || return 0
+  _ap_out="$( (_set_parent "$1" "$_ap_h") 2>&1 )" \
+    && echo "$_ap_out" \
+    || echo "wt: not $_ap_h's child: $(echo "$_ap_out" | head -1)" >&2
 }
 
 # Whether slug $1 is a head.
@@ -981,7 +1013,12 @@ _wt_head() {
   awk -v s="$_hs" '$0 != s' "$_hf" | sponge "$_hf"
   _board_unlock
   case "${1:-}" in
+    default) echo "$_hs" | _board_append "$_hf"
+      echo "$_hs" > "$(_default_head_file)"
+      echo "wt: $_hs is $(_repo_name)'s default head: new units join it" ;;
     off) _cf="$LOCAL_CONFIG/worktrees/$(_repo_name).children"
+      test "$(cat "$(_default_head_file)" 2>/dev/null)" != "$_hs" \
+        || rm -f "$(_default_head_file)"
       _board_lock
       test ! -f "$_cf" || awk -F '\t' -v s="$_hs" '$2 != s' "$_cf" \
         | sponge "$_cf"
@@ -994,7 +1031,7 @@ _wt_head() {
       echo "wt: $_hs is a head; its children's branches land on it"
       _board_move "$(git branch --show-current)" "$_hs" HEAD
       _linear 'In Progress' "$(git branch --show-current)" || true ;;
-    *) echo "Usage: wt head [off]" >&2; exit 1 ;;
+    *) echo "Usage: wt head [default|off]" >&2; exit 1 ;;
   esac
 }
 
@@ -1021,11 +1058,13 @@ _parent_of() {
 }
 
 # Make the unit at path $1 head $2's child: refused unless $2 is a
-# head, $1 is none and no other head's child, and $1 shares no commit
-# with head that base lacks (a child ships alone off base).
+# head, $1 is none and no other head's child (but head $3's, which it
+# leaves), and $1 shares no commit with head that base lacks (a child
+# ships alone off base). Each refusal is one stderr line.
 _set_parent() {
   _sp_slug="$(basename "$1")"
   _sp_head="$2"
+  _sp_from="${3:-}"
   if ! _is_head "$_sp_head"; then
     echo "wt: $_sp_head is no head of $(_repo_name) (\`wt head\` there)" >&2
     exit 1
@@ -1035,19 +1074,17 @@ _set_parent() {
     exit 1
   fi
   _sp_base="origin/$(_default_branch)"
-  git -C "$(_main_root)" fetch -q origin "$(_default_branch)" \
-    2>/dev/null || true
+  test -n "${WT_NO_FETCH:-}" || git -C "$(_main_root)" fetch -q origin \
+    "$(_default_branch)" 2>/dev/null || true
   _sp_tip="$(git -C "$(_main_root)/.worktrees/$_sp_head" rev-parse HEAD)"
   _sp_mb="$(git -C "$1" merge-base HEAD "$_sp_tip" 2>/dev/null)" || _sp_mb=""
   if test -n "$_sp_mb" \
     && ! git -C "$1" merge-base --is-ancestor "$_sp_mb" "$_sp_base"; then
-    echo "wt: $_sp_slug holds $_sp_head's own commits; a child is" \
-      "built off base and code lands it on head:" >&2
-    git -C "$1" log --oneline --no-decorate "$_sp_base..$_sp_mb" \
-      | sed 's/^/  /' >&2
-    echo "Keep only its own: \`git rebase --onto $_sp_base" \
-      "$(git -C "$1" rev-parse --short "$_sp_mb")\` in $_sp_slug," \
-      "then retry." >&2
+    echo "wt: $_sp_slug holds" \
+      "$(git -C "$1" rev-list --count "$_sp_base..$_sp_mb") of" \
+      "$_sp_head's own commits; keep only its own (\`git rebase --onto" \
+      "$_sp_base $(git -C "$1" rev-parse --short "$_sp_mb")\` there)," \
+      "then retry" >&2
     exit 1
   fi
   _board_lock
@@ -1060,9 +1097,14 @@ _set_parent() {
           "on head" ;;
     "$_sp_head") _board_unlock
         echo "wt: $_sp_slug is already $_sp_head's child" ;;
+    "$_sp_from") awk -F '\t' -v s="$_sp_slug" -v h="$_sp_head" -v OFS='\t' \
+          '$1 == s { $2 = h } 1' "$(_children_file)" \
+          | sponge "$(_children_file)"
+        _board_unlock
+        echo "wt: $_sp_slug is $_sp_head's child, no longer $_sp_from's" ;;
     *) _board_unlock
-        echo "wt: $_sp_slug is $_sp_was's child; \`wt parent off\`" \
-          "in it first" >&2
+        echo "wt: $_sp_slug is $_sp_was's child; \`wt parent --from" \
+          "$_sp_was $_sp_head\` moves it" >&2
         exit 1 ;;
   esac
 }
@@ -1081,7 +1123,8 @@ _unset_parent() {
   echo "wt: $1 is no longer $_up_was's child"
 }
 
-# `wt parent <head>|:|off`, in the would-be child's worktree.
+# `wt parent [--from <old>] <head>|:|off`, in the would-be child's
+# worktree.
 _wt_parent() {
   _require_worktree
   _wp_path="$(git rev-parse --show-toplevel)"
@@ -1089,15 +1132,22 @@ _wt_parent() {
     "$(_main_root)/.worktrees/"*) ;;
     *) echo "wt: $_wp_path is no unit's worktree" >&2; exit 1 ;;
   esac
+  _wp_from=""
+  if test "${1:-}" = --from; then
+    _wp_from="$(_wt_resolve "${2:-}" 2>/dev/null)" || _wp_from="${2:-}"
+    _wp_from="$(basename "$_wp_from")"
+    shift 2 2>/dev/null || shift
+  fi
   case "${1:-}" in
-    "") echo "Usage: wt parent <head>|:|off   in the child; <head> as" \
-      "slug, branch, ticket or words of a slug" >&2
+    "") echo "Usage: wt parent [--from <old>] <head>|:|off   in the" \
+      "child; a head as slug, branch, ticket or words of a slug" >&2
       exit 1 ;;
     off) _unset_parent "$(basename "$_wp_path")" "" ;;
     :) _set_parent "$_wp_path" \
-      "$(fzf --reverse --exact -i --prompt 'head> ' < "$(_heads_file)")" ;;
+      "$(fzf --reverse --exact -i --prompt 'head> ' < "$(_heads_file)")" \
+      "$_wp_from" ;;
     *) _wp_h="$(_wt_resolve "$1")" || exit 1
-      _set_parent "$_wp_path" "$(basename "$_wp_h")" ;;
+      _set_parent "$_wp_path" "$(basename "$_wp_h")" "$_wp_from" ;;
   esac
 }
 
@@ -1155,6 +1205,9 @@ _wt_typed() {
   if test -n "$_head"; then
     printf '%s\t%s\n' "$(basename "$_branch")" "$_head" \
       | _board_append "$LOCAL_CONFIG/worktrees/$(_repo_name).children"
+  else
+    _auto_parent "$_target"
+    _head="$(_parent_of "$(basename "$_branch")")"
   fi
   # The chat that made it (<repo>.creators: slug<TAB>sid): wt-tell
   # tells it while no chat ran in the new worktree (RAS-147). A chat
@@ -1185,8 +1238,8 @@ overview, documents, milestones and issues."
   if test -n "$_prompt" && test -n "$_head"; then
     # The skill, not this prompt, holds the rules: skill-fresh brings
     # a change to them to every child that ran it (RAS-195).
-    _prompt="$_prompt Head branch $_head started you: run the \
-head-child skill first, its rules are yours."
+    _prompt="$_prompt You land on head branch $_head: run the \
+head-child skill first."
   fi
 
   if test -n "${_WT_HERE:-}"; then
@@ -2770,7 +2823,8 @@ case "${1:-}" in
   open) shift; _wt_open "$@" ;;
   add) shift
     _wt_no_orphan add "$(echo "${1:-}" | $_grep -Eio '[a-z]+-[0-9]+')"
-    _wt_add "$@" ;;
+    _wt_add "$@"
+    _auto_parent "$(_main_root)/.worktrees/$(basename "$1")" ;;
   fix|feat) _t="$1"; shift
     _WT_HERE=""
     for _a in "$@"; do

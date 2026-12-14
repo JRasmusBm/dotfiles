@@ -41,13 +41,21 @@ Code alone moves it; no agent routes, lands or restacks for it.
 - Anything on head that no live child's ticket names disappears at
   the next restack. Dropped commits stay under `refs/restack/<head>/`.
 
-## Opting in
+## Opting in (opt-out by default)
 
-- `wt head` in a unit makes it a head. Its row moves to `# HEAD`.
-  `wt head off` undoes it, and its children leave too.
-- A unit joins with `wt parent <head>` in its worktree, or `wt child
-  <slug>` in head's (`off` leaves). Either is refused for a branch
-  holding head's own commits: rebase it onto base first.
+- `wt head` in a unit makes it a head; it needs no ticket (`wt add
+  <branch>` first). Its row moves to `# HEAD`. `wt head default`
+  makes it the repo's default head (a lone head is anyway). `wt head
+  off` undoes it, and its children leave too.
+- Every new `wt fix|feat|add` unit joins the default head. One that
+  can't (it holds head's own commits) still starts, with one line
+  saying why.
+- In bulk, from `wls` refs: `wls repo:app -head:h | wd parent h`
+  opts units in, `wd unparent` opts them out, `wd parent --from
+  old new` moves them between heads. Each refusal is one line.
+- One unit: `wt parent [--from old] <head>|off` in its worktree, or
+  `wt child [off] <slug>` in head's. Refused for a branch holding
+  head's own commits: rebase it onto base first.
 - `wt fix|feat` run in a head's worktree, or a child's, starts the
   new unit as that head's child, off base.
 
