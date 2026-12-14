@@ -465,7 +465,7 @@ def norm(v):
     return " ".join(re.split(r"[\s_-]+", v.casefold())).strip()
 
 
-def boards(v, units, _c={}):
+def boards(v, units, warn=False, _c={}):
     """Board names v names: the exact name, else every one it prefixes
     or whose word initials it spells (ship, nf, pr, ip)."""
     if v not in _c:
@@ -474,10 +474,12 @@ def boards(v, units, _c={}):
         _c[v] = {v} if v in names else {
             n for n in names if n.startswith(v)
             or "".join(w[0] for w in n.split()) == v.replace(" ", "")}
-        if not _c[v]:
-            print(f"wt ls: board:{v}: no board; boards: "
-                  + ", ".join(sorted(names)), file=sys.stderr)
-    return _c[v]
+        _c[v] = (_c[v], sorted(names))
+    hits, names = _c[v]
+    if not hits and warn:
+        print(f"wt ls: board:{v}: no board; boards: " + ", ".join(names),
+              file=sys.stderr)
+    return hits
 
 
 def bad_filter(filters):
@@ -546,7 +548,7 @@ def matches(u, units, filters, tps=None):
                            if u["head"].startswith("child:") else "")
             elif d == "board":
                 ok = norm(u["board"] if u["board"] != "-" else "none") \
-                    in boards(v, units)
+                    in boards(v, units, warn=True)
             elif d == "topic":
                 ok = norm(topic(u, tps or {})) == v
             else:
@@ -557,6 +559,10 @@ def matches(u, units, filters, tps=None):
         elif any(x["repo"] == f for x in units.values()):
             ok = u["repo"] == f
             k = "repo"
+        elif not any(c in f for c in "*?[") and boards(norm(f), units):
+            ok = norm(u["board"] if u["board"] != "-" else "none") \
+                in boards(norm(f), units)
+            k = "board"
         else:
             ok = fnmatch.fnmatchcase(u["session"], f) or \
                 fnmatch.fnmatchcase(u["branch"], f)

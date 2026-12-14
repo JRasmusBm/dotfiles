@@ -160,7 +160,8 @@ _check "filter: board:value, any case, - or _ for space" \
 _check "filter: board: prefix or initials (ship, ip)" \
   'test "$(_ls dormant board:ship --tsv | cut -f2)" = x-12 \
     && test "$(_ls board:ip --tsv | wc -l)" -eq \
-      "$(_ls board:in-progress --tsv | wc -l)"'
+      "$(_ls board:in-progress --tsv | wc -l)" \
+    && test "$(_ls dormant ship --tsv | cut -f2)" = x-12'
 _check "filter: board:none, repo:, head:" \
   'test "$(_ls stale board:none --tsv | cut -f2)" = gone-1 \
     && test "$(_ls repo:R --tsv | wc -l)" -eq 7 \
