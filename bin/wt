@@ -1777,8 +1777,8 @@ _wt_doc_head() {
   _hc="${XDG_CACHE_HOME:-$HOME/.cache}/head-status/$(_repo_name)/$1"
   _hd="$(mktemp -d)"
   { if test -f "$_hc"; then
-      echo "head-status as of $(( ($(date +%s) - $(stat -f %m "$_hc")) \
-        / 60 ))m ago (head-status-sync, every minute)"
+      echo "head-status as of $(stat -f %Sm -t '%b %d, %H:%M' "$_hc") \
+(head-status-sync, every minute)"
       echo
       cat "$_hc"
     else

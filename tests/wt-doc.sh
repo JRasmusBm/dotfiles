@@ -106,7 +106,7 @@ check "try it: steps render as an ordered list" \
   'tr -d "\n" < "$_w2/.jrb/doc.html" |
      grep -q "<ol><li>click a</li><li>see b</li></ol><p>Today: c</p>"'
 
-# A head: the cached `head-status --full all` with its age, then the
+# A head: the cached `head-status --full all` with its mtime, then the
 # head's doc, with `*` matching whole ticket IDs.
 export XDG_CACHE_HOME="$_t/cache"
 echo abc-1 > "$LOCAL_CONFIG/worktrees/repo.heads"
@@ -118,8 +118,9 @@ mkdir -p "$_t/cache/head-status/repo"
 printf 'abc-1: 3 commits\nREADY TO SHIP\n ABC-7 #7 green\n\n## ABC-7 READY\n' \
   > "$_t/cache/head-status/repo/abc-1"
 (cd "$_w1" && wt doc) </dev/null
-check "head: the cache with its age, then the doc" \
-  'grep -q "^head-status as of 0m ago" "$FAKE/seen" &&
+check "head: the cache with its mtime, then the doc" \
+  'grep -q "^head-status as of [A-Z][a-z]* [0-9]*, [0-9:]* (" \
+     "$FAKE/seen" &&
    grep -q "^## ABC-7 READY$" "$FAKE/seen" &&
    test "$(grep -n "^# Head doc$" "$FAKE/seen" | cut -d: -f1)" -gt \
      "$(grep -n "^## ABC-7" "$FAKE/seen" | cut -d: -f1)"'
