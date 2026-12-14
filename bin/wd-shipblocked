@@ -58,6 +58,7 @@ running.
 A merged PR blocks nothing.
 """
 
+import functools
 import glob
 import json
 import os
@@ -694,20 +695,27 @@ def verdicts(us, offline):
         return list(ex.map(one, us))
 
 
+@functools.cache
+def real(p):
+    """os.path.realpath, once a path: delivery() checks every unit
+    against every sent and told row."""
+    return os.path.realpath(p)
+
+
 def delivery(u, v):
     """Whether the agent got a turned-down verdict V: (told, when, text);
     when: the tell in its chat, 0 when not found there."""
     none = v[0] == "none"
     key, at = (None, 0) if none else (v[1], int(v[2] or 0))
     num = u["pr"].split(":")[0].lstrip("#")
-    p = os.path.realpath(u["path"])
+    p = real(u["path"])
     slug = os.path.basename(u["path"])
     for r in rows(SENT):
-        if len(r) > 4 and os.path.realpath(r[0]) == p and (
+        if len(r) > 4 and real(r[0]) == p and (
                 r[1] == key or r[1].startswith(f"w8:{slug}:")
                 and int(r[4] or 0) >= at):
             return False, 0, f"sent {hm(int(r[4]))}, unread"
-    if not any(len(r) > 1 and os.path.realpath(r[0]) == p and (
+    if not any(len(r) > 1 and real(r[0]) == p and (
             r[1].startswith(f"none:{num}:") if none else r[1] == key)
             for r in rows(TOLD)):
         return False, 0, "NOT told"
