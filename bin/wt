@@ -11,7 +11,7 @@ else
 fi
 
 # Board sections in order: a missing one is added before the next.
-_WT_SECTIONS='P0|IN PROGRESS|HEAD|OWNER REVIEW|SHIPPING|PROD REVIEW|PAUSED'
+_WT_SECTIONS='P0|IN PROGRESS|STALLED|HEAD|OWNER REVIEW|SHIPPING|PROD REVIEW|PAUSED'
 _WT_SECTIONS="$_WT_SECTIONS|BLOCKED|SNOOZED|TO ANNOUNCE|NEEDS FOCUS"
 _WT_SECTIONS="$_WT_SECTIONS|TEAM REVIEW"
 
@@ -677,7 +677,14 @@ _board_drop() {
   test -f "$1" || return 0
   _board_lock
   _bd_ln="$(_board_line "$1" "$2" "$3")"
-  test -z "$_bd_ln" || $_sed -i "${_bd_ln}d" "$1"
+  if test -n "$_bd_ln"; then
+    _bd_e="$($_sed -n "${_bd_ln}p" "$1")"
+    $_sed -i "${_bd_ln}d" "$1"
+    # Its `# P0` origin (prio's side file) goes with it, not at the
+    # next `prio sync`.
+    test ! -f "$1.p0" || awk -F '\t' -v e="$_bd_e" '$1 != e' "$1.p0" \
+      | sponge "$1.p0"
+  fi
   _board_unlock
 }
 
@@ -1525,6 +1532,41 @@ _wt_retire() {
   _w8_drop "$_rt_name"
   _nf_drop "$_rt_name"
   echo "wt: took $1 off the board ($2)" >&2
+}
+
+# `wt stall <branch> <slug> [back]` (`wt ls all --stall`, wt-sync
+# every minute): an IN PROGRESS row nothing moves (no turn running or
+# queued, no background shell, open w8, timer or tell on its way: the
+# unit's agent ended its turn with nothing to wake it, its session died
+# or Claude exited) goes to # STALLED; `back`, a STALLED row whose agent
+# moves again returns to # IN PROGRESS. Only from that section, checked
+# under the board lock: a row a wt command moved meanwhile stays. A
+# `# P0` row stays there; its origin in <board>.p0 (what wt ls and
+# wt-badge show) changes instead. # STALLED has no Linear state of its
+# own: the ticket stays In Progress, as a head's does.
+_wt_stall() {
+  _sl_from='IN PROGRESS' _sl_to=STALLED
+  test "${3:-}" != back || { _sl_from=STALLED; _sl_to='IN PROGRESS'; }
+  _sl_of="$(_order_file)"
+  test -f "$_sl_of" || return 0
+  _board_lock
+  _sl_sec="$(_board_section "$1" "$2")"
+  if test "$_sl_sec" = P0; then
+    _sl_e="$($_sed -n "$(_board_line "$_sl_of" "$1" "$2")p" "$_sl_of")"
+    touch "$_sl_of.p0"
+    awk -F '\t' -v OFS='\t' -v e="$_sl_e" -v f="$_sl_from" \
+      -v t="$_sl_to" '
+      $1 == e { seen = 1; if (($2 == "" ? "IN PROGRESS" : $2) == f) {
+        $2 = t; moved = 1 } }
+      { print }
+      END {
+        if (!seen && f == "IN PROGRESS") { print e, t; moved = 1 }
+        if (moved) print "wt: " e " → # P0 (from " t ")" > "/dev/stderr"
+      }' "$_sl_of.p0" | sponge "$_sl_of.p0"
+  elif test "$_sl_sec" = "$_sl_from"; then
+    _board_move "$1" "$2" "$_sl_to"
+  fi
+  _board_unlock
 }
 
 # `wt settle <branch> <section>` (wt-cold): a live board row whose PR
@@ -2585,6 +2627,7 @@ case "${1:-}" in
   cancel) shift; _WT_STATE=Canceled; _wt_evict "${1:-.}" ;;
   retire) shift; _wt_retire "$1" "$2" ;;
   settle) shift; _wt_settle "$1" "$2" ;;
+  stall) shift; _wt_stall "$@" ;;
   rm|remove) shift; _wt_evict "$@" ;;
   clean) shift; _wt_clean "$@" ;;
   resume) shift; _wt_resume "$@" ;;

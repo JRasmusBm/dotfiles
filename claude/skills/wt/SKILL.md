@@ -18,7 +18,12 @@ skill is only what changes your decisions.
 
 The board is `$LOCAL_CONFIG/worktrees/<repo>`: sections under `# Foo`
 headings. `wt` commands move rows and the branch's Linear ticket with
-them; never edit rows by hand or use raw `git worktree`. A head (`wt
+them; never edit rows by hand or use raw `git worktree`. An IN
+PROGRESS row nothing moves (no turn running, queued start,
+background shell, open w8, timer or pending tell) goes to `#
+STALLED` within a minute (`wt ls all --stall`, from wt-sync) and
+back once its agent moves again; board only, the ticket stays In
+Progress. A head (`wt
 head`) lives in `# HEAD`, its ticket In Progress: it never ships
 itself, so no move takes it out (its children move as usual).
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by

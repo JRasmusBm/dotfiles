@@ -35,6 +35,15 @@ flag is given; nothing is started at boot (RAS-187).
         so a focus resumes them); a working one only with --force
   wt ls FILTER... --kill [--force]   save, then kill the sessions (they
         list as dormant); one with a working agent only with --force
+  wt ls FILTER... --stall   the board tells the truth: an IN
+        PROGRESS row (a P0 row from it too) nothing moves goes to
+        # STALLED, a STALLED one that moves again comes back (`wt
+        stall`). Moves: mid-turn, queued, background (a shell or
+        monitor), w8 (an open `wt w8`), timer, tell (one on its way);
+        its pane focused or a prompt typed leaves the row as it is.
+        Stalled: the turn ended with none of those, the session died
+        (dormant) or Claude exited (shell). wt-sync runs `wt ls all
+        --stall --offline` every minute
   wt ls FILTER... --clean   stale units: a merged PR `wt done`,
         a closed one `wt cancel`, a gone worktree leaves the saved
         list; untouched or branch-gone ones are named, left to you
@@ -449,11 +458,26 @@ def slot_state(box):
         m = load_mod()
         st = m.State()
         box.update(mod=m, st=st)
-        whys = m.rs.verdicts(st.sessions, m.rs.Snap())
-        box["hold"] = {}
+        snap = m.rs.Snap()
+        whys = m.rs.verdicts(st.sessions, snap)
+        box["hold"], box["wake"] = {}, {}
         for s in st.sessions:
-            box["hold"].setdefault(m.name(s), []).append(
+            n = m.name(s)
+            box["hold"].setdefault(n, []).append(
                 (whys[id(s)], s.get("until")))
+            # A warm chat's verdict stops at its age: whether a tell
+            # is on its way, a timer set or its pane focused is read
+            # here (--stall).
+            w = box["wake"].setdefault(n, set())
+            if m.rs.told(n, snap.ids):
+                w.add("tell")
+            if s.get("until"):
+                if m.rs.pane_of(s) in snap.focus:
+                    w.add("focused")
+                if m.rs.timers(s.get("sessionId", ""),
+                               (s.get("startedAt") or 0) / 1000,
+                               s.get("cwd", "")):
+                    w.add("timer")
     except Exception as e:
         box["err"] = e
 
@@ -469,6 +493,41 @@ def hold(chats):
         if why and not until:
             return "idle", why
     return "warm", max((u for _, u in chats if u), default=None)
+
+
+def w8s():
+    """Sessions with an open `wt w8`, not one overdue and told
+    (wt-sync's 8th column)."""
+    return {r[0] for f in glob.glob(os.path.join(BOARDS, "*.waiting"))
+            for r in rows(f)
+            if len(r) > 2 and not (len(r) > 7 and r[7] == "told")}
+
+
+def moves(u, wake, w8):
+    """What moves the unit by itself: mid-turn, queued (a turn or start
+    waiting for a slot), background (a shell or monitor), w8 (an open
+    `wt w8`), timer (a wakeup or cron), tell (one on its way). None
+    while I'm at it (its pane focused, a prompt typed): neither stalled
+    nor moving. "" when nothing does: its turn ended with nothing to
+    wake it, its session died or its Claude exited."""
+    st, s = u["status"], u["session"]
+    k = short(u["hold"]) if st == "idle" else ""
+    w = wake.get(s, set())
+    if st == "working":
+        return "mid-turn"
+    if k == "parked" or set(u["slot"][:1]) & {"queued", "starting"}:
+        return "queued"
+    if "background shells" in u["why"] or k == "background":
+        return "background"
+    if s in w8 or k == "w8":
+        return "w8"
+    if k == "timer" or (st == "warm" and "timer" in w):
+        return "timer"
+    if k == "tell" or (st in ("warm", "idle") and "tell" in w):
+        return "tell"
+    if k in ("focused", "typed") or (st == "warm" and "focused" in w):
+        return None
+    return ""
 
 
 def short(why):
@@ -570,6 +629,7 @@ def collect(offline):
         if s in units:
             units[s]["slot"] = v
     holds = box.get("hold", {})
+    wake, w8 = box.get("wake", {}), w8s()
     for u in units.values():
         live = u["agents"]
         busy = [a for a in live if a.get("status") == "busy"]
@@ -618,6 +678,7 @@ def collect(offline):
             stale = [w for w in u["why"] if w != "background shells"]
             u["status"] = "stale" if stale and not u["main"] else (
                 "shell" if u["up"] else "dormant")
+        u["moves"] = moves(u, wake, w8)
     return units
 
 
@@ -969,6 +1030,32 @@ def say(state, u, detail=""):
     print(f"{state}\t{u['session']}" + (f"\t{detail}" if detail else ""))
 
 
+def stall(sel):
+    """The board tells the truth: an IN PROGRESS row nothing moves
+    (moves() is "") goes to # STALLED, a STALLED row that moves comes
+    back (`wt stall`, run in its main checkout)."""
+    for u in sel:
+        if u["main"] or not u["root"] or u["moves"] is None:
+            continue
+        back = u["board"] == "STALLED" and u["moves"]
+        if not back and not (u["board"] == "IN PROGRESS"
+                             and not u["moves"]):
+            continue
+        slug = os.path.basename(u["path"])
+        try:
+            r = subprocess.run(["wt", "stall", u["branch"], slug]
+                               + (["back"] if back else []),
+                               cwd=u["root"], capture_output=True,
+                               text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        # wt prints its move (`wt: ROW → # SECTION`); none: a wt
+        # command moved the row meanwhile.
+        if "→" in r.stderr:
+            say("moving" if back else "stalled", u, u["moves"])
+    return 0
+
+
 def here_session():
     if not os.environ.get("TMUX_PANE"):
         return None
@@ -1139,12 +1226,13 @@ def main(argv):
     flags = {a for a in argv if a.startswith("--")}
     filters = [a for a in argv if not a.startswith("--")]
     known = {"--wc", "--tsv", "--offline", "--revive", "--agents", "--stop",
-             "--kill", "--clean", "--force", "--help", "--refs", "--view",
+             "--kill", "--clean", "--stall", "--force", "--help", "--refs", "--view",
              "--resolve", "--keyed"}
     if flags - known or "--help" in flags or filters[:1] in (["help"],):
         print(__doc__, file=sys.stderr)
         return 0 if flags <= known else 2
-    actions = flags & {"--revive", "--stop", "--kill", "--clean"}
+    actions = flags & {"--revive", "--stop", "--kill", "--clean",
+                       "--stall"}
     if len(actions) + ("--wc" in flags) > 1:
         print("wt ls: one action at a time; wc takes none",
               file=sys.stderr)
@@ -1194,6 +1282,8 @@ def main(argv):
         return kill(sel, force)
     if "--clean" in actions:
         return clean(sel)
+    if "--stall" in actions:
+        return stall(sel)
     if "--refs" in flags or ("--tsv" not in flags and "--view" not in flags
                              and not sys.stdout.isatty()):
         for u in sel:

@@ -4,7 +4,10 @@ Before ending a turn: what am I waiting for? Waking more than an
 hour after my last turn hits a cold prompt cache and costs about 2x,
 so pick by what ends the wait, not by a safe margin:
 
-- Nothing needs me → end the turn.
+- Nothing needs me → park the row where it truly sits (`wt rd`,
+  `rt`, `fx`, `rb`, `sz`, `done`), then end the turn. A row under IN
+  PROGRESS says something moves it; with none of the waits below,
+  the sweep moves it to STALLED and wt-cold pings Rasmus.
 - An event of a PR I'm shipping (its CI or review, a merge, a
   deploy) → `wt w8 --on <event>:#N`, only while shipping; or end the
   turn and let that event's tell wake me. CI or a review before
@@ -15,7 +18,8 @@ so pick by what ends the wait, not by a safe margin:
   should be over; `<what>` names the event, not the step after it:
   that step gets decided fresh when it arrives.
 - A date or time → `wt sz <when>`.
-- Rasmus → end the turn and ask.
+- Rasmus → end the turn and ask: the row goes to STALLED, which
+  is true, and back once he answers.
 
 Then:
 

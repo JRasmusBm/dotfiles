@@ -106,7 +106,8 @@ STATES = ['STALLED', 'WAITING', 'ACTIVE', 'SNOOZED']
 DAY = 86400
 # Sections where a merged PR or a missing worktree means the row is
 # left over, not on its way.
-LIVE = {'P0', 'IN PROGRESS', 'TEAM REVIEW', 'PAUSED', 'BLOCKED', 'NEEDS FOCUS'}
+LIVE = {'P0', 'IN PROGRESS', 'STALLED', 'TEAM REVIEW', 'PAUSED', 'BLOCKED',
+        'NEEDS FOCUS'}
 TICKET = re.compile(r'\b[A-Z][A-Z0-9]*-[0-9]+\b')
 NOW = time.time()
 RETIRED = os.path.join(CONF, 'wt-cold-retired.log')
