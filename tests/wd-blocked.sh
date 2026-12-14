@@ -46,7 +46,7 @@ chmod +x "$FAKE/bin/"*
 _r="$_t/r"
 git init -q -b main "$_r"
 git -C "$_r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m 0
-for _n in 1 2 3 4 5 6; do
+for _n in 1 2 3 4 5 6 7 8 9; do
   git -C "$_r" worktree add -q -b "fix/x-$_n" "$_r/.worktrees/x-$_n"
 done
 : > "$FAKE/units"
@@ -61,6 +61,9 @@ _unit 3 working 'IN PROGRESS' - -
 _unit 4 idle 'OWNER REVIEW' '#14:open' -
 _unit 5 idle 'IN PROGRESS' - -
 _unit 6 dormant 'IN PROGRESS' - -
+_unit 7 shell 'IN PROGRESS' - -
+_unit 8 shell 'IN PROGRESS' - -
+_unit 9 dormant 'IN PROGRESS' - -
 
 _w="$LOCAL_CONFIG/worktrees/r"
 mkdir -p "$LOCAL_CONFIG/wt-ls.prs"
@@ -77,6 +80,10 @@ _said() {  # slug text: that worktree's last assistant message
 }
 _said 2 'Done here.\n\nStatus: waits on x-3 merging.'
 _said 5 'Built it.\n\nShould I open the PR?'
+_said 8 'Working on it.'
+printf '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' \
+  >> "$_d/s.jsonl"
+_said 9 'Halfway.'
 printf '# IN PROGRESS\nfix/x-3\n' > "$_w"
 printf '{"fix/x-3": [13, "OPEN"]}' > "$LOCAL_CONFIG/wt-ls.prs/r"
 _c="$LOCAL_CONFIG/wd-blocked.prs"
@@ -115,7 +122,14 @@ mv "$_c/r.bak" "$_c/r"
 _check "wt w8 waits on time" \
   '_tsv 6 | grep -qF "time: w8: deploy lands, till 2026-12-20 10:00"'
 _check "no args: every unit but the working ones" \
-  'test "$(_run --tsv --offline | cut -f1 | tr "\n" " ")" = "ref-1 ref-2 ref-4 ref-5 ref-6 "'
+  'test "$(_run --tsv --offline | cut -f1 | tr "\n" " ")" = "ref-1 ref-2 ref-4 ref-5 ref-6 ref-7 ref-8 ref-9 "'
+_check "no Claude ever ran in it: jrb starts one or cancels" \
+  '_tsv 7 | grep -qF "jrb: no Claude ever ran here, nothing will"'
+_check "interrupted by me: says so, and cr resumes it" \
+  '_tsv 8 | grep -qE "jrb: you interrupted it [0-9]+m ago, nothing resumes it: cr in its cli"'
+_check "dormant: when it last ran, and revive then cr" \
+  '_tsv 9 | grep -qE "jrb: no Claude since [0-9]+m ago, nothing resumes it: wt ls x-9 --revive, then cr"'
+_check "nobody is gone" '! _run --tsv --offline | grep -q "nobody:"'
 _check "--all keeps the working ones" \
   '_run --tsv --offline --all | grep -q "^ref-3	agent: working"'
 _check "an unknown ref is its stderr line and exit 1" \
