@@ -42,8 +42,10 @@ narrow. An action needs at least one.
 one row per unit, no headings; why has `quiet` for a quiet one
 (`wt quiet`: its tells are held). Working/idle come from Claude's
 session files (status, statusUpdatedAt), the same signal run-slot
-uses. PR state: one `gh pr list` per repo, cached 5 minutes
-($LOCAL_CONFIG/wt-ls.prs/); --offline skips it.
+uses. PR state: one `gh pr list` per repo, cached in
+$LOCAL_CONFIG/wt-ls.prs/: a cache older than 5 minutes is served and
+refreshed in the background, so gh is never waited on once a repo has
+one; --offline never refreshes.
 """
 
 import fnmatch
@@ -136,18 +138,62 @@ def rows(path):
         return []
 
 
+_ROOTS = {}
+
+
 def main_root(path):
-    """The main checkout of PATH, also when PATH is gone."""
-    d = run(["git", "-C", path, "rev-parse", "--git-common-dir"]).strip()
-    if d:
-        d = os.path.realpath(os.path.join(path, d))
-        # A submodule's git dir (.git/modules/x) names its checkout.
-        wt = run(["git", "--git-dir", d, "config", "core.worktree"]).strip()
-        return os.path.realpath(os.path.join(d, wt)) if wt \
-            else os.path.dirname(d)
-    if "/.worktrees/" in path:
-        return path.split("/.worktrees/")[0]
-    return None
+    """The main checkout of PATH, also when PATH is gone. Read from
+    the .git files, no git subprocess: one per saved row was most of
+    a warm run."""
+    if path in _ROOTS:
+        return _ROOTS[path]
+    r = None
+    d = os.path.realpath(path) if os.path.isdir(path) else None
+    while d:
+        g = os.path.join(d, ".git")
+        if os.path.isdir(g):
+            r = git_root(g)
+            break
+        if os.path.isfile(g):
+            try:
+                with open(g) as f:
+                    gd = f.read().strip()
+            except OSError:
+                break
+            if not gd.startswith("gitdir: "):
+                break
+            gd = os.path.realpath(os.path.join(d, gd[8:]))
+            try:
+                with open(os.path.join(gd, "commondir")) as f:
+                    gd = os.path.realpath(os.path.join(gd, f.read().strip()))
+            except OSError:
+                pass
+            r = git_root(gd)
+            break
+        up = os.path.dirname(d)
+        d = None if up == d else up
+    if r is None and "/.worktrees/" in path:
+        r = path.split("/.worktrees/")[0]
+    _ROOTS[path] = r
+    return r
+
+
+def git_root(d):
+    """The checkout of the common git dir D: its parent, or for a
+    submodule's (.git/modules/x) its core.worktree."""
+    wt, core = None, False
+    try:
+        with open(os.path.join(d, "config")) as f:
+            for ln in f:
+                t = ln.strip()
+                if t.startswith("["):
+                    core = t.lower() == "[core]"
+                elif core and re.match(r"worktree\s*=", t, re.I):
+                    wt = t.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return os.path.realpath(os.path.join(d, wt)) if wt \
+        else os.path.dirname(d)
 
 
 def board(repo):
@@ -171,15 +217,39 @@ def heads(repo):
 
 
 def prs(repo, root, offline):
-    """branch -> (number, state) of its newest PR."""
+    """branch -> (number, state) of its newest PR. Served from the
+    cache; one older than 5 minutes is refreshed in the background
+    (gh takes seconds), only a missing one waits for gh."""
     f = os.path.join(PRS, repo)
     try:
-        if NOW - os.path.getmtime(f) < 300 or offline:
-            with open(f) as fh:
-                return json.load(fh)
+        with open(f) as fh:
+            m = json.load(fh)
+        if not offline and NOW - os.path.getmtime(f) >= 300:
+            refresh_later(repo, root)
+        return m
     except (OSError, ValueError):
-        if offline:
-            return {}
+        return {} if offline else fetch_prs(repo, root)
+
+
+def refresh_later(repo, root):
+    lock = os.path.join(PRS, repo + ".lock")
+    try:
+        if NOW - os.path.getmtime(lock) < 120:
+            return
+    except OSError:
+        pass
+    try:
+        open(lock, "w").close()
+        subprocess.Popen(
+            [sys.executable, os.path.realpath(__file__), "--fetch-prs",
+             repo, root], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+    except OSError:
+        pass
+
+
+def fetch_prs(repo, root):
     out = run(["gh", "pr", "list", "--state", "all", "--limit", "1000",
                "--json", "number,state,headRefName"], cwd=root, timeout=40)
     try:
@@ -190,9 +260,10 @@ def prs(repo, root, offline):
     for p in sorted(data, key=lambda p: p["number"]):
         m[p["headRefName"]] = [p["number"], p["state"]]
     os.makedirs(PRS, exist_ok=True)
-    with open(f + ".tmp", "w") as fh:
+    tmp = f"{os.path.join(PRS, repo)}.{os.getpid()}.tmp"
+    with open(tmp, "w") as fh:
         json.dump(m, fh)
-    os.replace(f + ".tmp", f)
+    os.replace(tmp, os.path.join(PRS, repo))
     return m
 
 
@@ -608,6 +679,9 @@ def clean(sel):
 
 
 def main(argv):
+    if argv[:1] == ["--fetch-prs"] and len(argv) == 3:
+        fetch_prs(*argv[1:])
+        return 0
     flags = {a for a in argv if a.startswith("--")}
     filters = [a for a in argv if not a.startswith("--")]
     known = {"--wc", "--tsv", "--offline", "--revive", "--agents", "--stop",
