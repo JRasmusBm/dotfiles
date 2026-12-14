@@ -47,7 +47,8 @@ for _a in live gone; do
 done
 rm -rf "$_r/.claude/worktrees/agent-gone"
 echo "$_r" > "$HOME/.config/wt-sync-repos"
-# Board: x-14 is P0, the rest IN PROGRESS, x-12 merged under SHIPPING.
+# Board: x-14 in P0, moved there from IN PROGRESS (r.p0); the rest
+# IN PROGRESS, x-12 merged under SHIPPING.
 cat > "$LOCAL_CONFIG/worktrees/r" <<X
 # P0
 fix/x-14
@@ -58,6 +59,7 @@ fix/x-13
 # SHIPPING
 fix/x-12
 X
+printf 'fix/x-14\tIN PROGRESS\n' > "$LOCAL_CONFIG/worktrees/r.p0"
 echo x-10 > "$LOCAL_CONFIG/worktrees/r.heads"
 printf 'x-11\tx-10\n' > "$LOCAL_CONFIG/worktrees/r.children"
 printf '{"fix/x-13": [7, "MERGED"], "fix/x-12": [6, "MERGED"]}' \
@@ -136,10 +138,12 @@ printf 'Ship it: the first\tX-14\topen\tt\n' \
   > "$LOCAL_CONFIG/priorities.tickets"
 printf '1\tlinear\t2\tSecond with no colon\tX-12 X-99
 1\tlinear\t3\tDropped: gone\tX-13\n' > "$LOCAL_CONFIG/priorities.log"
-_dorm="dormant 2  (r 2);  board  P0 1, SHIPPING 1;"
+_dorm="dormant 2  (r 2);  board  IN PROGRESS 1, SHIPPING 1;"
 _dorm="${_dorm}  topic  Second with no 1, Ship it 1;"
 _check "wc: each status has board and topic lines under it" \
   'test "$(_ls --wc dormant | grep -A2 "^dormant" | tr "\n" ";")" = "$_dorm"'
+_check "view: a moved row shows its origin section, then its topic" \
+  '_ls dormant | grep -q "^x-14 *r  IN PROGRESS  Ship it"'
 _check "wc: no board row is none, no priority is other" \
   '_ls --wc stale | grep -qx "  board  IN PROGRESS 1, none 1" \
     && _ls --wc stale | grep -qx "  topic  other 2"'
@@ -148,7 +152,7 @@ _check "wc: --by picks the breakdowns" \
     "dormant 2;  topic  Second with no 1, Ship it 1;"'
 _check "wc: --tsv is status dim value count" \
   '_ls --wc --tsv | grep -qx "dormant	repo	r	2" \
-    && _ls --wc --tsv | grep -qx "dormant	board	P0	1" \
+    && _ls --wc --tsv | grep -qx "dormant	board	IN PROGRESS	1" \
     && _ls --wc --tsv | grep -qx "stale	topic	other	2" \
     && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 5'
 
@@ -168,7 +172,7 @@ _check "filter: board:none, repo:, head:" \
     && test "$(_ls head:X-10 --tsv | cut -f2 | tr "\n" " ")" = "x-10 x-11 "'
 _check "filter: topic:, and dims narrow each other" \
   'test "$(_ls topic:ship-it --tsv | cut -f2)" = x-14 \
-    && test "$(_ls topic:other board:p0 --tsv | wc -l)" -eq 0'
+    && test "$(_ls topic:ship-it board:shipping --tsv | wc -l)" -eq 0'
 _check "filter: a dim prefix spells it (t:, b:)" \
   'test "$(_ls t:ship-it --tsv | cut -f2)" = x-14 \
     && test "$(_ls dormant b:ship --tsv | cut -f2)" = x-12'
