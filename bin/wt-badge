@@ -23,6 +23,11 @@ esac
 _root="${_top%%/.worktrees/*}"
 _slug="${_top##*/}"
 _branch="$(git branch --show-current 2>/dev/null)"
+for _d in rebase-merge rebase-apply; do
+  test -n "$_branch" && break
+  _h="$(git rev-parse --git-path "$_d/head-name" 2>/dev/null)"
+  test -f "$_h" && _branch="$(sed 's|^refs/heads/||' "$_h")"
+done
 _cfg="${LOCAL_CONFIG:-$HOME/.local-config}/worktrees/${_root##*/}"
 _p0=""
 _n="$(prio rank "$_branch" 2>/dev/null || prio rank "$_slug" 2>/dev/null)" \
