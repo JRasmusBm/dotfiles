@@ -31,8 +31,9 @@ status (working, warm, idle, shell, dormant, stale) with its board
 row, head and PR (warm: idle under run-slot's close age, closes at a
 time; idle: past it, a keep reason holds it, e.g. a w8), then
 unstarted: Linear Backlog/Todo tickets, mine or RAS's, no unit yet
-(repo `linear`, board its state; `wls unstarted | wd start` starts
-them, other wd subcommands skip them); `wt wc [filter] [--by repo,board,topic]` only counts
+(repo `linear`, shown and counted as its team, EXP or RAS, and
+filtered by it: `wls unstarted exp`; board its state; `wls unstarted
+| wd start` starts them, other wd subcommands skip them); `wt wc [filter] [--by repo,board,topic]` only counts
 them, per status, then per repo, board section and topic. Topics
 are `topic`'s (`topic` lists them; `mv`, `link` to a Linear project,
 label or parent); `wt settopic T` moves the pane's unit, another's
