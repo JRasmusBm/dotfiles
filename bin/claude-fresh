@@ -211,7 +211,8 @@ def sid_of(pane):
 
 
 def idle(pane):
-    return subprocess.run(['claude-pane-idle', pane]).returncode == 0
+    return subprocess.run(['claude-pane-idle', pane],
+                          stdout=subprocess.DEVNULL).returncode == 0
 
 
 def wait(cond, secs):
