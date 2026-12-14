@@ -66,6 +66,17 @@ word is a board, else a topic, by exact, prefix or initials. Filters of one kind
 widen, of different kinds narrow, so a wc line drills down as
 `wt ls dormant board:SHIPPING`. An action needs at least one.
 
+Any other dim is an extension: `NAME:VALUE` or `NAME.a.b:VALUE` runs
+the executable `wt-dim-NAME` from wt's own bin dir or ~/.private/bin
+(never $PATH), once per run and only when such a filter is given,
+on the units the other filters kept: their refs on stdin, one per
+line; it prints `ref<TAB>value`, the value JSON or a string. VALUE
+is a case-insensitive regex (a substring when it isn't one) on the
+value, or on its field a.b (a list takes an index); a non-string as
+compact JSON, a unit it printed nothing for or a missing field as
+"": `wt ls task.title:✅`, `wt wc task.status:open`. The raw
+values: `wt ls | wt-dim-NAME`.
+
 Refs (`wt ls … | consumer`): one unit per line, an opaque token
 (today `wt1:<repo>/<session>`); consumers never parse one, they ask
 `wt ref` for its --tsv row or `--field path|session|agent|…`. A ref
@@ -542,19 +553,110 @@ def named(dim, v, units, loose=False, _c={}):
     return _c[k]
 
 
+DIM_DIRS = [os.path.dirname(os.path.realpath(__file__)),
+            os.path.join(HOME, ".private", "bin")]
+
+
+def dim_exe(name):
+    """The extension dim NAME's executable, wt-dim-NAME, from wt's bin
+    dir or the private one, never PATH: anything on PATH could plant
+    one."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        return None
+    for d in DIM_DIRS:
+        f = os.path.join(d, "wt-dim-" + name)
+        if os.path.isfile(f) and os.access(f, os.X_OK):
+            return f
+    return None
+
+
+def dim_names():
+    return sorted({os.path.basename(f)[7:] for d in DIM_DIRS
+                   for f in glob.glob(os.path.join(d, "wt-dim-*"))
+                   if os.access(f, os.X_OK)})
+
+
 def expand(filters):
-    """(filters with each dim prefix spelled out, t:x -> topic:x, the
-    first `dim:value` naming no known dim or None)."""
-    out = []
+    """(filters with each dim prefix spelled out, t:x -> topic:x;
+    extension filters as (NAME.path, exe, path, value); the first
+    `dim:value` naming no known dim or None)."""
+    out, ext = [], []
     for f in filters:
         d, sep, v = f.partition(":")
         if sep:
-            hits = [k for k in FILTER_DIMS if k.startswith(d)] if d else []
-            if len(hits) != 1:
-                return filters, f
-            f = hits[0] + ":" + v
+            name, _, path = d.partition(".")
+            hits = [k for k in FILTER_DIMS if k.startswith(name)] \
+                if name else []
+            if len(hits) == 1 and not path:
+                f = hits[0] + ":" + v
+            elif not hits and dim_exe(name):
+                ext.append((d, dim_exe(name), path, v))
+                continue
+            else:
+                return filters, ext, f
         out.append(f)
-    return out, None
+    return out, ext, None
+
+
+def at_path(x, path):
+    for k in path.split(".") if path else []:
+        if isinstance(x, dict):
+            x = x.get(k, x.get(k.replace("-", "_")))
+        elif isinstance(x, list) and re.fullmatch(r"-?\d+", k) \
+                and -len(x) <= int(k) < len(x):
+            x = x[int(k)]
+        else:
+            x = None
+    if x is None:
+        return ""
+    return x if isinstance(x, str) else json.dumps(
+        x, ensure_ascii=False, separators=(",", ":"))
+
+
+def like(v, s):
+    try:
+        return re.search(v, s, re.I) is not None
+    except re.error:
+        return v.casefold() in s.casefold()
+
+
+def ext_filter(sel, ext):
+    """(the units of SEL every extension filter keeps, 0 or 1 when a
+    dim's executable failed). One call per dim; filters on one
+    NAME.path widen, on different ones narrow."""
+    vals, rc = {}, 0
+    for exe in dict.fromkeys(e[1] for e in ext):
+        if not sel:
+            break
+        try:
+            p = subprocess.run([exe], input="".join(
+                ref(u) + "\n" for u in sel), stdout=subprocess.PIPE,
+                text=True)
+        except OSError as e:
+            print(f"wt ls: {exe}: {e}", file=sys.stderr)
+            return [], 1
+        if p.returncode:
+            print(f"wt ls: {os.path.basename(exe)} exited "
+                  f"{p.returncode}", file=sys.stderr)
+            rc = 1
+        m = vals.setdefault(exe, {})
+        for ln in p.stdout.splitlines():
+            r, sep, v = ln.partition("\t")
+            if not sep:
+                continue
+            try:
+                m[r] = json.loads(v)
+            except ValueError:
+                m[r] = v
+    keys = {}
+    for k, exe, path, v in ext:
+        keys.setdefault(k, []).append((exe, path, v))
+
+    def keep(u):
+        r = ref(u)
+        return all(any(like(v, at_path(vals.get(exe, {}).get(r), path))
+                       for exe, path, v in fs) for fs in keys.values())
+    return [u for u in sel if keep(u)], rc
 
 
 def ref(u):
@@ -973,14 +1075,20 @@ def main(argv):
     if "--resolve" in flags:
         return resolve(filters, "--offline" in flags, field,
                        "--keyed" in flags)
-    filters, bad = expand(filters)
+    filters, ext, bad = expand(filters)
     if bad:
         print(f"wt ls: {bad}: filter by "
-              + ", ".join(d + ":" for d in FILTER_DIMS), file=sys.stderr)
+              + ", ".join(d + ":" for d in FILTER_DIMS + dim_names()),
+              file=sys.stderr)
         return 2
     units = collect("--offline" in flags)
     sel = sorted((u for u in units.values()
                   if matches(u, units, filters)), key=sort_key)
+    rc = 0
+    if ext:
+        sel, rc = ext_filter(sel, ext)
+        if rc and actions:
+            return rc
     force = "--force" in flags
     if "--revive" in actions:
         return revive(sel, units, "--agents" in flags, force)
@@ -994,12 +1102,12 @@ def main(argv):
                              and not sys.stdout.isatty()):
         for u in sel:
             print(ref(u))
-        return 0
+        return rc
     if "--wc" in flags:
         counts(sel, "--tsv" in flags, dims)
-        return 0
+        return rc
     show(sel, "--tsv" in flags)
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

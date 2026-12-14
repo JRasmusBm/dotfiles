@@ -190,6 +190,50 @@ _check "filter: wc and actions take the same grammar" \
 _check "filter: an unknown dim is refused" \
   '! _ls nope:x >/dev/null'
 
+# Extension dims: wt-dim-fake in the private bin logs the refs it
+# gets; wt-dim-evil on PATH only is never run.
+mkdir -p "$HOME/.private/bin"
+cat > "$HOME/.private/bin/wt-dim-fake" <<'X'
+#!/bin/sh
+cat >> "$FAKE/dim"
+printf 'wt1:r/x-12\t{"title":"Ship ✅","n":{"a":[1,2]},"o":null}\n'
+printf 'wt1:r/x-14\thello there\n'
+test -z "${DIM_FAIL:-}" || exit 3
+X
+printf '#!/bin/sh\necho evil >> "$FAKE/log"\n' > "$FAKE/bin/wt-dim-evil"
+chmod +x "$HOME/.private/bin/wt-dim-fake" "$FAKE/bin/wt-dim-evil"
+: > "$FAKE/dim"
+_ls --tsv >/dev/null
+_check "dim ext: no such filter, no call" '! test -s "$FAKE/dim"'
+_check "dim ext: NAME.path:VALUE, case-insensitive regex on the field" \
+  'test "$(_ls fake.title:"SHIP ✅$" --tsv | cut -f2)" = x-12 \
+    && test -z "$(_ls fake.title:hello --tsv)"'
+_check "dim ext: NAME:VALUE on a string value, JSON stringified" \
+  'test "$(_ls fake:hello --tsv | cut -f2)" = x-14 \
+    && test "$(_ls fake.n:"\"a\":\[1,2" --tsv | cut -f2)" = x-12 \
+    && test "$(_ls fake.n.a.1:2 --tsv | cut -f2)" = x-12'
+_check "dim ext: a bad regex is a substring; null or missing is empty" \
+  'test "$(_ls "fake:hello th(" --tsv | wc -l)" -eq 0 \
+    && test "$(_ls "fake:o th" --tsv | cut -f2)" = x-14 \
+    && test -z "$(_ls fake.o:. --tsv)" && test -z "$(_ls fake.z:. --tsv)"'
+: > "$FAKE/dim"
+_check "dim ext: one call, on the units the built-ins kept only" \
+  'test "$(_ls dormant fake:. --tsv | cut -f2 \
+      | tr "\n" " ")" = "x-14 x-12 " \
+    && test "$(tr "\n" " " < "$FAKE/dim")" = "wt1:r/x-14 wt1:r/x-12 "'
+_check "dim ext: one NAME.path widens, different ones narrow" \
+  'test "$(_ls fake:hello fake:ship --tsv | wc -l)" -eq 2 \
+    && test "$(_ls fake:hello fake.title:ship --tsv | wc -l)" -eq 0'
+_check "dim ext: wc counts what it keeps" \
+  '_ls --wc fake.title:✅ --by repo | grep -qx "dormant 1  (r 1)"'
+_check "dim ext: never from PATH; an unknown dim lists the ext ones" \
+  '! _ls evil:x >/dev/null && ! grep -qs evil "$FAKE/log" \
+    && _ls nope:x | grep -q "head:, fake:"'
+_check "dim ext: a failing dim warns, exits 1, keeps what it printed" \
+  '_o="$(DIM_FAIL=1 wt-ls --offline --tsv fake:hello 2>&1)"; _rc=$?
+   test $_rc = 1 && printf "%s\n" "$_o" | grep -q "wt-dim-fake exited 3" \
+     && printf "%s\n" "$_o" | grep -q "	x-14	"'
+
 _check "refs: piped, one ref per unit, sorted as the view" \
   'test "$(wt-ls --offline dormant | tr "\n" " ")" = "wt1:r/x-14 wt1:r/x-12 " \
     && test "$(wt-ls --offline --refs shell)" = "wt1:r/r"'
