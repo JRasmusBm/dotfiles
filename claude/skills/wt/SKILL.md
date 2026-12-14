@@ -43,8 +43,9 @@ session: never `kill-server` it, and a test's tmux gets its own
 
 ## Which command
 
-- Start: `wt fix|feat <linear url|text>`, `wt review <pr>` (someone
-  else's work: review only, no code changes), `wt add <branch>`.
+- Start: `wt fix|feat <linear url>` (free text is mine: agents get
+  refused), `wt review <pr>` (someone else's work: review only, no
+  code changes), `wt add <branch>`.
 - A design question for me (flow skill, picking-up node): `lin state
   "Owner review"`.
 - `wt` acts on the pane's own worktree; for another session,

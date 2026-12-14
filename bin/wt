@@ -2079,8 +2079,8 @@ _wt_clean_agents() {
   ' > "$_tmp"
   test -s "$_tmp" || { rm -f "$_tmp"; return 0; }
   lsof -a -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' > "$_tmp.cwd"
-  _trash="$(cd "$(git -C "$_root" rev-parse --git-common-dir)" \
-    && pwd)/wt-trash"
+  _trash="$(git -C "$_root" rev-parse --path-format=absolute \
+    --git-common-dir)/wt-trash"
   while IFS="$(printf '\t')" read -r _p _b _l; do
     _id="$(basename "$_p")"
     # Dir gone (agent killed uncleanly, e.g. a reboot): nothing runs
