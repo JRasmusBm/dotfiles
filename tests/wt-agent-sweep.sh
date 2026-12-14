@@ -4,8 +4,11 @@
 # a chat-less Claude worktree (.claude/worktrees/*, any name) whose
 # work is safe elsewhere, one printed line each: clean
 # and pushed (head pinned in refs/wt first, dir moved aside) or
-# squash-merged into origin/main. Keeps an unpushed one, a dirty one,
-# one a live process has as cwd and one a live pid has locked;
+# squash-merged into origin/main, or idle over a day (RAS-210): its
+# tip and work in progress kept under refs/agent-sweep/<id>, an
+# unpushed branch kept. Keeps a recently touched unpushed one and
+# dirty one (no chat: a subagent has none of its own), one a live
+# process has as cwd and one a live pid has locked, however old;
 # deletes one whose dir is gone outright, whatever its lock says.
 # `-n` first lists the same removals and changes nothing.
 # Everything runs in a temp dir. BIN defaults to this checkout's bin/.
@@ -38,6 +41,24 @@ git init -q --bare "$_t/origin.git"
 git -C "$_r" remote add origin "$_t/origin.git"
 git -C "$_r" push -q origin main
 git -C "$_r" remote set-head origin main
+_old="$(($(date +%s) - 2 * 86400))"
+_oldt="$(date -r "$_old" +%Y%m%d%H%M)"
+# Idle two days: worktree added, committed and edited back then.
+for a in stale oldcwd; do
+  _p="$_r/.claude/worktrees/agent-$a"
+  GIT_COMMITTER_DATE="@$_old" git -C "$_r" worktree add -q \
+    -b "worktree-agent-$a" "$_p"
+  echo "$a" > "$_p/$a"
+  git -C "$_p" add "$a"
+  GIT_COMMITTER_DATE="@$_old" git -C "$_p" commit -q -m "$a"
+done
+_w="$_r/.claude/worktrees"
+echo edited >> "$_w/agent-stale/stale"
+echo new > "$_w/agent-stale/untracked"
+touch -t "$_oldt" "$_w/agent-stale/stale" "$_w/agent-stale/untracked" \
+  "$_r/.git/worktrees/agent-stale/index" \
+  "$_r/.git/worktrees/agent-oldcwd/index"
+_stale_sha="$(git -C "$_w/agent-stale" rev-parse HEAD)"
 for a in pushed squashed unpushed dirty cwd locked; do
   _p="$_r/.claude/worktrees/agent-$a"
   git -C "$_r" worktree add -q -b "worktree-agent-$a" "$_p"
@@ -64,6 +85,8 @@ echo x > "$_r/.claude/worktrees/agent-dirty/x"
 git -C "$_r" push -q origin worktree-agent-dirty
 ( cd "$_r/.claude/worktrees/agent-cwd" && exec sleep 300 ) &
 _pids="$_pids $!"
+( cd "$_w/agent-oldcwd" && exec sleep 300 ) &
+_pids="$_pids $!"
 sleep 300 & _pids="$_pids $!"
 git -C "$_r" worktree lock --reason \
   "claude agent agent-locked (pid $! start now)" \
@@ -81,7 +104,6 @@ mkdir -p "$LOCAL_CONFIG/worktrees"
 printf 'agent-gone\tDETACHED\tabc\tt\t-\nkeep\tb\tdef\tt\t-\n' \
   > "$LOCAL_CONFIG/worktrees/app.registry"
 
-_w="$_r/.claude/worktrees"
 _ps="$(echo "$_pushed_sha" | cut -c1-7)"
 _snap() { { git -C "$_r" for-each-ref; git -C "$_r" worktree list \
   --porcelain; ls -a "$_w" "$_r/.git" "$_r/.git/worktrees"; \
@@ -94,7 +116,10 @@ check "dry run lists would-be removals" \
     $_t/dry && grep -q '^would remove agent-squashed ' $_t/dry \
     && grep -q '^would remove iso-x iso-branch ' $_t/dry \
     && grep -q '^would remove agent-gone .*(dir gone)$' $_t/dry \
-    && test \$(wc -l < $_t/dry) -eq 4"
+    && grep -qx 'would remove agent-stale worktree-agent-stale \
+[0-9a-f]* (idle 2d, dirty unpushed; restore: \
+refs/agent-sweep/agent-stale/wip)' $_t/dry \
+    && test \$(wc -l < $_t/dry) -eq 5"
 
 ( cd "$_r" && wt clean --agents ) 2>"$_t/err"
 check "pushed swept" "! test -d $_w/agent-pushed"
@@ -116,7 +141,20 @@ check "prints each removed" \
   "grep -qx 'removed agent-pushed worktree-agent-pushed $_ps' $_t/err \
     && grep -q '^removed agent-squashed ' $_t/err \
     && grep -q '^removed iso-x iso-branch ' $_t/err \
-    && test \"\$(wc -l < $_t/err)\" -eq 4"
+    && grep -q '^removed agent-stale .*(idle 2d, dirty unpushed' $_t/err \
+    && test \"\$(wc -l < $_t/err)\" -eq 5"
+check "idle dirty unpushed swept" "! test -d $_w/agent-stale"
+check "idle tip kept in ref" "test \"\$(git -C $_r rev-parse \
+  refs/agent-sweep/agent-stale/tip)\" = $_stale_sha"
+check "idle unpushed branch kept" "test \"\$(git -C $_r rev-parse \
+  worktree-agent-stale)\" = $_stale_sha"
+check "idle edit recoverable" "git -C $_r show \
+  refs/agent-sweep/agent-stale/wip:stale | grep -qx edited"
+check "idle untracked recoverable" "git -C $_r show \
+  refs/agent-sweep/agent-stale/wip:untracked | grep -qx new"
+check "idle wip sits on its tip" "test \"\$(git -C $_r rev-parse \
+  refs/agent-sweep/agent-stale/wip^)\" = $_stale_sha"
+check "idle live chat kept" "test -d $_w/agent-oldcwd"
 check "gone deleted though a live pid holds its lock" \
   "! git -C $_r worktree list | grep -q agent-gone \
     && ! test -e $_r/.git/worktrees/agent-gone"
