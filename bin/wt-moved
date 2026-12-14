@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """wt moved — how my work moved on a day, or per day/week over a
-range: the Linear tickets assigned to me that started (startedAt),
-shipped (completedAt) or were cancelled (canceledAt) then. One ticket
-counts in each movement it made. Days are local.
+range: my Linear tickets outside $WT_MOVED_SKIP teams (default RAS)
+that started (startedAt), shipped (completedAt) or were cancelled
+(canceledAt) then. One ticket counts in each movement it made. Days
+are local.
 
   wt moved [DAY] [FILTER...] [--by topic] [--tsv]   one day (default
         today), per movement its total, with --by topic indented
@@ -88,7 +89,9 @@ def fetch(lo, hi):
     """My tickets with a movement in [lo, hi) (dates, local)."""
     gql = module("prio").gql
     r = {"gte": utc(lo), "lt": utc(hi)}
+    skip = os.environ.get("WT_MOVED_SKIP", "RAS").split()
     f = {"assignee": {"isMe": {"eq": True}},
+         "team": {"key": {"nin": skip}},
          "or": [{k: r} for _, k in MOVES]}
     out, after = [], None
     for _ in range(100):
