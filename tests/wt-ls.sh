@@ -137,13 +137,34 @@ _check "filter: a Linear team prefix picks its tickets, any case" \
     && test "$(_ls gone --tsv | cut -f2)" = gone-1'
 _check "filter: kinds narrow (status and repo)" \
   'test "$(_ls r idle --tsv | cut -f2)" = x-11'
-_wc="working 1  (r 1);warm    0;idle    1  (r 1);  why  no turn yet 1;"
-_wc="${_wc}shell   1  (r 1);"
-_wc="${_wc}dormant 2  (r 2);stale   2  (r 2);"
-_check "wc: --by repo is one count line per status, per repo, its why" \
+_wc="needs you 5  (r 5);  why    stalled 3, cleanup 2;"
+_wc="${_wc}moving    1  (r 1);  why    mid-turn 1;"
+_wc="${_wc}parked    1  (r 1);  why    main 1;"
+_check "wc: who has the ball first, per repo, its reasons" \
   'test "$(_ls --wc --by repo | grep -v "^#" | tr "\n" ";")" = "$_wc"'
 _check "wc: a filter narrows what is counted" \
-  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 5'
+  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 2'
+_check "who: stale is cleanup, the main checkout parked, no agent stalled" \
+  'test "$(_ls --tsv | cut -f2,14 | sort | tr "\t\n" "= ")" = \
+    "gone-1=needs:cleanup r=parked:main x-10=moving:mid-turn \
+x-11=needs:stalled x-12=needs:stalled x-13=needs:cleanup \
+x-14=needs:stalled "'
+_check "who: group names filter, bare or who: (a reason too)" \
+  'test "$(_ls needs --tsv | wc -l)" -eq 5 \
+    && test "$(_ls moving --tsv | cut -f2)" = x-10 \
+    && test "$(_ls who:needs-you --tsv | wc -l)" -eq 5 \
+    && test "$(_ls who:clean --tsv | wc -l)" -eq 2 \
+    && test "$(_ls needs -stale --tsv | wc -l)" -eq 3 \
+    && _ls needs | grep -q "^x-14 .*  needs: stalled"'
+_check "who: SHIPPING with an open PR is watched, BLOCKED parked" \
+  'cp "$LOCAL_CONFIG/wt-ls.prs/r" "$_t/prs" \
+    && cp "$LOCAL_CONFIG/worktrees/r" "$_t/board" \
+    && printf "{\"fix/x-12\": [6, \"OPEN\"]}" > "$LOCAL_CONFIG/wt-ls.prs/r" \
+    && gsed -i "s/^# P0/# BLOCKED/" "$LOCAL_CONFIG/worktrees/r" \
+    && test "$(_ls x-12 --tsv | cut -f14)" = "moving:pr watch" \
+    && test "$(_ls x-14 --tsv | cut -f14)" = parked:blocked; _rc=$?
+  cp "$_t/prs" "$LOCAL_CONFIG/wt-ls.prs/r"
+  cp "$_t/board" "$LOCAL_CONFIG/worktrees/r"; test $_rc = 0'
 _check "wc: --by rejects an unknown dimension" \
   '! _ls --wc --by repo,nope >/dev/null'
 
@@ -160,21 +181,32 @@ _turn 10 "Done."
 _close="$(date -r $(( $(date +%s) + 50 * 60 )) +%H:%M)"
 _check "warm: idle under the close age, with when it may close" \
   'test "$(_st x-11)" = warm \
-    && _ls --tsv | grep -q "^warm	x-11	.*	$_close\$" \
+    && _ls --tsv | grep -q "^warm	x-11	.*	$_close	needs:stalled\$" \
     && _ls warm | grep -q "^x-11 .*  closes $_close"'
 _check "warm: a filter of its own; idle no longer picks it" \
   'test "$(_ls warm --tsv | cut -f2)" = x-11 \
     && ! _ls idle --tsv | grep -q "	x-11	"'
-_check "wc: warm counts, with the earliest close" \
-  '_ls --wc warm | grep -A1 "^warm" | tail -1 \
-    | grep -q "^  closes $_close earliest$"'
+_check "who: a warm chat whose turn ended is stalled, unless it asked" \
+  '_ls --wc warm | grep -A1 "^needs you" | tail -1 \
+    | grep -qx "  why    stalled 1"; _rc=$?
+  _turn 10 "Want me to merge it?"
+  test $_rc = 0 && test "$(_ls x-11 --tsv | cut -f14)" = "needs:asked you"'
+_wait() { printf 'x-11\tfix/x-11\t%s\tCI\t1\t%s\t\t%s\n' "$1" "$_r" "$2" \
+  > "$LOCAL_CONFIG/worktrees/r.waiting"; }
+_check "who: an open w8 moves; one overdue and told is on me" \
+  '_wait 2099-01-01T00:00 "" && test "$(_ls x-11 --tsv | cut -f14)" \
+      = moving:w8 \
+    && _wait 2020-01-01T00:00 told \
+    && test "$(_ls x-11 --tsv | cut -f14)" = "needs:asked you"; _rc=$?
+  rm -f "$LOCAL_CONFIG/worktrees/r.waiting"; test $_rc = 0'
 _turn 70 "Want me to merge it?"
 _check "idle: past the close age, held by a keep reason" \
   'test "$(_st x-11)" = idle \
-    && _ls --tsv | grep -q "^idle	x-11	.*	asked me\$" \
+    && _ls --tsv | grep -q "^idle	x-11	.*	asked me	needs:asked you\$" \
     && _ls idle | grep -q "^x-11 .*  kept: asked me"'
-_check "wc: idle's why line counts the keep reasons" \
-  '_ls --wc idle | grep -A1 "^idle" | tail -1 | grep -q "^  why  asked me 1$"'
+_check "wc: the why line counts the reasons" \
+  '_ls --wc idle | grep -A1 "^needs you" | tail -1 \
+    | grep -qx "  why    asked you 1"'
 _check "wd park: its default takes warm and idle units" \
   'grep -q "wt ls --refs warm idle" "$_root/bin/wd-park"'
 rm -rf "$CLAUDE_CONFIG_DIR/projects"
@@ -184,12 +216,13 @@ rm -rf "$CLAUDE_CONFIG_DIR/projects"
 printf 't1\tShip it\tlabel:x\nt2\tSecond with no\t\n' \
   > "$LOCAL_CONFIG/topics"
 printf 'X-12\tt2\nX-13\tt9\nX-14\tt1\n' > "$LOCAL_CONFIG/topics.tickets"
-_dorm="dormant 2  (r 2);  board  IN PROGRESS 1, SHIPPING 1;"
+_dorm="needs you 2  (r 2);  why    stalled 2;  status dormant 2;"
 _dorm="${_dorm}  topic  Second with no 1, Ship it 1;"
-_check "wc: each status has board and topic lines under it" \
-  'test "$(_ls --wc dormant | grep -A2 "^dormant" | tr "\n" ";")" = "$_dorm"'
+_check "wc: each group has why, status and topic lines under it" \
+  'test "$(_ls --wc dormant | grep -A3 "^needs" | tr "\n" ";")" = "$_dorm"'
 _check "view: a moved row shows its origin section, then its topic" \
-  '_ls dormant | grep -Eq "^x-14 +[0-9]+m  r  IN PROGRESS  Ship it"'
+  '_ls dormant \
+    | grep -Eq "^x-14 +[0-9]+m  r  IN PROGRESS  needs: stalled  Ship it"'
 _gd="$_r/.git/worktrees"
 _check "age: every row, the later of git and the live chat; - unknown" \
   'touch -t 202001010000 "$_gd/x-11/index" "$_gd/x-11/HEAD" \
@@ -208,17 +241,18 @@ _check "view: a moved row with no origin shows IN PROGRESS, never P0" \
     && ! _ls --tsv | grep -q "	P0	"; _rc=$?
   mv "$_t/p0" "$LOCAL_CONFIG/worktrees/r.p0"; test $_rc -eq 0'
 _check "wc: no board row is none, no priority is other" \
-  '_ls --wc stale | grep -qx "  board  IN PROGRESS 1, none 1" \
+  '_ls --wc stale --by board,topic \
+    | grep -qx "  board  IN PROGRESS 1, none 1" \
     && _ls --wc stale | grep -qx "  topic  other 2"'
 _check "wc: --by picks the breakdowns" \
-  'test "$(_ls --wc dormant --by=topic | grep -A1 "^dormant" | tr "\n" ";")" = \
-    "dormant 2;  topic  Second with no 1, Ship it 1;"'
-_check "wc: --tsv is status dim value count" \
-  '_ls --wc --tsv | grep -qx "dormant	repo	r	2" \
-    && _ls --wc --tsv | grep -qx "dormant	board	IN PROGRESS	1" \
-    && _ls --wc --tsv | grep -qx "stale	topic	other	2" \
-    && _ls --wc --tsv | grep -qx "idle	why	no turn yet	1" \
-    && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 6'
+  'test "$(_ls --wc dormant --by=topic | grep -A2 "^needs" | tr "\n" ";")" = \
+    "needs you 2;  why    stalled 2;  topic  Second with no 1, Ship it 1;"'
+_check "wc: --tsv is group dim value count" \
+  '_ls --wc --tsv | grep -qx "needs	repo	r	5" \
+    && _ls --wc --tsv | grep -qx "needs	status	stale	2" \
+    && _ls --wc --tsv | grep -qx "parked	topic	other	1" \
+    && _ls --wc --tsv | grep -qx "needs	why	cleanup	2" \
+    && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 7'
 
 _check "filter: board:value, any case, - or _ for space" \
   'test "$(_ls dormant board:SHIPPING --tsv | cut -f2)" = x-12 \
@@ -257,14 +291,14 @@ _check "filter: topic: fuzzy (prefix, word, letters in order), bare too" \
 _check "filter: a dim: value naming nothing lists the names" \
   '_ls t:zzz --tsv | grep -q "topics: other"'
 _check "filter: wc and actions take the same grammar" \
-  '_ls --wc board:shipping --by repo | grep -qx "dormant 1  (r 1)"'
+  '_ls --wc board:shipping --by repo | grep -qx "needs you 1  (r 1)"'
 _check "filter: -FILTER excludes what it alone picks (status, repo, dim)" \
   'test "$(_ls all -stale --tsv | wc -l)" -eq 5 \
     && test "$(_ls dormant -x-12 --tsv | cut -f2)" = x-14 \
     && test -z "$(_ls -r --tsv)" \
     && test "$(_ls dormant -t:ship-it --tsv | cut -f2)" = x-12 \
     && test "$(_ls --wc -stale --tsv | cut -f1 | sort -u | tr "\n" " ")" \
-      = "dormant idle shell working "'
+      = "moving needs parked "'
 _check "filter: an exclude counts as an action's filter" \
   '_ls -r --clean >/dev/null && ! grep -qs "wt done" "$FAKE/log"'
 _check "filter: an unknown dim is refused" \
@@ -310,10 +344,10 @@ _check "dim ext: one NAME.path widens, different ones narrow" \
 _check "dim ext: -NAME:VALUE drops what that dim alone keeps" \
   'test "$(_ls dormant -fake:hello --tsv | cut -f2)" = x-12'
 _check "dim ext: wc counts what it keeps" \
-  '_ls --wc fake.title:✅ --by repo | grep -qx "dormant 1  (r 1)"'
+  '_ls --wc fake.title:✅ --by repo | grep -qx "needs you 1  (r 1)"'
 _check "dim ext: never from PATH; an unknown dim lists the ext ones" \
   '! _ls evil:x >/dev/null && ! grep -qs evil "$FAKE/log" \
-    && _ls nope:x | grep -q "pr:, slot:, fake:"'
+    && _ls nope:x | grep -q "pr:, slot:, who:, fake:"'
 _check "dim ext: a failing dim warns, exits 1, keeps what it printed" \
   '_o="$(DIM_FAIL=1 wt-ls --offline --tsv fake:hello 2>&1)"; _rc=$?
    test $_rc = 1 && printf "%s\n" "$_o" | grep -q "wt-dim-fake exited 3" \
