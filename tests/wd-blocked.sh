@@ -88,7 +88,7 @@ _said 9 'Halfway.'
 _said 10 'Main work.' "$_r"
 printf '# IN PROGRESS\nfix/x-3\n' > "$_w"
 printf '{"fix/x-3": [13, "OPEN"]}' > "$LOCAL_CONFIG/wt-ls.prs/r"
-_c="$LOCAL_CONFIG/wd-blocked.prs"
+_c="$LOCAL_CONFIG/pr-state"
 mkdir -p "$_c"
 cat > "$_c/r" <<'X'
 {"14":{"draft":false,"mergeable":"MERGEABLE","merge":"BEHIND",

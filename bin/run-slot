@@ -563,17 +563,27 @@ def transcript(sid, cwd=''):
 
 
 def tail(path, n=400):
+    """The rows of path's last n lines in its last MB, newest first:
+    the last 64 KB's lines first, the MB only when the caller reads
+    on past them."""
     with open(path, 'rb') as f:
-        f.seek(0, 2)
-        f.seek(max(0, f.tell() - 2**20))
-        lines = f.read().decode('utf-8', 'replace').splitlines()[-n:]
-    out = []
-    for ln in lines:
-        try:
-            out.append(json.loads(ln))
-        except ValueError:
-            pass
-    return out
+        size = f.seek(0, 2)
+        seen = 0
+        for cap in (2**16, 2**20):
+            at = max(0, size - cap)
+            f.seek(at)
+            lines = f.read().decode('utf-8', 'replace').splitlines()
+            if at and cap < 2**20:
+                lines = lines[1:]
+            lines = lines[-n:]
+            for ln in reversed(lines[:len(lines) - seen]):
+                try:
+                    yield json.loads(ln)
+                except ValueError:
+                    pass
+            seen = len(lines)
+            if not at or seen >= n:
+                return
 
 
 def stamp(r):
@@ -591,24 +601,27 @@ def last_turn(sid, cwd=''):
     p = transcript(sid, cwd)
     if not p:
         return 0, '', 0
-    ctx, text, end = 0, '', 0
+    ctx, text, end = None, None, 0
     for r in tail(p):
-        if r.get('type') in ('user', 'assistant') \
-                and not r.get('isSidechain'):
-            end = max(end, stamp(r))
-        if r.get('type') != 'assistant' or r.get('isSidechain'):
+        if r.get('type') not in ('user', 'assistant') \
+                or r.get('isSidechain'):
             continue
-        m = r.get('message') or {}
-        u = m.get('usage') or {}
-        c = (u.get('input_tokens', 0) + u.get('cache_read_input_tokens', 0)
-             + u.get('cache_creation_input_tokens', 0))
-        if c:
-            ctx = c
-        t = [b.get('text', '') for b in m.get('content') or []
-             if isinstance(b, dict) and b.get('type') == 'text']
-        if t:
-            text = t[-1]
-    return ctx, text, end
+        end = max(end, stamp(r))
+        if r.get('type') == 'assistant':
+            m = r.get('message') or {}
+            u = m.get('usage') or {}
+            c = (u.get('input_tokens', 0)
+                 + u.get('cache_read_input_tokens', 0)
+                 + u.get('cache_creation_input_tokens', 0))
+            if ctx is None and c:
+                ctx = c
+            t = [b.get('text', '') for b in m.get('content') or []
+                 if isinstance(b, dict) and b.get('type') == 'text']
+            if text is None and t:
+                text = t[-1]
+        if ctx is not None and text is not None and end:
+            break
+    return ctx or 0, text or '', end
 
 
 def cron_next(cron, after):
@@ -851,18 +864,39 @@ class Snap:
         self.waits = wait_rows()
 
 
+SEP = '\x01'
+
+
 def probe(panes, screens=True):
-    """A function giving {pane: (prompt free, last 40 lines)}:
-    claude-pane-idle and a capture of every pane, started at once."""
-    run = {p: (subprocess.Popen(['claude-pane-idle', p],
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL),
-               subprocess.Popen([*TMUX, 'capture-pane', '-p', '-t', p,
-                                 '-S', '-40'], stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, text=True)
-               if screens else None) for p in panes}
-    return lambda: {p: (i.wait() == 0, c.communicate()[0] if c else '')
-                    for p, (i, c) in run.items()}
+    """A function giving {pane: (prompt free, last 40 lines)}: one
+    claude-pane-idle and one capture of every pane, started at once."""
+    if not panes:
+        return lambda: {}
+    idle = subprocess.Popen(['claude-pane-idle', *panes],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True)
+    cap = None
+    if screens:
+        cmd = []
+        for p in panes:
+            cmd += ['capture-pane', '-p', '-t', p, '-S', '-40', ';',
+                    'display-message', '-p', SEP, ';']
+        cap = subprocess.Popen([*TMUX, *cmd], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True)
+
+    def screens_of():
+        out, _ = cap.communicate()
+        if not cap.returncode:
+            return out.split(SEP + '\n')
+        return [subprocess.run([*TMUX, 'capture-pane', '-p', '-t', p,
+                                '-S', '-40'], capture_output=True,
+                               text=True).stdout for p in panes]
+
+    def done():
+        free = set(idle.communicate()[0].split())
+        scr = screens_of() if cap else [''] * len(panes)
+        return {p: (p in free, c) for p, c in zip(panes, scr)}
+    return done
 
 
 def status_of(pid):
@@ -967,13 +1001,16 @@ def park(sid, pane, name, cwd):
     return 0
 
 
-def verdicts(ss, snap, forced=False, meanwhile=None):
+def verdicts(ss, snap, forced=False, meanwhile=None, early=None):
     """{id(s): candidate's why or None} for every session in ss, the
     pane checks of those left probed at once; meanwhile(rest) runs
-    while they do."""
+    while they do. early: (panes, probe(panes)) started before, used
+    when it covers those left."""
     whys = {id(s): candidate(s, snap, forced) for s in ss}
     rest = [s for s in ss if whys[id(s)] is None]
-    probed = probe([pane_of(s) for s in rest])
+    panes = [pane_of(s) for s in rest]
+    probed = early[1] if early and set(panes) <= early[0] \
+        else probe(panes)
     if meanwhile:
         meanwhile(rest)
     for s in rest:

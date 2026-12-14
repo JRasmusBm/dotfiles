@@ -4,18 +4,24 @@
 """wd shipblocked (shibl) — for each unit: who gave the ship word,
 and what blocks it right now. Deterministic: transcripts (each read
 once, then only what was appended: ~/.cache/wd-shipblocked), the
-board's files, git and a GitHub query per few PRs, all at once; no
-LLM.
+board's files, git, and the state of my open PRs from a cache
+($LOCAL_CONFIG/pr-state/<repo>: wt-pr-watch's repos refresh it each
+minute, a run refreshes the others' in the background once 5 minutes
+old); GitHub is asked only for a PR it lacks or once it is 10 minutes
+old, a few PRs per query, all at once. No LLM.
 
   wd shipblocked [REF...] [--tsv] [--offline]
   wt ls board:SHIPPING | wd shibl
+  wd shipblocked --fetch [DIR]    refresh DIR's repo's PR cache
 
 Refs from args, else a piped stdin (one per line), else every
 SHIPPING row (`wt ls board:SHIPPING`). Refs are opaque: each is
 resolved through `wt ref`; one it can't place is its stderr line and
 exit 1, the others still print. One block per unit, under 80
 columns; --tsv: ref giver when evidence blockers (blockers
-`; `-joined). --offline: no GitHub.
+`; `-joined). --offline: no GitHub, the cache however old.
+"PR data Nm old": that unit's PR state is a stale cache entry
+(offline, or GitHub failed).
 
 Ship word (the latest of the first kind found):
   jrb           he said it in the unit's chat: `/shipp`, `/ship-tomorrow`
@@ -367,7 +373,7 @@ def word(u, gh):
     return "unknown", 0, reason
 
 
-PR = """state headRefOid isDraft mergeable mergeStateStatus reviewDecision
+PR = """number headRefName state headRefOid isDraft mergeable mergeStateStatus reviewDecision
 labels(first:20){nodes{name}}
 latestReviews(first:20){nodes{state submittedAt author{login}}}
 reviewThreads(first:100){nodes{isResolved}}
@@ -375,33 +381,145 @@ commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){
 nodes{__typename ... on CheckRun{name conclusion status}
 ... on StatusContext{context state}}}}}}}"""
 BY_BRANCH = ("pullRequests(headRefName:%s,first:1,orderBy:{field:"
-             "CREATED_AT,direction:DESC}){nodes{number " + PR + "}}")
+             "CREATED_AT,direction:DESC}){nodes{" + PR + "}}")
 CHUNK = 5
+# Every open PR of mine per repo, by number: pr_state() and its branch.
+# wt-pr-watch writes its repos' each minute (`--fetch`); a reader
+# refreshes any repo's in the background once REFRESH old, and asks
+# GitHub itself for a PR it lacks or once STALE old.
+CACHE = os.path.join(CFG, "pr-state")
+REFRESH, STALE = 300, 600
+MINE = ("query($q:String!){viewer{login}search(query:$q,type:ISSUE,"
+        "first:100){nodes{... on PullRequest{" + PR + "}}}}")
 
 
 def root_of(u):
     return u["path"].split("/.worktrees/")[0]
 
 
+def fetch(root):
+    """Write ROOT's repo cache: every open PR of mine, one query."""
+    _, top, _ = run(["git", "-C", root, "rev-parse", "--show-toplevel"])
+    if not top.strip():
+        return
+    for _ in range(2):  # a big answer sometimes comes back cut short
+        _, out, _ = run(["gh", "api", "graphql", "-F",
+                         "q=repo:{owner}/{repo} is:pr is:open author:@me",
+                         "-f", f"query={MINE}"], cwd=root, timeout=40)
+        try:
+            d = json.loads(out)["data"]
+            break
+        except (ValueError, KeyError, TypeError):
+            d = None
+    if not d:
+        return
+    me = d["viewer"]["login"]
+    m = {str(p["number"]): pr_state(p, me) for p in d["search"]["nodes"]
+         if p}
+    os.makedirs(CACHE, exist_ok=True)
+    f = os.path.join(CACHE, os.path.basename(top.strip()))
+    with open(f"{f}.{os.getpid()}.tmp", "w") as fh:
+        json.dump(m, fh)
+    os.replace(f"{f}.{os.getpid()}.tmp", f)
+
+
+def refresh_later(repo, root):
+    """A background fetch, unless one started in the last 2 minutes."""
+    lock = os.path.join(CACHE, repo + ".lock")
+    try:
+        if time.time() - os.path.getmtime(lock) < 120:
+            return
+    except OSError:
+        pass
+    os.makedirs(CACHE, exist_ok=True)
+    open(lock, "w").close()
+    subprocess.Popen([sys.executable, os.path.realpath(__file__),
+                      "--fetch", root], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+CACHED = {}
+GONE = {}
+
+
+def gone(repo):
+    """{branch: "#N:merged"|"#N:closed"|"-"} a by-branch query found
+    (in $CACHE/<repo>.gone): final, as a new PR on the branch puts it
+    in `wt ref` or the cache."""
+    if repo not in GONE:
+        try:
+            with open(os.path.join(CACHE, repo + ".gone")) as fh:
+                GONE[repo] = [json.load(fh), False]
+        except (OSError, ValueError):
+            GONE[repo] = [{}, False]
+    return GONE[repo][0]
+
+
+def save_gone():
+    for repo, (d, dirty) in GONE.items():
+        if dirty:
+            os.makedirs(CACHE, exist_ok=True)
+            f = os.path.join(CACHE, repo + ".gone")
+            with open(f"{f}.{os.getpid()}.tmp", "w") as fh:
+                json.dump(d, fh)
+            os.replace(f"{f}.{os.getpid()}.tmp", f)
+
+
+def cached(repo, root, offline):
+    """(repo's cache, its age in seconds), ({}, None) when it has none;
+    a background refresh once it is REFRESH old."""
+    if repo not in CACHED:
+        f = os.path.join(CACHE, repo)
+        try:
+            age = time.time() - os.path.getmtime(f)
+            with open(f) as fh:
+                CACHED[repo] = json.load(fh), age
+        except (OSError, ValueError):
+            CACHED[repo] = {}, None
+        age = CACHED[repo][1]
+        if not offline and (age is None or age >= REFRESH):
+            refresh_later(repo, root)
+    return CACHED[repo]
+
+
 def github(us, offline):
     """Each unit's open PR state, {} when there is none to ask about:
-    one GraphQL query per CHUNK units of a repo, all at once. A unit
-    with no PR gets its branch's latest one (u["pr"] too)."""
+    from the cache, else one GraphQL query per CHUNK units of a repo,
+    all at once. A stale entry carries its "age"; it stands when
+    offline or GitHub fails. A unit with no PR takes its branch's open
+    one from the cache (u["pr"] too), else what gone() knows, else
+    its latest from GitHub."""
     out = [{} for _ in us]
-    if offline:
-        return out
     asks = {}
     for i, u in enumerate(us):
         root = root_of(u)
         m = re.match(r"#(\d+):(\w+)", u["pr"])
         if not os.path.isdir(root):
             continue
-        if m and m.group(2) == "open":
-            q = f"pullRequest(number:{m.group(1)}){{{PR}}}"
-        elif not m and u["branch"] not in ("-", "(detached)"):
-            q = BY_BRANCH % json.dumps(u["branch"])
-        else:
+        if m and m.group(2) != "open" or not m and u["branch"] in (
+                "-", "(detached)"):
             continue
+        c, age = cached(u["repo"], root, offline)
+        hit = c.get(m.group(1)) if m else next(
+            ((n, p) for n, p in c.items() if p["branch"] == u["branch"]),
+            None)
+        if hit and not m:
+            u["pr"] = f"#{hit[0]}:open"
+            hit = hit[1]
+        if hit:
+            out[i] = dict(hit, age=age) if age >= STALE else hit
+            if age < STALE:
+                continue
+        elif not m and u["branch"] in gone(u["repo"]):
+            u["pr"] = gone(u["repo"])[u["branch"]]
+            continue
+        if offline:
+            continue
+        if m:
+            q = f"pullRequest(number:{m.group(1)}){{{PR}}}"
+        else:
+            q = BY_BRANCH % json.dumps(u["branch"])
         asks.setdefault(root, []).append((i, q))
     jobs = [(root, qs[n:n + CHUNK]) for root, qs in asks.items()
             for n in range(0, len(qs), CHUNK)]
@@ -424,13 +542,23 @@ def ask(root, qs, us, out):
     for i, _ in qs:
         p = repo.get(f"u{i}")
         if us[i]["pr"] == "-":
-            if not (p and p["nodes"]):
+            if p is None:
+                continue
+            g = gone(us[i]["repo"])
+            if not p["nodes"]:
+                g[us[i]["branch"]] = "-"
+                GONE[us[i]["repo"]][1] = True
                 continue
             p = p["nodes"][0]
             us[i]["pr"] = f"#{p['number']}:{p['state'].lower()}"
             if p["state"] != "OPEN":
+                g[us[i]["branch"]] = us[i]["pr"]
+                GONE[us[i]["repo"]][1] = True
                 continue
-        out[i] = pr_state(p, me) if p else {"error": True}
+        if p:
+            out[i] = pr_state(p, me)
+        elif not out[i]:
+            out[i] = {"error": True}
 
 
 def pr_state(p, me):
@@ -446,7 +574,7 @@ def pr_state(p, me):
         "QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED")
         or c.get("state") in ("PENDING", "EXPECTED")]
     return {
-        "oid": p["headRefOid"], "draft": p["isDraft"], "mergeable": p["mergeable"],
+        "branch": p["headRefName"], "oid": p["headRefOid"], "draft": p["isDraft"], "mergeable": p["mergeable"],
         "merge": p["mergeStateStatus"], "decision": p["reviewDecision"],
         "labels": [x["name"] for x in p["labels"]["nodes"]],
         "threads": sum(not x["isResolved"]
@@ -459,12 +587,68 @@ def pr_state(p, me):
     }
 
 
+def read(f):
+    try:
+        with open(f) as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+PACKED = {}
+
+
+def packed(common):
+    """{ref: sha} of COMMON's packed-refs, read once a run."""
+    if common not in PACKED:
+        PACKED[common] = dict(ln.split()[::-1] for ln in read(
+            os.path.join(common, "packed-refs")).splitlines()
+            if ln[:1] not in ("#", "^") and len(ln.split()) == 2)
+    return PACKED[common]
+
+
+def pushed(p, oid):
+    """Whether P's HEAD is OID, else its upstream's tip (or it has none),
+    read from git's files: most are, and a rev-list per unit is the slow
+    part. False when unsure."""
+    gd = os.path.join(p, ".git")
+    if not os.path.isdir(gd):
+        gd = read(gd).removeprefix("gitdir: ")
+        gd = os.path.join(p, gd) if gd else ""
+    common = os.path.normpath(os.path.join(
+        gd, read(os.path.join(gd, "commondir")) or "."))
+
+    def sha(ref):
+        for d in (gd, common):
+            if os.path.isfile(os.path.join(d, ref)):
+                return read(os.path.join(d, ref))
+        return packed(common).get(ref, "")
+
+    head = read(os.path.join(gd, "HEAD"))
+    ref = head.removeprefix("ref: ") if head.startswith("ref: ") else ""
+    head = sha(ref) if ref else head
+    if not oid and ref.startswith("refs/heads/"):
+        m = re.search(r'\[branch "%s"\]([^[]*)' % re.escape(ref[11:]),
+                      read(os.path.join(common, "config")))
+        cfg = dict(re.findall(r"^\s*(\w+)\s*=\s*(\S+)", m.group(1), re.M)
+                   ) if m else {}
+        up = cfg.get("merge", "")
+        if cfg.get("remote", ".") != "." and up.startswith("refs/heads/"):
+            up = f"refs/remotes/{cfg['remote']}/{up[11:]}"
+        if not up:  # no upstream: nothing to count against
+            return bool(gd)
+        oid = sha(up)
+    return bool(gd and head and head == oid)
+
+
 def local(u, gh):
     """Commits on HEAD not pushed: past the open PR's head, else past
     its upstream. No working-tree stat: a merge ships what's pushed."""
     p = u["path"]
     if not os.path.isdir(p):
         return ["worktree gone"]
+    if pushed(p, gh.get("oid")):
+        return []
     rc, n = 1, ""
     if gh.get("oid"):
         rc, n, _ = run(["git", "-C", p, "rev-list", "--count",
@@ -534,10 +718,11 @@ def blockers(u, gh, loc):
     return out
 
 
-def block(r, u, w, bl):
+def block(r, u, w, bl, gh):
     head = f"{u['repo']} {u['session']}"
-    meta = " · ".join(x for x in (u["pr"].replace(":", " "), u["status"],
-                                  u["board"], u.get("eta", "-"))
+    old = f"PR data {int(gh['age'] // 60)}m old" if gh.get("age") else "-"
+    meta = " · ".join(x for x in (u["pr"].replace(":", " "), old,
+                                  u["status"], u["board"], u.get("eta", "-"))
                      if x != "-")
     lines = [short(head, 80), "  " + short(meta, 78)]
     giver, t, ev = w
@@ -559,6 +744,9 @@ def main(argv):
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__.strip())
         return 0
+    if argv[:1] == ["--fetch"]:
+        fetch(argv[1] if argv[1:] else ".")
+        return 0
     m = os.fstat(0).st_mode
     if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
         refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
@@ -571,19 +759,21 @@ def main(argv):
     units, bad = resolve(refs)
     live = [(r, u) for r, u in units if u]
     us = [u for _, u in live]
+    ghs = github(us, offline)
     with ThreadPoolExecutor(16) as ex:
-        ghs = github(us, offline)
-        locs = list(ex.map(lambda u, gh: [] if u["pr"].endswith(
-            ":merged") else local(u, gh), us, ghs))
-        ws = list(ex.map(word, us, ghs))
+        locs = [ex.submit(lambda u, gh: [] if u["pr"].endswith(
+            ":merged") else local(u, gh), u, gh) for u, gh in zip(us, ghs)]
+        ws = [ex.submit(word, u, gh) for u, gh in zip(us, ghs)]
+        locs, ws = [f.result() for f in locs], [f.result() for f in ws]
     SEEN.save()
+    save_gone()
     for (r, u), w, gh, loc in zip(live, ws, ghs, locs):
         bl = blockers(u, gh, loc)
         if tsv:
             print("\t".join([r, w[0], when(w[1]), w[2],
                              "; ".join(bl) or "-"]))
         else:
-            print(block(r, u, w, bl) + "\n")
+            print(block(r, u, w, bl, gh) + "\n")
     return 1 if bad else 0
 
 
