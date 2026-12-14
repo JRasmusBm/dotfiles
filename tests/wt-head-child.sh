@@ -4,8 +4,9 @@
 # in one of its children's, makes the new worktree that head's child
 # (<repo>.children) off origin/<base>, never off the child's own
 # commits (RAS-186); run in a worktree that is neither, it is no
-# child and starts at HEAD. Temp origin, clone, config; tmux, prio,
-# flow-lead and jrb-hook are stubs.
+# child and starts at HEAD. A child's kickoff names the head-child
+# skill (RAS-195). Temp origin, clone, config; tmux, prio, flow-lead
+# and jrb-hook are stubs.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,6 +26,12 @@ for s in tmux prio flow-lead jrb-hook tmux-session-name-from-path; do
   printf '#!/bin/sh\nexit 0\n' > "$_t/stub/$s"
   chmod +x "$_t/stub/$s"
 done
+# tmux: no session yet, so wt types the kickoff (logged) into a new one.
+cat > "$_t/stub/tmux" <<EOS
+#!/bin/sh
+case "\$1" in has-session) exit 1 ;; send-keys) echo "\$*" >> "$_t/keys" ;; esac
+exit 0
+EOS
 
 git init -q --bare -b main "$_t/origin.git"
 git clone -q "$_t/origin.git" "$_t/app" 2>/dev/null
@@ -53,4 +60,11 @@ fix abc-3-loose "from loose"
 check 'started in a worktree on no head: no child, at its HEAD' \
   '! grep -q "^from-loose" "$LOCAL_CONFIG/worktrees/app.children" &&
    test "$(at from-loose)" = "$(at abc-3-loose)"'
+kickoff() { sed -nE 's#.*cat ([^)]*)\).*#\1#p' "$_t/keys" | tail -1 \
+  | xargs cat; }
+fix abc-1-head https://linear.app/x/issue/ABC-9/kid
+check 'a child'"'"'s kickoff: run head-child first' \
+  'kickoff | grep -q "Head branch abc-1-head started you: run the head-child skill first"'
+fix abc-3-loose https://linear.app/x/issue/ABC-8/loose
+check 'no head: no head-child in the kickoff' '! kickoff | grep -q head-child'
 exit $_fail
