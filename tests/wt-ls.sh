@@ -145,11 +145,11 @@ _check "filter: kinds narrow (status and repo)" \
   'test "$(_ls r idle --tsv | cut -f2)" = x-11'
 _wc="working 1  (r 1);warm    0;idle    1  (r 1);  why  no turn yet 1;"
 _wc="${_wc}shell   1  (r 1);"
-_wc="${_wc}dormant 2  (r 2);stale   2  (r 2);"
+_wc="${_wc}dormant 2  (r 2);stale   2  (r 2);unstarted 0;"
 _check "wc: --by repo is one count line per status, per repo, its why" \
   'test "$(_ls --wc --by repo | grep -v "^#" | tr "\n" ";")" = "$_wc"'
 _check "wc: a filter narrows what is counted" \
-  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 5'
+  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 6'
 _check "wc: --by rejects an unknown dimension" \
   '! _ls --wc --by repo,nope >/dev/null'
 
@@ -166,7 +166,7 @@ _turn 10 "Done."
 _close="$(date -r $(( $(date +%s) + 50 * 60 )) +%H:%M)"
 _check "warm: idle under the close age, with when it may close" \
   'test "$(_st x-11)" = warm \
-    && _ls --tsv | grep -q "^warm	x-11	.*	$_close\$" \
+    && _ls --tsv | grep -q "^warm	x-11	.*	$_close	-	-\$" \
     && _ls warm | grep -q "^x-11 .*  closes $_close"'
 _check "warm: a filter of its own; idle no longer picks it" \
   'test "$(_ls warm --tsv | cut -f2)" = x-11 \
@@ -177,7 +177,7 @@ _check "wc: warm counts, with the earliest close" \
 _turn 70 "Want me to merge it?"
 _check "idle: past the close age, held by a keep reason" \
   'test "$(_st x-11)" = idle \
-    && _ls --tsv | grep -q "^idle	x-11	.*	asked me\$" \
+    && _ls --tsv | grep -q "^idle	x-11	.*	asked me	-	-\$" \
     && _ls idle | grep -q "^x-11 .*  kept: asked me"'
 _check "wc: idle's why line counts the keep reasons" \
   '_ls --wc idle | grep -A1 "^idle" | tail -1 | grep -q "^  why  asked me 1$"'
@@ -438,6 +438,69 @@ _ls stale --clean >/dev/null
 _check "clean: merged PR is wt done, gone worktree leaves the list" \
   'grep -qx "wt done fix/x-13" "$FAKE/log" \
     && grep -qx "tmux-revive forget gone-1" "$FAKE/log"'
+
+# Unstarted tickets: the fetch through prio's Linear client (a fake
+# paging twice), then what wt ls makes of the cache. X-10 has a unit.
+cat > "$FAKE/linear" <<'X'
+#!/bin/sh
+_i() { printf '{"identifier":"%s","title":"t","url":"https://linear.app/w/issue/%s/%s","updatedAt":"2020-01-01T00:00:00.000Z","state":{"name":"%s","type":"%s"},"assignee":%s}' "$@"; }
+if grep -q '"a": null'; then
+  printf '{"data":{"issues":{"nodes":[%s,%s],"pageInfo":{"hasNextPage":true,"endCursor":"c"}}}}' \
+    "$(_i RAS-7 RAS-7 do-the-thing Todo unstarted '{"name":"me","isMe":true}')" \
+    "$(_i X-10 X-10 started Todo unstarted null)"
+else
+  printf '{"data":{"issues":{"nodes":[%s],"pageInfo":{"hasNextPage":false}}}}' \
+    "$(_i RAS-8 RAS-8 later Backlog backlog '{"name":"Kim","isMe":false}')"
+fi
+X
+chmod +x "$FAKE/linear"
+PRIO_LINEAR_CMD="$FAKE/linear" wt-ls --fetch-unstarted
+_check "unstarted: the fetch pages through Linear into the cache" \
+  'test "$(grep -o "\"identifier\"" "$LOCAL_CONFIG/wt-ls.unstarted" \
+    | wc -l)" -eq 3'
+_check "unstarted: tickets with no unit, Todo first; a unit's ticket not" \
+  'test "$(_ls unstarted --tsv | cut -f2 | tr "\n" " ")" \
+    = "ras-7-do-the-thing ras-8-later " \
+    && _ls unstarted | grep -q "^ras-8-later .*linear  Backlog  for Kim$"'
+_check "unstarted: filters by state, team, and -unstarted drops them" \
+  'test "$(_ls unstarted todo --tsv | cut -f2)" = ras-7-do-the-thing \
+    && test "$(_ls ras --tsv | wc -l)" -eq 2 \
+    && ! _ls -unstarted --tsv | grep -q "^unstarted"'
+_check "unstarted: wc counts them, per repo and board" \
+  '_ls --wc unstarted | grep -qx "unstarted 2  (linear 2)" \
+    && _ls --wc unstarted | grep -qx "  board  Backlog 1, Todo 1"'
+_ref="$(wt-ls --offline --refs unstarted todo)"
+_check "unstarted: wt ref skips one, naming wd start; --unstarted keeps it" \
+  'test "$_ref" = wt1:linear/ras-7-do-the-thing \
+    && wt-ls --offline --resolve "$_ref" 2>&1 >/dev/null \
+      | grep -qx "wt ref: $_ref: unstarted ticket, no unit yet (wd start $_ref)" \
+    && ! wt-ls --offline --resolve "$_ref" 2>/dev/null \
+    && wt-ls --offline --resolve --unstarted --field url "$_ref" \
+      | grep -qx "https://linear.app/w/issue/RAS-7/do-the-thing"'
+: > "$FAKE/log"
+_ls unstarted --kill >/dev/null
+_ls unstarted --stop >/dev/null
+_check "unstarted: actions never touch one" '! test -s "$FAKE/log"'
+cat > "$FAKE/bin/wt" <<'X'
+#!/bin/sh
+test "$1" != ref || { shift; exec wt-ls --offline --resolve "$@"; }
+echo "wt $* in $PWD WT_NO_ATTACH=$WT_NO_ATTACH" >> "$FAKE/log"
+X
+printf '#!/bin/sh\necho "lin $*" >> "$FAKE/log"\n' > "$FAKE/bin/lin"
+printf '#!/bin/sh\nexit 0\n' > "$FAKE/bin/wt-quiet"
+chmod +x "$FAKE/bin/"*
+_check "wd start -n: says what it would run, runs nothing" \
+  'echo "$_ref" | wd-start -n --repo "$_r" \
+      | grep -q "would start RAS-7: cd .*/r && WT_NO_ATTACH=1 wt feat" \
+    && ! grep -q "^wt feat" "$FAKE/log"'
+_check "wd start: wt feat in the repo, then the ticket In Progress" \
+  'wd-start --repo "$_r" "$_ref" >/dev/null \
+    && grep -q "^wt feat https://linear.app/w/issue/RAS-7/do-the-thing in .*/r WT_NO_ATTACH=1$" "$FAKE/log" \
+    && grep -qx "lin state In Progress RAS-7" "$FAKE/log"'
+_check "wd start: a started unit's ref is its one line, exit 1" \
+  '! wd-start -n --repo "$_r" "$(wt-ls --offline --refs x-10)" 2>/dev/null \
+    && wd-start -n --repo "$_r" "$(wt-ls --offline --refs x-10)" 2>&1 \
+      | grep -q "already a unit"'
 
 kill $(jobs -p) 2>/dev/null; wait 2>/dev/null
 echo "$_pass passed, $_fail failed"

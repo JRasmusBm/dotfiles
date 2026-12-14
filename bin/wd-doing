@@ -519,7 +519,7 @@ def main(argv):
     if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
         refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
     default = not refs
-    _, out, _ = sb.run(["wt", "ls", "--refs"])
+    _, out, _ = sb.run(["wt", "ls", "--refs", "-unstarted"])
     every = out.split()
     if default:
         refs = every

@@ -25,7 +25,7 @@ trap 'rm -rf "$_t"' EXIT
 if test -p /dev/stdin || test -f /dev/stdin; then
   cat > "$_t/refs"
 else
-  wt ls --refs > "$_t/refs"
+  wt ls --refs -unstarted > "$_t/refs"
 fi
 sed -i '' '/^[[:space:]]*$/d' "$_t/refs"
 test -s "$_t/refs" || { echo "wd sel: no refs" >&2; exit 1; }
