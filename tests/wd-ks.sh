@@ -1,8 +1,8 @@
 #!/bin/sh
 #
 # tests/wd-ks.sh — bin/wd-ks against a fake `wt` and `tmux`: units
-# wt1:r/wt-a (a worktree, shell), wt1:r/repo (the repo root, shell)
-# and wt1:r/gone (dormant), on a real throwaway git repo. The fake
+# wt1:r/wt-a (a worktree, dormant, up), wt1:r/repo (the repo root,
+# working) and wt1:r/gone (dormant, not up), on a real throwaway git repo. The fake
 # `wt ls --kill` logs the refs it got; WD_KS_TTY stands in for the
 # terminal. Nothing real is killed.
 
@@ -20,7 +20,7 @@ cat > "$_t/bin/wt" <<'X'
 #!/bin/sh
 _row() {
   case "$1" in
-    wt1:r/wt-a) printf 'shell\twt-a\tr\twt-a\t-\t-\t-\t-\t-\t-\t%s\n' \
+    wt1:r/wt-a) printf 'dormant\twt-a\tr\twt-a\t-\t-\t-\t-\t-\t-\t%s\n' \
       "$R/.worktrees/wt-a" ;;
     wt1:r/repo) printf 'working\trepo\tr\tmain\tabc\t-\t-\t-\t-\t-\t%s\n' \
       "$R" ;;
@@ -38,7 +38,7 @@ case "$1 $2" in
     shift 2
     for f; do
       case "$f" in
-        shell) printf 'wt1:r/wt-a\nwt1:r/repo\n' ;;
+        dormant) printf 'wt1:r/wt-a\nwt1:r/gone\n' ;;
         all) printf 'wt1:r/wt-a\nwt1:r/repo\nwt1:r/gone\n' ;;
         r) printf 'wt1:r/wt-a\nwt1:r/repo\nwt1:r/gone\n' ;;
         wt-a|ras-1) echo wt1:r/wt-a ;;
@@ -53,7 +53,11 @@ esac
 X
 cat > "$_t/bin/tmux" <<'X'
 #!/bin/sh
-echo wt-a
+case "$1" in
+  has-session) test "$3" != =gone ;;
+  list-sessions) printf 'wt-a\nrepo\n' ;;
+  *) echo wt-a ;;
+esac
 X
 chmod +x "$_t/bin/"*
 
@@ -94,7 +98,7 @@ _check "-n: would kill, nothing killed" \
   'test ! -s "$LOG" && test "$_out" = "would kill	wt-a"'
 _reset
 _out="$(wd ks gone nope </dev/null)"; _rc=$?
-_check "a dormant unit is skipped; an unknown one too, exit 1" \
+_check "a unit not up is skipped; an unknown one too, exit 1" \
   'test "$_rc" = 1 && test ! -s "$LOG" \
     && printf "%s\n" "$_out" | grep -qx "skipped	nope: no such unit"'
 _reset
@@ -119,6 +123,11 @@ _out="$(cd "$_t" && touch wt-a && wd ks "foo wt-a" "*" </dev/null)"
 _check "an arg is one name: not split on spaces, not globbed" \
   'test ! -s "$LOG" && printf "%s\n" "$_out" | grep -qx \
     "skipped	foo wt-a: no such unit"'
+_reset
+_out="$(wd ks -n </dev/null 2>&1)"
+_check "no args: the pick offers dormant units only while up" \
+  'printf "%s\n" "$_out" | grep -q "wt-a" \
+    && ! printf "%s\n" "$_out" | grep -q gone'
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" = 0

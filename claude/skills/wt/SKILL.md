@@ -27,7 +27,7 @@ Progress. A head (`wt
 head`) lives in `# HEAD`, its ticket In Progress: it never ships
 itself, so no move takes it out (its children move as usual).
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
-status (working, warm, idle, shell, dormant, stale) with its board
+status (working, warm, idle, dormant, stale) with its board
 row, head and PR (warm: idle under run-slot's close age, closes at a
 time; idle: past it, a keep reason holds it, e.g. a w8), then
 unstarted: Linear Backlog/Todo tickets, mine or RAS's, no unit yet

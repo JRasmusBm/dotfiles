@@ -45,7 +45,7 @@ flag is given; nothing is started at boot (RAS-187).
         monitor), w8 (an open `wt w8`), timer, tell (one on its way);
         its pane focused or a prompt typed leaves the row as it is.
         Stalled: the turn ended with none of those, the session died
-        (dormant) or Claude exited (shell). wt-sync runs `wt ls all
+        or Claude exited (dormant). wt-sync runs `wt ls all
         --stall --offline` every minute
   wt ls FILTER... --clean   stale units: a merged PR `wt done`,
         a closed one `wt cancel`, a gone worktree leaves the saved
@@ -71,9 +71,11 @@ ticket number):
            typed, background work; or mid-turn but only waiting
            (`parked`: run-slot gives it no slot); wc: a why line counts
            the reasons
-  shell    the session is up, no Claude in it
-  dormant  not up: saved from a dead tmux server (tmux-revive) or a
-           worktree with no session
+  dormant  no Claude running: its session up with none in it, saved
+           from a dead tmux server (tmux-revive), or a worktree with
+           no session. A repo's main checkout is a unit only while a
+           Claude runs in it, or, its session not up, a saved chat
+           waits to be revived: a bare terminal there is not work
   stale    not working, warm or idle, and: PR merged or closed, upstream
            branch gone, worktree gone, or untouched 14 days
            (WT_LS_STALE_DAYS); a merged PR under PROD REVIEW, TO
@@ -182,8 +184,7 @@ BOARDS = os.path.join(CFG, "worktrees")
 PRS = os.path.join(CFG, "wt-ls.prs")
 DIMS = ["repo", "board", "topic"]
 STALE_DAYS = float(os.environ.get("WT_LS_STALE_DAYS", "14"))
-ORDER = ["working", "warm", "idle", "shell", "dormant", "stale",
-         "unstarted"]
+ORDER = ["working", "warm", "idle", "dormant", "stale", "unstarted"]
 UNSTARTED = os.path.join(CFG, "wt-ls.unstarted")
 TEAMS = os.environ.get("WT_LS_TEAMS", "RAS").split()
 # An idle chat's run-slot reason (candidate()), as its short label.
@@ -772,7 +773,7 @@ def collect(offline, moving=True):
             units[s]["slot"] = v
     holds = box.get("hold", {})
     wake, w8 = box.get("wake", {}), w8s()
-    for u in units.values():
+    for u in list(units.values()):
         live = u["agents"]
         busy = [a for a in live if a.get("status") == "busy"]
         first = u["slot"][0] if u["slot"] else None
@@ -818,8 +819,12 @@ def collect(offline, moving=True):
         u["age"] = ago(u["touched"]) if u["touched"] else "-"
         if u["status"] is None:
             stale = [w for w in u["why"] if w != "background shells"]
-            u["status"] = "stale" if stale and not u["main"] else (
-                "shell" if u["up"] else "dormant")
+            u["status"] = "stale" if stale and not u["main"] else \
+                "dormant"
+            if u["main"] and (u["up"] or not any(
+                    r[1] != "-" for r in u["saved"])):
+                del units[u["session"]]
+                continue
         if moving:
             u["moves"] = moves(u, wake, w8)
         u["url"] = "-"

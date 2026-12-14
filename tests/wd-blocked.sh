@@ -61,10 +61,10 @@ _unit 3 working 'IN PROGRESS' - -
 _unit 4 idle 'OWNER REVIEW' '#14:open' -
 _unit 5 idle 'IN PROGRESS' - -
 _unit 6 dormant 'IN PROGRESS' - -
-_unit 7 shell 'IN PROGRESS' - -
-_unit 8 shell 'IN PROGRESS' - -
+_unit 7 dormant 'IN PROGRESS' - -
+_unit 8 dormant 'IN PROGRESS' - -
 _unit 9 dormant 'IN PROGRESS' - -
-_unit 10 shell 'IN PROGRESS' - - "$_r"
+_unit 10 dormant 'IN PROGRESS' - - "$_r"
 
 _w="$LOCAL_CONFIG/worktrees/r"
 mkdir -p "$LOCAL_CONFIG/wt-ls.prs"
