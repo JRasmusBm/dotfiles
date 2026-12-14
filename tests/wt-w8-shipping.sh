@@ -25,7 +25,7 @@ echo 'test "$1" = id && echo ABC-1; exit 0' >> "$FAKE/bin/lin"
 echo 'exit 1' >> "$FAKE/bin/wt-tell"
 echo 'exit 1' >> "$FAKE/bin/pr-push-check"
 # The ship queue accepted the PR when $FAKE/ship exists.
-echo 'test "$2" = accepted && test -f "$FAKE/ship" && echo y; exit 0' \
+echo 'test "$2" = verdict && test -f "$FAKE/ship" && echo accepted; exit 0' \
   >> "$FAKE/bin/jrb-hook"
 echo 'case "$*" in *"--state all"*) echo 7 ;; esac' >> "$FAKE/bin/gh"
 export PATH="$FAKE/bin:$_bin:$PATH"

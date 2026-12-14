@@ -52,6 +52,12 @@ repo.update({a: {"nodes": []}
 print(json.dumps({"data": {"viewer": {"login": "me"},
                            "repository": repo}}))' "$FAKE/pr.json" "$q"
 X
+# jrb-hook verdict <pr>: $FAKE/verdict-<pr>, none without one.
+cat > "$FAKE/bin/jrb-hook" <<'X'
+#!/bin/sh
+test "$2" = verdict && cat "$FAKE/verdict-$3" 2>/dev/null
+exit 0
+X
 chmod +x "$FAKE/bin/"*
 
 _r="$_t/r"
@@ -224,6 +230,34 @@ _check "untrusted hook: --tsv has it on stderr only" \
   '! _run --tsv --offline ref-5 | grep -q "^!" && grep -q "^! hr hook" "$_t/err"'
 rm -f "$LOCAL_CONFIG/jrb-hook.untrusted"
 _check "trusted: no banner" '! _run --offline ref-5 | grep -q "^!"'
+
+_tab="$(printf '\t')"
+printf 'rejected\tq:a\t1796000000\tcr_missing: no review\n' \
+  > "$FAKE/verdict-11"
+printf 'rejected\tq:b\t1796000000\tbehind: rebase\n' > "$FAKE/verdict-12"
+echo accepted > "$FAKE/verdict-15"
+printf '%s\tq:b\n' "$_r/.worktrees/x-2" >> "$LOCAL_CONFIG/wt-told"
+_tell 6 'The ship queue rejected PR #12: behind.' \
+  >> "$(ls "$CLAUDE_CONFIG_DIR"/projects/*x-2/s.jsonl)"
+printf 'x-5\tfix/x-5\t\tPR #15 merge\t0\t%s\tmerge:#15\n' "$_r" \
+  >> "$LOCAL_CONFIG/worktrees/r.waiting"
+_run ref-2 ref-5 ref-1 > "$_t/out"
+_check "turned down, not told: STUCK, listed first" \
+  'head -1 "$_t/out" | grep -qx "STUCK: r x-1"'
+_check "its queue line names the reason and NOT told" \
+  'grep -q "^  queue:  rejected cr_missing [0-9: -]* → NOT told$" "$_t/out"'
+_check "turned down and told: told at the tell, no STUCK" \
+  'grep -q "^  queue:  rejected behind [0-9: -]* → told [0-9: -]*[0-9]$" \
+    "$_t/out" && test "$(grep -c STUCK "$_t/out")" = 1'
+_check "accepted shows as is" 'grep -qx "  queue:  accepted" "$_t/out"'
+_check "a w8 with no deadline says so" \
+  '_tsv 5 5 | grep -q "w8 (merge:#15): PR #15 merge, no deadline"'
+_check "--tsv: the verdict last" \
+  'test "$(_tsv 5 6)" = accepted && test "$(_tsv 6 6)" = -'
+printf '%s\tw8:x-1:5\tc\tm\t1796000100\t0\n' "$_r/.worktrees/x-1" \
+  > "$LOCAL_CONFIG/wt-tell-sent"
+_check "its w8 tell sent, not read: sent, unread" \
+  '_tsv 1 6 | grep -q "→ sent [0-9: -]*, unread$"'
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" -eq 0
