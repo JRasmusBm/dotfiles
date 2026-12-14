@@ -121,8 +121,13 @@ known; the branch starts at current HEAD, so a follow-up that needs
 this PR's code runs it from this worktree, then `wt rb <this-slug>`
 in the new session. Brief the new agent: `ListAgents`, its
 `interactive` row, `SendMessage`, the brief opening with its flow
-node. A branch switched in an old
-worktree or `wt add` with free text leaves the board out of sync.
+node. A main checkout's chat that turns into the ticket's code work
+moves in instead: `wt fix|feat <url> --here` makes the unit, and
+once this turn ends exits this chat and resumes it, history whole,
+in the unit's `cli` window (refused where the unit already runs a
+Claude: tell it). Driving it from main through subagents leaves the
+unit with no Claude for wd, tells and parks. A branch switched in an
+old worktree or `wt add` with free text leaves the board out of sync.
 
 ## Telling another agent
 

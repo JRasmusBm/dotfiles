@@ -27,7 +27,8 @@
 # Live: ${CLAUDE_CONFIG_DIR:-~/.claude}/sessions/<pid>.json (sessionId,
 # cwd, tmux "sess:@win.%pane") of a running pid whose ancestry holds
 # that pane's shell (pane ids restart with the tmux server).
-# Gone: the cwd comes from its transcript's first row.
+# Gone: the cwd comes from its transcript's last row that has one: a
+# chat moved into a worktree (wt fix|feat --here) runs there now.
 
 _cd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
@@ -64,8 +65,8 @@ _cwd() {
   _t="$(find "$_cd/projects" -mindepth 2 -maxdepth 2 \
     -name "$1.jsonl" 2>/dev/null | head -1)"
   test -n "$_t" || return 1
-  grep -m1 -F '"cwd":"' "$_t" | jq -r '.cwd // empty' 2>/dev/null \
-    | grep .
+  grep -F '"cwd":"' "$_t" | tail -1 | jq -r '.cwd // empty' \
+    2>/dev/null | grep .
 }
 
 _of() {
