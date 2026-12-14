@@ -119,7 +119,7 @@ _hist() {
       { n++; w = ($1 in s) ? s[$1] : "gone"
         t = t (t == "" ? "" : ", ") w }
       END { if (length(t) > 60) t = substr(t, 1, 59) "…"
-        printf "%1s %2d  %2d units  %s\n", m, i, n, t }'
+        printf "%1s %2d  %2d unit%s  %s\n", m, i, n, (n == 1 ? "" : "s"), t }'
   done
 }
 
