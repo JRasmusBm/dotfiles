@@ -26,7 +26,7 @@ case "$1" in
     { test $# -gt 0 && printf '%s\n' "$@" || cat; } | while read -r r; do
       awk -F'\t' -v r="$r" '$1 == r' "$FAKE/units" | cut -f2-
     done ;;
-  ls) cut -f1 "$FAKE/units" ;;
+  ls) cut -f2- "$FAKE/units" ;;
 esac
 X
 chmod +x "$FAKE/bin/wt"

@@ -201,6 +201,22 @@ def transcript(u):
     return (mine or fs or [None])[-1]
 
 
+_told = None
+
+
+def told_by_name():
+    """wt-told's (path, key) rows by the path's basename, read once: a
+    realpath of every row per unit was most of a run."""
+    global _told
+    if _told is None:
+        _told = {}
+        for r in sb.rows(sb.TOLD):
+            if len(r) > 1:
+                _told.setdefault(os.path.basename(r[0].rstrip("/")),
+                                 []).append((r[0], r[1]))
+    return _told
+
+
 def report(u):
     head = sb.short(f"{u['repo']} {u['session']}", 80)
     f = transcript(u)
@@ -218,8 +234,9 @@ def report(u):
     else:
         lines.append(f"  no idle gap ≥{dur(GAP)}: the chat's start woke it")
     waker = next((m for m in msgs if not m[4]), None)
-    told = [r[1] for r in sb.rows(sb.TOLD) if len(r) > 1 and
-            os.path.realpath(r[0]) == os.path.realpath(u["path"])]
+    here = os.path.realpath(u["path"])
+    told = [k for p, k in told_by_name().get(os.path.basename(here), [])
+            if os.path.realpath(p) == here]
     if waker:
         t, k, who, text, _ = waker
         by = {"tell": f"tell from {who}", "typed": "typed (jrb)",
@@ -265,10 +282,13 @@ def main(argv):
     if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
         refs = [ln.split("\t")[0].strip() for ln in sys.stdin
                 if ln.strip()]
-    if not refs:
-        _, out, _ = sb.run(["wt", "ls", "--refs", "working", "warm"])
-        refs = out.split()
-    units, bad = sb.resolve(refs)
+    if refs:
+        units, bad = sb.resolve(refs)
+    else:  # their rows straight from `wt ls`: one collect, not two
+        _, out, _ = sb.run(["wt", "ls", "--tsv", "working", "warm"])
+        units = [(None, dict(zip(sb.COLS, ln.split("\t"))))
+                 for ln in out.splitlines() if ln.strip()]
+        bad = False
     print("\n\n".join(report(u) for _, u in units if u))
     return 1 if bad else 0
 
