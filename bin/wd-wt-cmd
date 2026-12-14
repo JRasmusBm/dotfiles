@@ -13,9 +13,9 @@
 # `wt ref --field path` (opaque, never parsed), then `wt WT-ARG...`
 # runs from that worktree, its stdin closed: wt acts on the worktree
 # by path, so the caller's own session stays up. Refs run in
-# parallel (GNU parallel, $WD_JOBS at once, default 8), one repo's
-# one at a time (wt rewrites its board files); each ref's output is
-# one block, printed as it finishes. A ref it can't place, or one wt
+# parallel (GNU parallel, $WD_JOBS at once, default 8; wt locks its
+# board edits); each ref's output is one block, printed as it
+# finishes. A ref it can't place, or one wt
 # refuses, is its stderr line and exit 1; the others still go.
 # --dry-run (either side of `--`): print each ref, its path and the
 # wt command, change nothing.
@@ -60,17 +60,13 @@ if test -n "$_dry"; then
   exit "$_rc"
 fi
 cat > "$_t/job" <<'JOB'
-_l="$WD_T/lock.$2"
-until mkdir "$_l" 2>/dev/null; do sleep 0.2; done
-trap 'rmdir "$_l"' EXIT
-if (cd "$3" && eval "wt $WD_WT" </dev/null); then
+if (cd "$2" && eval "wt $WD_WT" </dev/null); then
   echo "wd wt: $1: wt ${WD_WT% }"
 else
   echo "wd wt: $1: wt ${WD_WT% } failed (above)" >&2
   exit 1
 fi
 JOB
-cut -f1,4,12 "$_t/rows" | WD_T="$_t" WD_WT="$_wt" parallel --will-cite \
-  -j "${WD_JOBS:-8}" --colsep '\t' \
-  sh "$_t/job" {1} {2} {3} || _rc=1
+cut -f1,12 "$_t/rows" | WD_WT="$_wt" parallel --will-cite \
+  -j "${WD_JOBS:-8}" --colsep '\t' sh "$_t/job" {1} {2} || _rc=1
 exit "$_rc"

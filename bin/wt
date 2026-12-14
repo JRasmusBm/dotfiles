@@ -59,6 +59,11 @@ _board_unlock() {
   _bl_depth=$((_bl_depth - 1))
   test "$_bl_depth" -gt 0 || dirlock drop "$_bl_path"
 }
+_board_append() {
+  _board_lock
+  cat >> "$1"
+  _board_unlock
+}
 
 # Append-only graveyard of removed worktrees. Never
 # blanked — it's the searchable registry behind
@@ -396,21 +401,33 @@ _wt_wake() {
   _due_aw='{ d = $3; if (d !~ /T/) d = d "T08:00" }'
   _due_is="d <= t"
   test -z "$_wk_only" || _due_is='$1 == s'
+  _board_lock
   _due="$(awk -F '\t' -v t="$_now" -v s="$_wk_only" \
     "$_due_aw $_due_is" "$_sf")"
-  test -n "$_due" || return 0
+  if test -z "$_due"; then
+    _board_unlock
+    return 0
+  fi
   awk -F '\t' -v t="$_now" -v s="$_wk_only" "$_due_aw !($_due_is)" \
     "$_sf" | sponge "$_sf"
+  _due="$(echo "$_due" \
+    | while IFS="$(printf '\t')" read -r \
+      _wk_slug _wk_branch _wk_date _wk_sec _wk_from _; do
+      test -n "$_wk_slug" || continue
+      echo "wt: $_wk_slug was snoozed until $(echo "$_wk_date" \
+        | tr T ' ') — waking it" >&2
+      test -n "$_wk_sec" && _board_has_section "$_wk_sec" \
+        || _wk_sec='IN PROGRESS'
+      _board_move "$_wk_branch" "$_wk_slug" "$_wk_sec"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$_wk_slug" "$_wk_branch" \
+        "$_wk_date" "$_wk_sec" "$_wk_from"
+    done)"
+  _board_unlock
+  test -z "$_wk_only" || return 0
   echo "$_due" \
     | while IFS="$(printf '\t')" read -r \
       _wk_slug _wk_branch _wk_date _wk_sec _wk_from _; do
       test -n "$_wk_slug" || continue
-      _wk_date="$(echo "$_wk_date" | tr T ' ')"
-      echo "wt: $_wk_slug was snoozed until $_wk_date — waking it" >&2
-      test -n "$_wk_sec" && _board_has_section "$_wk_sec" \
-        || _wk_sec='IN PROGRESS'
-      _board_move "$_wk_branch" "$_wk_slug" "$_wk_sec"
-      test -z "$_wk_only" || continue
       _wk_pane="$(tmux display-message -p -t "=$_wk_slug:cli" \
         '#{pane_id}' 2>/dev/null || true)"
       _wk_woke="$(date '+%F %H:%M')"
@@ -898,16 +915,20 @@ _wt_head() {
   _hf="$(_heads_file)"
   _ensure_order_dir
   touch "$_hf"
+  _board_lock
   awk -v s="$_hs" '$0 != s' "$_hf" | sponge "$_hf"
+  _board_unlock
   case "${1:-}" in
     off) _cf="$LOCAL_CONFIG/worktrees/$(_repo_name).children"
+      _board_lock
       test ! -f "$_cf" || awk -F '\t' -v s="$_hs" '$2 != s' "$_cf" \
         | sponge "$_cf"
+      _board_unlock
       echo "wt: $_hs is no head; its children ping you again"
       test "$(_board_section "$(git branch --show-current)" "$_hs")" \
         != HEAD \
         || _board_move "$(git branch --show-current)" "$_hs" 'IN PROGRESS' ;;
-    "") echo "$_hs" >> "$_hf"
+    "") echo "$_hs" | _board_append "$_hf"
       echo "wt: $_hs is a head; children started here ping it in head-status"
       _board_move "$(git branch --show-current)" "$_hs" HEAD
       _linear 'In Progress' "$(git branch --show-current)" || true ;;
@@ -952,7 +973,7 @@ _wt_typed() {
   fi
   if test -n "$_head"; then
     printf '%s\t%s\n' "$(basename "$_branch")" "$_head" \
-      >> "$LOCAL_CONFIG/worktrees/$(_repo_name).children"
+      | _board_append "$LOCAL_CONFIG/worktrees/$(_repo_name).children"
   fi
   # The chat that made it (<repo>.creators: slug<TAB>sid): wt-tell
   # tells it while no chat ran in the new worktree (RAS-147).
@@ -1401,7 +1422,12 @@ _wt_evict() {
         2>/dev/null || rm -rf "$wt_path"
     fi
     git -C "$root" worktree prune 2>/dev/null
-    git -C "$root" branch -D "$branch" 2>/dev/null
+    for _ in 1 2 3; do
+      git -C "$root" branch -D "$branch" 2>/dev/null && break
+      git -C "$root" rev-parse -q --verify "refs/heads/$branch" \
+        >/dev/null || break
+      sleep 1
+    done
 
     if [ -n "$sess" ]; then
       docker-slot out "$sess" 2>/dev/null
@@ -1517,7 +1543,7 @@ _wt_focus() {
   _fz=open
   ! freeze active >/dev/null 2>&1 || _fz=frozen
   printf '%s\t%s\t%s\t%s\t%s\n' "$_self" "$_branch" "${1:-}" \
-    "$(git rev-parse HEAD)" "$_fz" >> "$(_nf_file)"
+    "$(git rev-parse HEAD)" "$_fz" | _board_append "$(_nf_file)"
   _board_move "$_branch" "$_self" 'NEEDS FOCUS'
   _linear 'Owner review' "$_branch" || true
 }
@@ -1555,7 +1581,7 @@ _wt_block() {
       case "$_arg" in https://*) ;; *) _arg="#$_pr_ref" ;; esac
       _block_drop "$_self"
       printf '%s\t%s\t%s\n' "$_self" "$_branch" "$_arg" \
-        >> "$(_blocked_file)"
+        | _board_append "$(_blocked_file)"
       _board_move "$_branch" "$_self" 'BLOCKED'
       _notif_clear "$(git rev-parse --show-toplevel)"
       echo "wt: blocked by PR $_arg (lifted when it merges, closes" \
@@ -1569,7 +1595,7 @@ _wt_block() {
     # to settle with Pascal"). Nothing unblocks it but `wt ip`.
     _block_drop "$_self"
     printf '%s\t%s\t\t%s\n' "$_self" "$_branch" "$_arg" \
-      >> "$(_blocked_file)"
+      | _board_append "$(_blocked_file)"
     _board_move "$_branch" "$_self" 'BLOCKED'
     _notif_clear "$(git rev-parse --show-toplevel)"
     echo "wt: blocked: $_arg" >&2
@@ -1583,7 +1609,7 @@ _wt_block() {
   fi
   _block_drop "$_self"
   printf '%s\t%s\t%s\n' "$_self" "$_branch" "$_blocker" \
-    >> "$(_blocked_file)"
+    | _board_append "$(_blocked_file)"
   _board_move "$_branch" "$_self" 'BLOCKED'
   _notif_clear "$(git rev-parse --show-toplevel)"
   echo "wt: blocked by $_blocker" >&2
@@ -1633,7 +1659,7 @@ _wt_snooze() {
   _snooze_drop "$_self"
   _w8_drop "$_self"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_self" "$_branch" "$_until" \
-    "${_from:--}" "$(date +%s)" "$(_main_root)" >> "$(_snoozed_file)"
+    "${_from:--}" "$(date +%s)" "$(_main_root)" | _board_append "$(_snoozed_file)"
   test "$_from" = SHIPPING || _board_move "$_branch" "$_self" 'SNOOZED'
   _nf_drop "$_self"
   _notif_clear "$(git rev-parse --show-toplevel)"
@@ -1758,7 +1784,7 @@ _wt_w8() {
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_self" \
     "$(git branch --show-current)" "$_until" \
     "$(printf '%s' "$2" | tr '\t\n' '  ')" "$(date +%s)" "$(_main_root)" \
-    "$_on" >> "$(_waiting_file)"
+    "$_on" | _board_append "$(_waiting_file)"
   if test -z "$_until"; then
     echo "wt: waiting on $2 (no ceiling: it ends on the event)" >&2
   elif test -n "$_on"; then
@@ -2350,9 +2376,11 @@ case "${1:-}" in
     esac
     # The merge a `wt w8 --on merge:#N` waits on.
     _wf="$(_waiting_file)"
+    _board_lock
     test ! -f "$_wf" || awk -F '\t' -v s="$(basename \
       "$(git rev-parse --show-toplevel)")" '!($1 == s && $7 ~ /^merge:/)' \
       "$_wf" | sponge "$_wf"
+    _board_unlock
     # Parking ends any wait, so a merge that
     # still has a deploy ahead leaves the agent waiting with nothing
     # to wake it: wait on the deploy here instead of trusting every
