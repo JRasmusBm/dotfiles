@@ -2,7 +2,8 @@
 #
 # tests/wt-quiet.sh — scenarios for bin/wt-quiet (`wt quiet`): rules
 # and their precedence, held tells (order, one per key, the newest
-# status update), held starts, and delivery on `off`, per scope. Then
+# status update), held starts, delivery on `off`, per scope, and
+# `send` by category. Then
 # the real wt-tell against a quiet worktree. tmux, wt-tell (for the
 # delivery checks), run-slot and tmux-session-name-from-path are
 # logging fakes; LOCAL_CONFIG is a temp dir. Nothing real is touched.
@@ -16,9 +17,9 @@ export LOCAL_CONFIG="$_t/cfg" HOME="$_t/home" FAKE="$_t/fake" \
 test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
 mkdir -p "$LOCAL_CONFIG/worktrees" "$FAKE/bin" "$HOME"
 export PATH="$FAKE/bin:$_root/bin:$PATH"
-for _c in run-slot wt-tell; do
-  printf '#!/bin/sh\necho "%s $*" >> "$FAKE/log"\n' "$_c" > "$FAKE/bin/$_c"
-done
+printf '#!/bin/sh\necho "run-slot $*" >> "$FAKE/log"\n' > "$FAKE/bin/run-slot"
+printf '#!/bin/sh\necho "wt-tell $* send=${WT_QUIET_SEND:-}" >> "$FAKE/log"\n' \
+  > "$FAKE/bin/wt-tell"
 cat > "$FAKE/bin/tmux" <<'X'
 #!/bin/sh
 echo "tmux $*" >> "$FAKE/log"
@@ -115,6 +116,37 @@ wt-quiet off r > /dev/null
 _check "a loud default needs no line" \
   'test "$(wt-quiet | head -1)" = "default	loud"'
 
+# send: by category, the rules untouched.
+wt-quiet on > /dev/null
+_x11="$R/.worktrees/x-11"
+wt-quiet hold "$_x10" shipp:1 "ship" "ship it" > /dev/null
+wt-quiet hold "$_x10" awake:1 "awake" "wake" > /dev/null
+wt-quiet hold "$_x11" shipp:2 "ship" "ship it" > /dev/null
+wt-quiet hold "$O" w8:o:2 "w8 due" "wake" > /dev/null
+wt-quiet hold "$O" w8over:o:3 "w8 over" "late" > /dev/null
+wt-quiet start "$O" slack "claude hey" > /dev/null
+_check "held -c: count per category, most first" \
+  'test "$(wt-quiet held -c | head -1)" = "2	shipp" \
+   && wt-quiet held -c | grep -qx "1	start"'
+: > "$FAKE/log"
+wt-quiet send shipp x-11 > "$_t/out"
+_check "send CAT SCOPE: only that worktree's" \
+  'test "$(grep "^wt-tell" "$FAKE/log" | cut -d" " -f2,3)" = "$_x11 shipp:2" \
+   && grep -q "^told	x-11	shipp:2" "$_t/out"'
+_check "send: the tell carries WT_QUIET_SEND" \
+  'grep -q "^wt-tell .* send=1" "$FAKE/log"'
+: > "$FAKE/log"
+wt-quiet send 'w8,sh*,start' > /dev/null
+_check "send CAT,glob: every scope, oldest first, starts forced" \
+  'test "$(grep "^wt-tell" "$FAKE/log" | cut -d" " -f3 | tr "\n" " ")" \
+= "shipp:1 w8:o:2 " && grep -q "send-keys -t %9 claude hey Enter" "$FAKE/log"'
+_check "send: the rest still held, still quiet" \
+  'test "$(wt-quiet held | cut -f4 | tr "\n" " ")" = "awake:1 w8over:o:3 " \
+   && test "$(_q "$_x11")" = quiet && test "$(wt-quiet | head -1)" = \
+"default	quiet"'
+_check "send with no CAT: usage" '! wt-quiet send 2>/dev/null'
+wt-quiet off > /dev/null
+
 # The real wt-tell: a quiet worktree's tell is held, not sent.
 rm -f "$FAKE/bin/wt-tell"
 git init -q -b main "$_t/g"
@@ -127,6 +159,10 @@ wt-quiet on x-20 > /dev/null
 _check "wt-tell to a quiet worktree: held, nothing typed" \
   'grep -q "^held: x-20" "$_t/out" && ! grep -q send-keys "$FAKE/log" \
    && wt-quiet held | grep -q "x-20	tell	ci:9"'
+(cd "$_t/g" && WT_QUIET_SEND=1 wt-tell "$_t/g/.worktrees/x-20" ci:10 \
+  "ci red" "fix CI") > "$_t/out" 2>&1
+_check "wt-tell with WT_QUIET_SEND: not held" \
+  '! grep -q "^held" "$_t/out" && ! wt-quiet held | grep -q "ci:10"'
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" = 0

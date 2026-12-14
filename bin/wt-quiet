@@ -9,7 +9,12 @@ what they would have delivered is held here until it is loud again.
   wt quiet on [SCOPE...]      quiet: no SCOPE sets the default
   wt quiet off [SCOPE...]     loud again, and deliver what was held
                               there, oldest first
-  wt quiet held               what is held: epoch target kind key
+  wt quiet send CAT[,CAT...] [SCOPE...]   deliver what is held in
+                              those categories (fnmatch), oldest first;
+                              SCOPE narrows it, the rules stay: still
+                              quiet after
+  wt quiet held [-c]          what is held: epoch target kind key;
+                              -c: a count per category, most first
   wt quiet ok TARGET          exit 0 when TARGET (a worktree path or a
                               tmux session) is loud, 1 when quiet
   wt quiet hold ROOT KEY PING PROMPT [FROM]   (wt-tell) keep a tell
@@ -21,7 +26,8 @@ what they would have delivered is held here until it is loud again.
 
 SCOPE: a repo name, a worktree (slug, glob, or a ticket id: RAS-187
 is ras-187*), `.` (this worktree, a main checkout its repo) or `all`
-(the default). An override beats the default, a worktree's beats its
+(the default). A category is a held key's prefix before its first
+`:` (shipp, awake, w8, cr, ci, unblocked, start, ...). An override beats the default, a worktree's beats its
 repo's: `wt quiet on; wt quiet off recipe-notes dotfiles` keeps
 everything quiet but those two. State: $LOCAL_CONFIG/quiet (rules),
 quiet.held (JSON lines).
@@ -232,12 +238,18 @@ def start(root, name, cmdline, force=False):
     return 0
 
 
-def deliver():
-    """Deliver what is held where it is loud now, oldest first."""
+def cat(row):
+    return row['key'].split(':', 1)[0]
+
+
+def deliver(pick=None):
+    """Deliver what is held where it is loud now, or what pick takes
+    (told though quiet), oldest first."""
     with Lock():
         rows = held()
         rs = rules()
-        go = [r for r in rows if not quiet(r['root'], rs)]
+        go = [r for r in rows
+              if (pick(r) if pick else not quiet(r['root'], rs))]
         write_held([r for r in rows if r not in go])
     for r in go:
         name = os.path.basename(r['root'])
@@ -245,7 +257,8 @@ def deliver():
             ok = start(r['root'], r['name'], r['cmd'], force=True) == 0
             print(f"{'started' if ok else 'failed'}\t{name}\t{r['name']}")
             continue
-        env = dict(os.environ, WT_TELL_FROM=r.get('from', ''))
+        env = dict(os.environ, WT_TELL_FROM=r.get('from', ''),
+                   WT_QUIET_SEND='1' if pick else '')
         for k in ('sid', 'turn'):
             v = r.get(k)
             if v:
@@ -272,6 +285,13 @@ def switch(state, scopes):
         deliver()
 
 
+def send(cats, scopes):
+    pats = [c for c in cats.split(',') if c]
+    rs = [['quiet', scope_of(s)] for s in scopes]
+    deliver(lambda r: any(fnmatch.fnmatchcase(cat(r), p) for p in pats)
+            and (not rs or quiet(r['root'], rs)))
+
+
 def show():
     rs = rules()
     print('default\t' + next((s for s, sc in rs if sc == 'all'), 'loud'))
@@ -295,7 +315,15 @@ def main(a):
         show()
     elif cmd in ('on', 'off'):
         switch('quiet' if cmd == 'on' else 'loud', a[1:])
-    elif cmd == 'held':
+    elif cmd == 'send' and len(a) > 1 and a[1] not in ('-h', '--help'):
+        send(a[1], a[2:])
+    elif a == ['held', '-c']:
+        n = {}
+        for r in held():
+            n[cat(r)] = n.get(cat(r), 0) + 1
+        for c, k in sorted(n.items(), key=lambda x: -x[1]):
+            print(f'{k}\t{c}')
+    elif a == ['held']:
         for r in held():
             print(f"{r['t']}\t{os.path.basename(r['root'])}\t{r['kind']}"
                   f"\t{r['key']}")
