@@ -9,8 +9,9 @@
 # (no default set: the word is mine to aim). Each ref resolves through
 # `wt ref --field path` (opaque, never parsed); one it can't place is
 # its stderr line and exit 1, the others still go. Each agent gets a
-# wt-tell: my ship word, verbatim `/shipp ARGS`, to load the shipp
-# skill and follow it. Key `shipp:<day>`: a second run the same day
+# wt-tell, in parallel (GNU parallel, $WD_JOBS at once, default 8):
+# my ship word, verbatim `/shipp ARGS`, to load the shipp skill and
+# follow it. Key `shipp:<day>`: a second run the same day
 # sends nothing to a unit already told (wt-tell says so). A quiet
 # unit (`wt quiet`) has it held, as any tell. --dry-run: print the
 # path and the message, send nothing.
@@ -41,20 +42,24 @@ _cmd="/shipp${_args:+ $_args}"
 _msg="Ship word from Rasmus (jrb), verbatim: $_cmd
 He gave it through \`wd ship\`. Load the shipp skill and follow it."
 _key="shipp:$(date +%F)"
+_t="$(mktemp -d "${TMPDIR:-/tmp}/wd-ship.XXXX")"
+trap 'rm -rf "$_t"' EXIT
 _rc=0
-while IFS= read -r _r; do
-  _p="$(wt ref --field path "$_r")" || { _rc=1; continue; }
-  if test -n "$_dry"; then
-    printf '%s\t%s\n' "$_r" "$_p"
-  elif CLAUDE_MSG_FROM="wd ship (jrb)" wt-tell "$_p" "$_key" "" "$_msg"
-  then
-    echo "wd ship: told $_r"
-  else
-    echo "wd ship: $_r: not told (wt-tell above)" >&2
-    _rc=1
-  fi
-done <<EOF
-$_refs
-EOF
-test -n "$_dry" && printf 'message:\n%s\n' "$_msg"
+printf '%s\n' "$_refs" | wt ref --keyed --field path > "$_t/rows" || _rc=1
+if test -n "$_dry"; then
+  cat "$_t/rows"
+  printf 'message:\n%s\n' "$_msg"
+  exit "$_rc"
+fi
+cat > "$_t/job" <<'JOB'
+if CLAUDE_MSG_FROM="wd ship (jrb)" wt-tell "$2" "$WD_KEY" "" "$WD_MSG"
+then
+  echo "wd ship: told $1"
+else
+  echo "wd ship: $1: not told (wt-tell above)" >&2
+  exit 1
+fi
+JOB
+WD_KEY="$_key" WD_MSG="$_msg" parallel --will-cite -j "${WD_JOBS:-8}" \
+  --colsep '\t' sh "$_t/job" {1} {2} < "$_t/rows" || _rc=1
 exit "$_rc"

@@ -33,11 +33,8 @@ test -r /dev/tty || { echo "wd sel: fzf needs a terminal" >&2; exit 1; }
 
 # One line per ref: ref, then the row's columns (--tsv: status session
 # repo branch agent idle board head pr why path); fzf hides the ref.
-# Rows stream in, so the list fills while slow refs resolve.
-while IFS= read -r _r; do
-  _row="$(wt ref "$_r")" || continue
-  printf '%s\t%s\n' "$_r" "$_row"
-done < "$_t/refs" \
+# One `wt ref` for all: each call scans every unit.
+wt ref --keyed < "$_t/refs" \
   | fzf --multi --reverse --delimiter "$(printf '\t')" \
       --with-nth 2,3,4,8,7,10,11 --tabstop 2 \
       --marker '● ' \

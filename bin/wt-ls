@@ -6,8 +6,9 @@ flag is given; nothing is started at boot (RAS-187).
   wt ls [FILTER...] [--tsv|--refs|--view] [--offline]
         piped (stdout not a terminal) or --refs: one ref per unit per
         line (Refs below); --view keeps the grouped view in a pipe
-  wt ref [--field COL] [REF...]   each ref's --tsv row (or its COL),
-        refs from args, else stdin, one per line
+  wt ref [--field COL] [--keyed] [REF...]   each ref's --tsv row (or
+        its COL), refs from args, else stdin, one per line; --keyed:
+        each line starts with its ref and a TAB
   wt wc [FILTER...] [--by DIMS] [--tsv] [--offline]   counts only:
         the quiet line, then per status its total, per repo, and
         indented under it per board section and per topic:
@@ -508,16 +509,17 @@ def unref(r):
     return None
 
 
-def resolve(refs, offline, field):
-    """`wt ref [--field COL] [REF...]` (none: stdin, one per line):
-    each ref's --tsv row (or its COL), in the order given."""
+def resolve(refs, offline, field, keyed):
+    """`wt ref [--field COL] [--keyed] [REF...]` (none: stdin, one per
+    line): each ref's --tsv row (or its COL), in the order given."""
     if field and field not in COLS:
         print("wt ref: --field takes " + ",".join(COLS), file=sys.stderr)
         return 2
     if not refs and not sys.stdin.isatty():
         refs = [r.strip() for r in sys.stdin if r.strip()]
     if not refs:
-        print("wt ref [--field COL] REF... (refs from `wt ls --refs`)",
+        print("wt ref [--field COL] [--keyed] REF... (refs from "
+              "`wt ls --refs`)",
               file=sys.stderr)
         return 2
     units = collect(offline)
@@ -530,8 +532,8 @@ def resolve(refs, offline, field):
                   file=sys.stderr)
             rc = 1
             continue
-        print(cell(u, field) if field else
-              "\t".join(cell(u, c) for c in COLS))
+        print((r + "\t" if keyed else "") + (cell(u, field) if field
+              else "\t".join(cell(u, c) for c in COLS)))
     return rc
 
 
@@ -898,7 +900,7 @@ def main(argv):
     filters = [a for a in argv if not a.startswith("--")]
     known = {"--wc", "--tsv", "--offline", "--revive", "--agents", "--stop",
              "--kill", "--clean", "--force", "--help", "--refs", "--view",
-             "--resolve"}
+             "--resolve", "--keyed"}
     if flags - known or "--help" in flags or filters[:1] in (["help"],):
         print(__doc__, file=sys.stderr)
         return 0 if flags <= known else 2
@@ -912,7 +914,8 @@ def main(argv):
               file=sys.stderr)
         return 2
     if "--resolve" in flags:
-        return resolve(filters, "--offline" in flags, field)
+        return resolve(filters, "--offline" in flags, field,
+                       "--keyed" in flags)
     bad = bad_filter(filters)
     if bad:
         print(f"wt ls: {bad}: filter by "
