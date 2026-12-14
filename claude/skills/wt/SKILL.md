@@ -21,7 +21,8 @@ headings. `wt` commands move rows and the branch's Linear ticket with
 them; never edit rows by hand or use raw `git worktree`.
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
 status (working, idle, shell, dormant, stale) with its board row,
-head and PR. Nothing comes back by itself after a restart: `wt ls
+head and PR; `wt wc [filter]` only counts them, per status and
+repo. Nothing comes back by itself after a restart: `wt ls
 <filter> --revive [--agents]` (a head brings its children),
 `--stop`, `--kill`, `--clean`; each needs a filter. `wt quiet
 on|off [scope]` (repo, worktree, ticket, `.`; none: the default)
