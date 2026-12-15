@@ -101,7 +101,7 @@ if ! _trusted "$_rh"; then
   if ! grep -qF "$_rh	$_d	" "$_state" 2>/dev/null; then
     printf '%s\t%s\t%s\n' "$_rh" "$_d" "$(date +%s)" >> "$_state"
     _repo="$(basename "$(dirname "$(dirname "$_rh")")")"
-    NOTIFY_CLASS=env NOTIFY_CTX="$_repo" notify \
+    NOTIFY_CLASS=env NOTIFY_SOURCE=env NOTIFY_CTX="$_repo" notify \
       "$_repo hook untrusted" \
       "Its tells and verdicts are off until you run: dev trust $_rh" \
       >/dev/null 2>&1 || true

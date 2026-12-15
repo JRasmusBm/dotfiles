@@ -160,7 +160,8 @@ _failed() {
   _ref="failed:$(basename "$PWD"):$*"
   awk -F '\t' -v r="$_ref" '$10 == r { f = 1 } END { exit !f }' \
     "${LOCAL_CONFIG:-$HOME/.config/jrasmusbm}/notifications" 2>/dev/null \
-    || NOTIFY_REF="$_ref" NOTIFY_CLASS=fail notify "$(basename "$PWD")" \
+    || NOTIFY_REF="$_ref" NOTIFY_CLASS=fail NOTIFY_SOURCE=agent \
+      notify "$(basename "$PWD")" \
       "$_m" >/dev/null 2>&1
   return 1
 }

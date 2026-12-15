@@ -36,7 +36,7 @@ else
 fi
 
 # Sticky: stays in the inbox until I reply (notif seen hook)
-export NOTIFY_MODE=sticky
+export NOTIFY_MODE=sticky NOTIFY_SOURCE=agent
 
 _last_text() {
   test -f "$TRANSCRIPT" || return 0

@@ -151,7 +151,7 @@ _settle() {
   then
     _s=1
     ( { cd "$_root" 2>/dev/null || cd "${_root%%/.worktrees/*}"; } \
-      && TMUX_PANE="$_p" NOTIFY_CLASS=check notify "$_slug" \
+      && TMUX_PANE="$_p" NOTIFY_CLASS=check NOTIFY_SOURCE=wt notify "$_slug" \
         "tell stuck in $_p: $_key" ) >/dev/null 2>&1 || true
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$_s"
@@ -371,13 +371,15 @@ _undelivered() {
     # A gone worktree pings from its main checkout.
     test -z "$_msg" || ( { cd "$_root" 2>/dev/null \
       || cd "${_root%%/.worktrees/*}"; } \
-      && TMUX_PANE='' NOTIFY_CLASS=check notify "$_slug" "$_msg" )
+      && TMUX_PANE='' NOTIFY_CLASS=check NOTIFY_SOURCE=wt \
+        notify "$_slug" "$_msg" )
     test -z "$_pending" || test -z "$_from" || {
       _n="Your wt-tell $_key to $_slug, queued earlier, was not \
 delivered: $_why.${_msg:+ Rasmus got its ping instead.}"
       _fc="$(claude-pane of "$_from" 2>/dev/null)" || _fc=""
       { test -n "$_fc" && claude-msg "$_fc" "$_n"; } >/dev/null 2>&1 \
-        || TMUX_PANE="$_from" NOTIFY_CLASS=check notify "$_slug" "$_n" \
+        || TMUX_PANE="$_from" NOTIFY_CLASS=check NOTIFY_SOURCE=wt \
+          notify "$_slug" "$_n" \
           >/dev/null 2>&1 || true
     }
   fi

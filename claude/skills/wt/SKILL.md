@@ -178,7 +178,10 @@ worktree, `M-u` later, `M-o` picker, `M-y`/`M-r` mark done. `wt-cold` pings
 me for every stalled item, so an empty inbox means nothing waits on
 me: never add a state that lets work go quiet. What is in it, not the
 picker: `notif ls` (`nls`) rows, pending then recent; `notif wc`
-(`nlc`) counts per state, class, repo, board (`--by day` too). Same
+(`nlc`) counts per state, source, repo, board (`--by class,day`
+too). A row's source is where it came from (slack, agent, wt, github,
+env, a watcher): `NOTIFY_SOURCE`, else a `$LOCAL_CONFIG/notif-sources`
+rule, else derived; `s:` is source (`nls s:sl`). Same
 filter grammar as `wt ls` (`nlc fail`, `nls bl -recent`, `age:>1h`,
 `b:nf`, `sticky`); piped, as `wlc | wls`: a line per row, its unit's
 wt ref then its row id, so `nlc F | nls` = `nls F`, `nlc fail | wls`,

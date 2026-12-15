@@ -196,7 +196,7 @@ deferrals? I got the same question; tell me your pick and why.
           '#{pane_id}' 2>/dev/null)" || _pane=""
         _at="$(date +%s)"
         ( cd "$1" && TMUX_PANE="$_pane" NOTIFY_CLASS=blocked \
-          NOTIFY_REF="cr-rounds:$2" \
+          NOTIFY_REF="cr-rounds:$2" NOTIFY_SOURCE=github \
           notify "Claude: $(basename "$1")" "#$2: $_round CodeRabbit \
 rounds, Majors $_majors. Split it, or ship with deferrals?" )
         # Told only once its row is in my inbox: a dropped ping comes

@@ -8,15 +8,15 @@ them, the way `wt ls` / `wt wc` show units. Read-only.
         message wrapped under the title (--view in a pipe: cut at
         the width):
           # PENDING (3)
-            12m  fail     x-10       CI red — build failed
+            12m  github   x-10       CI red — build failed
   notif wc [FILTER...] [--by DIMS] [--tsv]   counts only: per state
         its total, per repo, and indented under it the other
         breakdowns:
           pending 31  (dotfiles 20, none 11)
-            class  slack 9, fail 3
+            source  slack 9, agent 3
             board  none 25, IN PROGRESS 6
-        --by class,repo,board,day (default class,repo,board): which
-        breakdowns; day is the arrival date, newest first.
+        --by source,class,repo,board,day (default source,repo,board):
+        which breakdowns; day is the arrival date, newest first.
         --tsv: state dim value count, one row per nonzero count.
 
 A row is one inbox line (the badge and the picker count panes, which
@@ -26,7 +26,8 @@ that is no row is skipped and a pane `%N@default` is `%N`, as there.
 FILTER: a state (pending, recent), a class (env, blocked,
 slack, stray, fail, check, unset, stalled, step, fyi; any prefix, `unset`
 for none), `sticky`, a repo, a board section (exact, prefix or
-initials), a session (glob), `all`, or `dim:value` for `class:`,
+initials), a session (glob), `all`, or `dim:value` for `source:`
+(`s:` too, though `state` shares the letter: `s:p`), `class:`,
 `repo:` (`none`: no repo), `board:` (`none`: no board row), `state:`,
 `mode:` (sticky), `tm:` (a `wd tm` doc's reply rows; bare `tm`: any
 doc's), `day:` (a date prefix: `day:2026-12`) and `age:`
@@ -35,6 +36,14 @@ d, w; minutes when none). The grammar is `wt ls`'s (ls-filter): a
 dim by any prefix, values by case and `-`/`_`/space alike, a class
 or board by prefix, initials, then loosely; one kind widens,
 different kinds narrow; `-FILTER` excludes what it alone picks.
+
+Source: where a row came from (slack, agent, wt, github, env,
+linear, a stray's watcher, other): NOTIFY_SOURCE as `notify` stored
+it, else the first line of $LOCAL_CONFIG/notif-sources
+(`REGEX<TAB>SOURCE`, the regex searched in its ref, title and
+message) that matches, else derived: a stray's ref `stray:SRC:…`
+SRC, class slack slack, env env, stalled, step, check or a head's
+ref wt, a review round github, a Claude row agent, else other.
 
 Units: a row's unit is the `wt ls` unit of its pane's tmux session
 (else the session in its ctx, else its path's): its repo and board
@@ -53,8 +62,8 @@ the first field, so `nlc fail | wls` lists the units with a failure,
 each once. Refs piped in (`wls ras | nls`): only rows of those
 units.
 --tsv (ls): state epoch cleared class mode repo board session unit
-ctx pane sid title message path ref (NOTIFY_REF) id, one row per
-inbox row, `-` empty.
+ctx pane sid title message path ref (NOTIFY_REF) id source, one row
+per inbox row, `-` empty.
 """
 
 import fnmatch
@@ -88,12 +97,14 @@ INBOX = os.path.join(CFG, "notifications")
 STATES = ["pending", "recent"]
 CLASSES = ["env", "blocked", "slack", "stray", "fail", "check",
            "unset", "stalled", "step", "fyi"]
-DIMS = ["class", "repo", "board", "day"]
-FILTER_DIMS = ["class", "repo", "board", "state", "mode", "tm", "day",
-               "age"]
+SOURCES = ["slack", "agent", "wt", "github", "env", "linear", "other"]
+DIMS = ["source", "class", "repo", "board", "day"]
+FILTER_DIMS = ["source", "class", "repo", "board", "state", "mode", "tm",
+               "day", "age"]
+ALIAS = {"s": "source"}
 COLS = ["state", "epoch", "cleared", "class", "mode", "repo", "board",
         "session", "unit", "ctx", "pane", "sid", "title", "message",
-        "path", "ref", "id"]
+        "path", "ref", "id", "source"]
 AGE = re.compile(r"([<>]?)(\d+(?:\.\d+)?)([smhdw]?)")
 UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, "": 60}
 NOW = time.time()
@@ -115,7 +126,7 @@ def read(path, state):
             if not r or not r[0].isdigit() or len(r) < 5:
                 continue
             raw = "\t".join(r)
-            r += [""] * (10 - len(r))
+            r += [""] * (11 - len(r))
             out.append({
                 "raw": raw, "id": "n1:%s.%08x" % (r[0], zlib.crc32(
                     raw.encode())),
@@ -123,9 +134,57 @@ def read(path, state):
                 "ctx": r[1], "title": r[2], "message": r[3], "path": r[4],
                 "pane": re.sub(r"@default$", "", r[5]),
                 "mode": r[6] or "-", "class": r[7] or "unset",
-                "sid": r[8] or "-", "ref": r[9] or "-"})
+                "sid": r[8] or "-", "ref": r[9] or "-",
+                "source": r[10] or "-"})
+    for e in out:
+        e["source"] = source(e)
     out.sort(key=lambda e: -e["epoch"])
     return out
+
+
+def rules(_c=[]):
+    """$LOCAL_CONFIG/notif-sources as (regex, source) pairs."""
+    if not _c:
+        _c.append([])
+        try:
+            lines = open(os.path.join(CFG, "notif-sources")).read()
+        except OSError:
+            lines = ""
+        for ln in lines.splitlines():
+            rx, sep, src = ln.partition("\t")
+            if not sep or not rx or ln.startswith("#") or not src.strip():
+                continue
+            try:
+                _c[0].append((re.compile(rx), src.strip()))
+            except re.error:
+                pass
+    return _c[0]
+
+
+def source(e):
+    """Where a row came from: stored, by a rule, else derived."""
+    if e["source"] != "-":
+        return e["source"]
+    for rx, s in rules():
+        if any(rx.search(e[k]) for k in ("ref", "title", "message")):
+            return s
+    c, ref = e["class"], e["ref"]
+    m = re.match(r"stray:([^:]+):", ref)
+    if m:
+        return m.group(1)
+    if c == "slack" or ref.startswith("slack:"):
+        return "slack"
+    if c == "env":
+        return "env"
+    if c in ("stalled", "step", "check") \
+            or re.match(r"(land|restack):", ref):
+        return "wt"
+    if ref.startswith("cr-rounds:"):
+        return "github"
+    if c == "blocked" or e["title"].startswith("Claude:") \
+            or ref.startswith("move:"):
+        return "agent"
+    return "other"
 
 
 def place(es):
@@ -203,6 +262,9 @@ def old(e, v):
 def names(dim, es):
     if dim == "class":
         return set(CLASSES) | {lf.norm(e["class"]) for e in es}
+    if dim == "source":
+        return set(SOURCES) | {lf.norm(s) for _, s in rules()} \
+            | {lf.norm(e["source"]) for e in es}
     return {lf.norm(e["board"]) for e in es}
 
 
@@ -214,7 +276,7 @@ def test(e, es, f):
     d, sep, v = f.partition(":")
     if sep:
         v = lf.norm(v)
-        if d in ("class", "board"):
+        if d in ("source", "class", "board"):
             return d, lf.norm(e[d]) in named(d, v, loose=True)
         if d == "repo":
             return d, lf.norm(e["repo"]) == v
@@ -258,11 +320,11 @@ def width(sel):
 
 
 def view(e, w):
-    """A row's view line as (head: age, class, session; what: title —
+    """A row's view line as (head: age, source, session; what: title —
     message), $HOME as ~."""
     what = e["title"] + (" — " + e["message"] if e["message"] else "")
     what = what.replace(HOME, "~") if HOME != "/" else what
-    return (f"{ago(e):>4}  {e['class']:<7}  "
+    return (f"{ago(e):>4}  {e['source']:<7}  "
             f"{e['session'][:w]:<{w}}  ", what)
 
 
@@ -337,8 +399,15 @@ def counts(sel, tsv, dims):
                     f"{v} {c}" for v, c in by[st][d]])))
 
 
+def alias(f):
+    """`s:x` is `source:x`: state shares the letter."""
+    neg = "-" if f[:1] == "-" and f[1:] else ""
+    d, sep, v = f[len(neg):].partition(":")
+    return neg + ALIAS[d] + sep + v if sep and d in ALIAS else f
+
+
 def main(argv):
-    dims, rest, i = DIMS[:3], [], 0
+    dims, rest, i = ["source", "repo", "board"], [], 0
     while i < len(argv):
         a = argv[i]
         if a == "--by" or a.startswith("--by="):
@@ -358,7 +427,8 @@ def main(argv):
     if flags - known or "--help" in flags or rest[:1] == ["help"]:
         print(__doc__, file=sys.stderr)
         return 0 if flags <= known else 2
-    inc, exc = lf.split([a for a in rest if not a.startswith("--")])
+    inc, exc = lf.split([alias(a) for a in rest
+                         if not a.startswith("--")])
     inc, _, bad = lf.expand(inc, FILTER_DIMS)
     xs = []
     for x in exc:

@@ -51,7 +51,8 @@ _pass() {
         substr(cmd, 1, 200) >> lf
       fflush(lf)
       gsub(/["\\$`]/, "", cmd)
-      system(nf " \"docker-guard\" \"killed " int($2 / 1024) \
+      system("NOTIFY_SOURCE=env " nf " \"docker-guard\" \"killed " \
+        int($2 / 1024) \
         "MB: " substr(cmd, 1, 80) "\" >/dev/null 2>&1 &")
     }'
 }

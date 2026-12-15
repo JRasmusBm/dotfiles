@@ -47,6 +47,14 @@ check 'lines joined by a separator, blank ones dropped' \
 NOTIFY_CLASS=stalled notify t 'plain' >/dev/null
 check 'a one-line message is unchanged' \
   'test "$(sed -n 2p "$_inbox" | cut -f4)" = plain'
+NOTIFY_SOURCE=env notify t 'src' >/dev/null
+NOTIFY_SOURCE=wt NOTIFY_REF=r1 notify t 'src' >/dev/null
+check 'NOTIFY_SOURCE: an 11th column, after an empty or a set ref' \
+  'test "$(tail -2 "$_inbox" | cut -f10,11 | tr "\t\n" ",;")" \
+    = ",env;r1,wt;" \
+    && test "$(tail -2 "$_inbox" | awk -F"\t" "{ print NF }" | sort -u)" \
+    = 11'
+gsed -i '$d' "$_inbox"; gsed -i '$d' "$_inbox"
 rm -f "$FAKE/calls"
 NOTIFY_CLASS=blocked notify t 'ask' >/dev/null
 check 'a temp LOCAL_CONFIG lands the row with no toast or sound' \

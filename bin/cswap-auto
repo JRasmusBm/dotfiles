@@ -48,7 +48,8 @@ _pace_tick() {
   echo "$_key" > "$_stamp"
   _r=$(_pace_msg) || return 0
   echo "$(date +%H:%M:%S)  pace: ${_r#* }"
-  [ "${_r%% *}" = yes ] && NOTIFY_CLASS=env notify "Tokens" "${_r#* }"
+  [ "${_r%% *}" = yes ] \
+    && NOTIFY_CLASS=env NOTIFY_SOURCE=env notify "Tokens" "${_r#* }"
   return 0
 }
 

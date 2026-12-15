@@ -98,8 +98,13 @@ _add '{"ref":"watch:w1","title":"Watch: Bo","text":"Can we add CSV?",
 _add '{"ref":"watch:w2","title":"Watch: Cy","text":"Hello","who":"Cy"}'
 _check "nls class:stray: its rows, session the ctx; nlc counts them" \
   'test "$(notif-ls pending class:stray --tsv | wc -l)" -eq 3 \
-    && notif-ls --view class:stray | grep -q "stray    stray:abc-3-fix" \
-    && notif-ls --wc --tsv | grep -qx "pending	class	stray	3"'
+    && notif-ls --view class:stray | grep -q "slack    stray:abc-3-fix" \
+    && notif-ls --wc --tsv --by class | grep -qx "pending	class	stray	3"'
+_check "add: the row's source its ref's first segment, stored" \
+  'test "$(notif-ls --tsv pending class:stray | cut -f18 | sort \
+      | tr "\n" " ")" = "slack watch watch " \
+    && test "$(grep "	stray	" "$_inbox" | cut -f11 | sort -u \
+      | tr "\n" " ")" = "slack watch "'
 _check "nls piped: a stray row's id, no unit ref" \
   'test "$(notif-ls pending class:stray | wc -l | tr -d " ")" = 3 \
     && test -z "$(notif-ls class:stray | cut -f1 | tr -d "\n")"'
@@ -264,11 +269,12 @@ _check "tasks -n: a ticket per row" \
   'test "$(grep -c "^would create a ABC ticket" "$_t/out")" -eq 2'
 
 notif-ls class:fail > "$_t/piped"
-FZF_DEFAULT_OPTS=--filter=one nld sel < "$_t/piped" > "$_t/out" 2>&1
+FZF_DEFAULT_OPTS="--exact --filter=one" nld sel < "$_t/piped" \
+  > "$_t/out" 2>&1
 _check "sel, no verb: the picked row, as nls pipes it" \
   'test "$(cat "$_t/out")" = "$(grep "$(notif-ls --tsv class:fail \
       | awk -F"\t" "\$14 == \"one\" { print \$17 }")" "$_t/piped")"'
-FZF_DEFAULT_OPTS=--filter=fail nld sel clear -n < "$_t/piped" \
+FZF_DEFAULT_OPTS=--filter=other nld sel clear -n < "$_t/piped" \
   > "$_t/out" 2>&1
 _check "sel VERB: nld VERB gets the picks" \
   'test "$(grep -c "^would clear [AB] — " "$_t/out")" -eq 2'
