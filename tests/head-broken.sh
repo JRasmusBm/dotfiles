@@ -1,0 +1,235 @@
+#!/bin/sh
+#
+# tests/head-broken.sh [BIN] — `head-status broken` finds the child
+# that breaks head from its stack's logs, offline: the commit that
+# wrote an error's file:line, a name one child uses and another
+# removes (blamed on the user, the remover the clash), a module one
+# child imports and another deletes, the symptom's words; it acts only
+# on one clear suspect, else prints a brief (stdout and head's .jrb/,
+# its path last). Acting pulls the child's commits off head, records
+# it broken (land dim, card, -a), tells it once and queues its note;
+# autoland skips it until its tip moves, then lands it; `unbroken`
+# clears it. Under a second on a head of 150 commits. Temp repo, HOME
+# and LOCAL_CONFIG; dev, tmux and wt-tell faked.
+
+set -u
+_root="$(cd "$(dirname "$0")/.." && pwd)"
+_bin="${1:-$_root/bin}"
+_t="$(cd "$(mktemp -d /tmp/hbr.XXXX)" && pwd -P)"
+test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
+export HOME="$_t/home" LOCAL_CONFIG="$_t/cfg" XDG_CACHE_HOME="$_t/cache" \
+  FAKE="$_t/fake"
+mkdir -p "$HOME" "$LOCAL_CONFIG/worktrees" "$FAKE/bin"
+export PATH="$FAKE/bin:$_bin:$PATH"
+printf '#!/bin/sh\nexit 1\n' > "$FAKE/bin/gh"
+printf '#!/bin/sh\nexit 0\n' > "$FAKE/bin/tmux"
+cat > "$FAKE/bin/dev" <<'EOF2'
+#!/bin/sh
+test "$1" = ls && { echo 'SESSION TAG CMD PATH LOG'
+  cat "$FAKE/devls" 2>/dev/null; }
+exit 0
+EOF2
+cat > "$FAKE/bin/wt-tell" <<'EOF2'
+#!/bin/sh
+printf '%s|' "$CLAUDE_MSG_FROM" "$@" >> "$FAKE/tell"; echo >> "$FAKE/tell"
+echo "sent: $2"
+EOF2
+chmod +x "$FAKE/bin/"*
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
+  GIT_CONFIG_VALUE_0=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t \
+  GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+
+_fail=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; _fail=1; fi; }
+
+_r="$_t/app"
+git init -q -b main "$_r"
+mkdir -p "$_r/src"
+printf 'export const FooSchema = z.object({});\nexport const Bar = 1;\n' \
+  > "$_r/src/types.ts"
+printf 'export const g = 1;\n' > "$_r/src/gone.ts"
+git -C "$_r" add .
+git -C "$_r" commit -q -m init
+git -C "$_r" update-ref refs/remotes/origin/main main
+git -C "$_r" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git -C "$_r" worktree add -q -b feat/me/abc-1-head "$_r/.worktrees/abc-1-head"
+_h="$_r/.worktrees/abc-1-head"
+printf 'abc-1-head\n' > "$LOCAL_CONFIG/worktrees/app.head"
+_base="$(git -C "$_h" rev-parse HEAD)"
+
+wt() { printf '%s' "$_r/.worktrees/$1"; }
+new() {  # slug: a child off $_base
+  git -C "$_r" worktree add -q -b "fix/me/$1" "$(wt "$1")" "$_base"
+  printf '%s\n' "$1" >> "$LOCAL_CONFIG/worktrees/app.children"
+}
+put() {  # slug, file, content, subject
+  mkdir -p "$(dirname "$(wt "$1")/$2")"
+  printf '%s\n' "$3" > "$(wt "$1")/$2"
+  git -C "$(wt "$1")" add -A
+  git -C "$(wt "$1")" commit -q -m "$4"
+}
+new abc-2-rm
+printf 'export const Bar = 1;\n' > "$(wt abc-2-rm)/src/types.ts"
+git -C "$(wt abc-2-rm)" commit -qam 'refactor(schema): drop FooSchema (ABC-2)'
+new abc-3-use
+put abc-3-use src/post.ts "import { z } from 'zod';
+export const Post = z.object({
+  ...FooSchema.shape,
+});" 'feat(post): staff posts as the operator (ABC-3)'
+new abc-4-del
+git -C "$(wt abc-4-del)" rm -q src/gone.ts
+git -C "$(wt abc-4-del)" commit -qm 'chore: drop the old helper (ABC-4)'
+new abc-5-imp
+put abc-5-imp src/imp.ts "import { g } from './gone';" \
+  'feat(imp): reuse g (ABC-5)'
+new abc-6-inv
+put abc-6-inv src/invoice.ts 'export const total = 0;
+export const footer = total.toFixed();' \
+  'feat(invoice): invoice totals in the footer (ABC-6)'
+new abc-7-bulk
+i=1
+while test $i -le 145; do
+  put abc-7-bulk "bulk/f$i.txt" "filler $i" "chore(bulk): filler $i (ABC-7)"
+  i=$((i + 1))
+done
+for s in abc-2-rm abc-3-use abc-4-del abc-5-imp abc-6-inv abc-7-bulk; do
+  git -C "$_h" cherry-pick "$_base..fix/me/$s" > /dev/null
+done
+(cd "$_h" && head-status autoland) 2> /dev/null
+_j="$XDG_CACHE_HOME/head-status/app/.landed-abc-1-head.json"
+check 'fixture: 150 commits on head, every child recorded landed' \
+  'test "$(git -C "$_h" rev-list --count "$_base"..HEAD)" = 150 &&
+   test "$(jq "[.[] | select(.tip)] | length" "$_j")" = 6'
+
+mkdir -p "$_h/.jrb/logs" "$_h/backend"
+logs() { printf 's1 be yarn %s %s\n' "$_h/backend" "$_h/.jrb/logs/be.log" \
+  > "$FAKE/devls"; cat > "$_h/.jrb/logs/be.log"; }
+br() { (cd "$_h" && head-status broken "$@") > "$_t/out" 2> "$_t/err"; }
+
+logs <<EOF2
+ERROR FooSchema is not defined {
+  "errorStack": [
+    "ReferenceError: FooSchema is not defined",
+    "    at <anonymous> ($_h/src/post.ts:3:6)",
+    "    at x ($_h/node_modules/zod/index.js:1:1)"
+  ]
+}
+EOF2
+_start="$(python3 -c 'import time; print(time.time())')"
+br -n
+_took="$(python3 -c "import time; print(time.time() - $_start)")"
+check 'blame + name: it names the user, the remover as the clash' \
+  'tail -1 "$_t/out" | grep "^would pull ABC-3 off head: heads broken" |
+   grep -q "src/post.ts:3: .* uses FooSchema, which ABC-2 .* removes"'
+check 'under a second on a 150-commit head' \
+  'python3 -c "import sys; sys.exit($_took >= 1)"'
+check '-n changes nothing' \
+  'test "$(git -C "$_h" rev-list --count "$_base"..HEAD)" = 150 &&
+   test ! -f "$FAKE/tell"'
+
+logs <<EOF2
+ReferenceError: FooSchema is not defined
+EOF2
+br -n
+check 'a name alone: the child adding the use, not the remover' \
+  'tail -1 "$_t/out" | grep -q "^would pull ABC-3 .*which ABC-2"'
+
+logs <<EOF2
+Error: Cannot find module './gone'
+EOF2
+br -n
+check 'a module one child deletes, another imports: the importer' \
+  'tail -1 "$_t/out" | grep -q "^would pull ABC-5 " &&
+   grep -q "^ABC-4 .*removes ./gone" "$_t/out"'
+
+logs <<EOF2
+2026-12-15T10:00:00Z TypeError: total.toFixed is not a function
+    at footer ($_h/src/invoice.ts:2:28)
+EOF2
+br -n
+check 'a stack frame alone: the commit that wrote that line' \
+  'tail -1 "$_t/out" | grep -q "^would pull ABC-6 .*src/invoice.ts:2"'
+
+: > "$FAKE/devls"
+br -n invoice totals footer
+check 'no stack, a symptom well ahead: that child' \
+  'tail -1 "$_t/out" | grep "^would pull ABC-6 off head" |
+   grep -q "heads broken ABC-6 .invoice totals footer.$"'
+
+put abc-6-inv src/invoice.ts 'export const total = 1;' \
+  'fix(invoice): one (ABC-6)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+br
+_b="$_h/.jrb/broken-brief.txt"
+check 'only timing: no action, a brief, its file path last' \
+  'test "$(tail -1 "$_t/out")" = "$_b" &&
+   grep -q "no head stack running (dev up)" "$_b" &&
+   grep -q "ABC-6 score 1: landed" "$_b" &&
+   grep -q "heads broken ABC-6 " "$_b" &&
+   grep -q "Never fix it on head" "$_b" &&
+   test "$(wc -l < "$_b")" -le 60 &&
+   test "$(awk "length > 80" "$_b" | wc -l)" -eq 0 &&
+   test ! -f "$FAKE/tell"'
+
+logs <<EOF2
+ReferenceError: FooSchema is not defined
+    at <anonymous> ($_h/src/post.ts:3:6)
+EOF2
+_t3="$(git -C "$(wt abc-3-use)" rev-parse HEAD)"
+_was="$(git -C "$_h" rev-parse HEAD)"
+br
+check 'plain: it pulls the one clear suspect off head' \
+  'grep -q "^blamed ABC-3" "$_t/out" &&
+   grep -q "^ABC-3: pulled 1 commits of ABC-3 off head" "$_t/out" &&
+   ! git -C "$_h" log --format=%s "$_base"..HEAD | grep -q ABC-3 &&
+   test ! -f "$_h/src/post.ts" &&
+   test "$(git -C "$_h" rev-list --count "$_base"..HEAD)" = 150'
+check 'recorded broken: why, clash, head tip, its tip' \
+  'jq -e --arg c "$_t3" --arg h "$_was" ".[\"abc-3-use\"] | .broken and
+     .bad == \$c and .head_tip == \$h and (.clash | startswith(\"ABC-2 \"))
+     and (.reason | test(\"FooSchema\")) and .tip == null" "$_j" > /dev/null'
+_k="heads-broken:$(date +%F):$(printf %s "$_t3" | cut -c1-11)"
+check 'told once: heads broken (jrb), key heads-broken:<day>:<tip>' \
+  'test "$(wc -l < "$FAKE/tell" | tr -d " ")" = 1 &&
+   grep -qF "heads broken (jrb)|$(wt abc-3-use)|$_k||" "$FAKE/tell" &&
+   grep -q "ABC-2.*own branch, off origin/main" "$FAKE/tell" &&
+   grep -q "^ABC-3: sent" "$_t/out"'
+_dim() { printf 'r1\n' | WT_REF_ROWS="$_t/rows3" head-status dim; }
+awk -F'\t' -v p="$(wt abc-3-use)" 'BEGIN { OFS = "\t"
+  print "r1", "", "", "", "", "", "", "", "", "", "", p }' > "$_t/rows3"
+check 'the land dim: state broken' \
+  '_dim | grep -q "\"state\": \"broken\""'
+(cd "$_h" && head-status --view -a) > "$_t/ov" 2> /dev/null
+(cd "$_h" && head-status --view abc-3) > "$_t/card" 2> /dev/null
+check 'the overview (-a) and its card say broken' \
+  'grep -q "ABC-3 .*\[broken\]" "$_t/ov" &&
+   grep -q "not on head: broken: .*FooSchema" "$_t/card"'
+(cd "$(wt abc-3-use)" && head-status note --chat c1) > "$_t/n1"
+(cd "$(wt abc-3-use)" && HEAD_STATUS_NOTE_SEEN=1 \
+  head-status note --chat c2) > "$_t/n2"
+(cd "$(wt abc-3-use)" && head-status note --chat c2) > "$_t/n3"
+check "its note: queued for a chat, none where the tell said it" \
+  'grep -q "^heads broken: head abc-1-head broke" "$_t/n1" &&
+   test ! -s "$_t/n2" && test ! -s "$_t/n3"'
+
+_was="$(git -C "$_h" rev-parse HEAD)"
+(cd "$_h" && head-status autoland) 2> /dev/null
+check 'autoland skips it while its tip stands' \
+  'test "$(git -C "$_h" rev-parse HEAD)" = "$_was"'
+put abc-3-use src/post.ts 'export const Post = 1;' 'fix(post): no spread (ABC-3)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+check 'its tip moved: autoland lands it, broken clears' \
+  'test "$(cat "$_h/src/post.ts")" = "export const Post = 1;" &&
+   _dim | grep -q "\"state\": \"on\""'
+
+(cd "$_h" && head-status broken 5 'imports ./gone, which ABC-4 deletes') \
+  > "$_t/out" 2>&1
+check 'a bare number and a why: that child, that why' \
+  'test ! -f "$_h/src/imp.ts" && jq -e ".[\"abc-5-imp\"] | .broken and
+     .reason == \"imports ./gone, which ABC-4 deletes\"" "$_j" > /dev/null'
+(cd "$_h" && head-status unbroken ABC-5) > "$_t/out" 2>&1
+(cd "$_h" && head-status autoland) 2> /dev/null
+check 'unbroken: the next autoland lands it' \
+  'grep -q "^ABC-5: unbroken" "$_t/out" && test -f "$_h/src/imp.ts"'
+
+exit $_fail
