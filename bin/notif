@@ -39,8 +39,7 @@ set -e
 #                       a command (not a shell, Claude or an
 #                       interactive app like vim), notify
 #                       when that finishes instead (zsh precmd)
-#   notif seen <key> [all]  drop a pane's rows; without `all` (the
-#                       Claude reply hooks) merge pings stay;
+#   notif seen <key> [all]  drop a pane's rows;
 #                       `stalled` drops only its `stalled` rows
 #   notif seen-ref <ref>  drop the rows tagged <ref> (NOTIFY_REF),
 #                       wherever a jump re-keyed them
@@ -81,7 +80,7 @@ function key(  p) {
   return p != "" ? p : $2
 }
 function rank(c) {
-  return c == "env" ? 1 : c == "merge" ? 2 : c == "blocked" ? 3 \
+  return c == "env" ? 1 : c == "blocked" ? 3 \
     : c == "slack" ? 3.5 \
     : c == "fail" ? 4 : c == "check" ? 5 \
     : c == "stalled" || c == "step" ? 6.5 \
@@ -177,9 +176,7 @@ _blocked() {
 }
 
 # Drop rows for key $1 (only non-sticky ones when $2 is `arrive`;
-# only `stalled` ones when it is `stalled`; all but `merge` rows when
-# it is `reply`, since a merge ping is
-# done when the PR merges, not when I talk to the agent), logging
+# only `stalled` ones when it is `stalled`), logging
 # them to the recent file. Fast no-op when
 # nothing matches, so the focus hooks stay cheap.
 _notif_drop() {
@@ -193,7 +190,6 @@ _notif_drop() {
       if (m == "path") return $5 == k || index($5, k "/") == 1
       if (m == "ref") return $10 == k
       return key() == k && (m != "arrive" || $7 != "sticky") \
-        && (m != "reply" || $8 != "merge") \
         && (m != "stalled" || $8 == "stalled")
     }'
   awk -F'\t' -v k="$_d_key" -v m="$_d_mode" "$_d_match"'

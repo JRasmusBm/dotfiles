@@ -38,11 +38,6 @@
 #     at the ceiling) ends that w8 once read.
 # Conflicts with dev get no tell: a rebase goes stale as dev moves and
 # each force-push reruns CI, so the agent rebases only when it ships.
-# Checks done, CLEAN, not draft, based on dev, no "do not merge": pings
-# me as `merge` from its cli pane (once per head sha, a key shared with
-# claude-notify's stop ping; not while a merge row is pending there, not
-# when blocked or snoozed): a green PR whose agent sits idle still
-# reaches me.
 # A row under # SHIPPING or # PROD REVIEW gets the ship queue's
 # latest verdict on its PR (`jrb-hook verdict`: open, or among my last
 # 50 merged). Accepted under SHIPPING: `wt merged`, it leaves for PROD
@@ -353,28 +348,6 @@ it closes the PR 7 days later. Move it forward and push, or if it is no longer w
             "$(flow-lead is-it-good) CI is green on PR #$_pr at $_sha: \
 the event your wt w8 --on ci:#$_pr waited on. That w8 is over; carry \
 on."
-        ! grep -qxF "$_wt	merge-ping:$_pr:$_sha" "$_told" 2>/dev/null \
-          || continue
-        # pr list reports mergeStateStatus UNKNOWN until a view computes it.
-        _state="$(timeout 20 gh pr view "$_pr" \
-          --json mergeStateStatus,isDraft,baseRefName,body --jq '
-          if (.isDraft | not) and .mergeStateStatus == "CLEAN"
-            and .baseRefName == "dev"
-            and ((.body // "") | test("do not merge"; "i") | not)
-          then "ready" else "-" end' 2>/dev/null)" || continue
-        _slug="$(basename "$_wt")"
-        if test "$_state" = ready \
-          && case "$_wt" in */.worktrees/?*) true ;; *) false ;; esac \
-          && ! cut -f1 "$_board.snoozed" 2>/dev/null | grep -qxF "$_slug" \
-          && ! cut -f1 "$_board.blocked" 2>/dev/null | grep -qxF "$_slug" \
-          && ! awk -F'\t' -v p="$_wt" '$5 == p && $8 == "merge" { f = 1 }
-            END { exit !f }' "$LOCAL_CONFIG/notifications" 2>/dev/null; then
-          echo "$_wt	merge-ping:$_pr:$_sha" >> "$_told"
-          _pane="$(tmux display-message -p -t "=$_slug:cli" '#{pane_id}' \
-            2>/dev/null)" || _pane=""
-          ( cd "$_wt" && TMUX_PANE="$_pane" NOTIFY_CLASS=merge \
-            notify "Claude: $_slug" "READY TO MERGE #$_pr" )
-        fi
       done
   done
 

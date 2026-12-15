@@ -3,8 +3,7 @@
 # tests/claude-notify-dedupe.sh [BIN] — RAS-21: the Claude Notification
 # hook adds no row its pane already has pending (same class and text),
 # a finish that needs nothing (fyi) goes to the recent list only, and
-# pings READY TO MERGE once per head sha unless the agent asks
-# something. Nothing real is touched: LOCAL_CONFIG and the repo are a
+# a ready PR pings nothing. Nothing real is touched: LOCAL_CONFIG and the repo are a
 # temp dir, and tmux, gh, the toast and the logs are fakes first on
 # PATH. BIN defaults to this checkout's bin/.
 
@@ -48,7 +47,7 @@ say() {
 pr() {
   jq -nc --arg sha "$1" '{number: 5, state: "OPEN", isDraft: false,
     mergeStateStatus: "CLEAN", statusCheckRollup: [], body: "",
-    baseRefName: "dev", headRefOid: $sha}' > "$FAKE/pr"
+    baseRefName: "dev"}' > "$FAKE/pr"
 }
 rows() { awk -F'\t' -v c="$1" '$8 == c' "$_inbox" 2>/dev/null | wc -l \
   | tr -d ' '; }
@@ -136,28 +135,15 @@ say "$(printf '! a\tb')"
 check 'a tab in the line keeps the row whole' \
   'test "$(cut -f4 "$_inbox")" = "asks: run: ! a b"'
 
-echo '# merge once per head sha'
+echo '# a ready PR is silent'
 : > "$_inbox"
 pr aaa
 say 'Done.'
-check 'a green PR pings merge' 'test "$(rows merge)" = 1'
-: > "$_inbox"
-say 'Done.'
-check 'the same sha, row cleared: no second ping' 'test "$(rows merge)" = 0'
+check 'a green PR on dev adds no inbox row' 'test ! -s "$_inbox"'
+check 'no merge-ping key in wt-told' \
+  '! grep -q "merge-ping:" "$LOCAL_CONFIG/wt-told" 2>/dev/null'
 say 'Merge it, or wait for Z?'
-check 'the same sha with a question pings' \
-  'test "$(cut -f4 "$_inbox")" = "READY TO MERGE #5 (asks: Merge it, or wait for Z?)"'
-: > "$_inbox"
-pr bbb
-say 'Done.'
-check 'a new sha pings again' 'test "$(rows merge)" = 1'
-check 'keyed per repo, PR and sha in wt-told' \
-  'grep -c "merge-ping:5:" "$LOCAL_CONFIG/wt-told" | grep -qx 2'
-: > "$_inbox"
-pr ccc
-printf '%s\tmerge-ping:5:ccc\n' "$(pwd -P)" >> "$LOCAL_CONFIG/wt-told"
-say 'Done.'
-check 'a sha wt-pr-watch already pinged: no second ping' \
-  'test "$(rows merge)" = 0'
+check 'a question on a ready PR pings blocked' \
+  'test "$(cut -f4 "$_inbox")" = "asks: Merge it, or wait for Z?"'
 test "$_fail" = 0 || { cat "$_inbox"; cat "$FAKE/calls"; }
 exit "$_fail"
