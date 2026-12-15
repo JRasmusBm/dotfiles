@@ -15,7 +15,10 @@ export TMUX_TMPDIR="$_t/s" LOCAL_CONFIG="$_t/cfg" \
 test -n "${KEEP:-}" || trap 'tmux kill-server 2>/dev/null; kill $_pids 2>/dev/null; rm -rf "$_t"' EXIT
 _pids=''
 _rs="$LOCAL_CONFIG/run-slots"
-mkdir -p "$TMUX_TMPDIR" "$_rs" "$CLAUDE_CONFIG_DIR/sessions"
+mkdir -p "$TMUX_TMPDIR" "$_rs" "$CLAUDE_CONFIG_DIR/sessions" "$_t/bin"
+printf '#!/bin/sh\nexit 1\n' > "$_t/bin/cswap"
+chmod +x "$_t/bin/cswap"
+export PATH="$_t/bin:$PATH"
 
 _pass=0 _fail=0
 _ok() { _pass=$((_pass + 1)); echo "ok   $1"; }
@@ -89,6 +92,17 @@ st = m.State()
 assert st.slots.get(\"w\") == [\"busy\"], st.slots
 m.gate(st), m.screen()
 "'
+
+mkdir -p "$LOCAL_CONFIG/tok-pace"
+printf '{"accounts": [{"number": 1, "usage": {"sevenDay": {"pct": 50}}}]}' \
+  > "$LOCAL_CONFIG/tok-pace/cswap.json"
+printf '{"date": "%s", "at": %s, "sum": {"main": 3e6, "sub": 5e6,
+"places": {"w": 8e6}, "agents": {"builder": {"w": 5e6}}, "chats": {}}}' \
+  "$(date +%F)" "$(date +%s)" > "$LOCAL_CONFIG/tok-pace/burn.json"
+_out="$(_load)"
+_check "tokens: the pool and today's burn, from tok-pace's caches" \
+  'printf "%s\n" "$_out" | grep -q "^tokens   50/100% left, today 0% of " \
+    && printf "%s\n" "$_out" | grep -qx "         8M today: main 3M, agents 5M: builder 5M"'
 
 _check "every line fits 80 columns" \
   'test "$(_load | awk "length > 80" | wc -l)" -eq 0'

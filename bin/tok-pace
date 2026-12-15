@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""tok-pace — does the week's Claude pool last to Friday, what burns it?
+
+  tok-pace            the lines `load` shows: the pool, today's burn,
+                      then what to act on
+  tok-pace --ping     "yes|no <msg>": yes when the pool runs out before
+                      Friday 18:00 at this week's pace (cswap-auto)
+  tok-pace --refresh  update the caches now (cswap-auto, every tick)
+
+Pool = the 7d windows of enabled cswap accounts (`cswap list --json`).
+Time counts in work hours only, Mon-Fri 08:00-18:00: the pace is the
+pool used / work hours since its windows opened; the budget is the
+pool left at today's start / workdays left through Friday 18:00.
+Today's use = each account's 7d % now minus at the day's first refresh
+(a reset window counts from 0), disabled accounts apart.
+
+Today's tokens: the transcripts under $CLAUDE_CONFIG_DIR/projects,
+weighed as tok-top weighs them, main threads apart from subagents (by
+agent type, from their .meta.json), each file read on from where the
+last refresh stopped. Refresh is cheap; `load` reads the caches only
+and starts one in the background when they are a minute old.
+
+Caches in $LOCAL_CONFIG/tok-pace/ (default ~/.config/jrasmusbm).
+"""
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+DIR = os.path.join(os.environ.get('LOCAL_CONFIG') or os.path.expanduser(
+    '~/.config/jrasmusbm'), 'tok-pace')
+CLAUDE = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser(
+    '~/.claude')
+WORK = (8, 18)
+FRESH = 60
+W = 80
+HEAVY_M, HEAVY_K = 8, 140
+
+
+def module(name):
+    loader = importlib.machinery.SourceFileLoader(
+        name.replace('-', '_'), os.path.join(BIN, name))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    m = importlib.util.module_from_spec(spec)
+    loader.exec_module(m)
+    return m
+
+
+tt = module('tok-top')
+
+
+def now():
+    return float(os.environ.get('TOK_PACE_NOW') or time.time())
+
+
+def midnight(t):
+    return datetime.fromtimestamp(t).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+
+
+def days(t):
+    """Each workday's (start, end) from t's day on."""
+    d = midnight(t)
+    while True:
+        if d.weekday() < 5:
+            yield (d.replace(hour=WORK[0]).timestamp(),
+                   d.replace(hour=WORK[1]).timestamp())
+        d += timedelta(days=1)
+
+
+def work(a, b):
+    """Work hours between a and b."""
+    h = 0.0
+    for s, e in days(a):
+        if s >= b:
+            return h
+        h += max(0, min(b, e) - max(a, s)) / 3600
+
+
+def after(t, hours):
+    """When `hours` work hours from t have passed."""
+    for s, e in days(t):
+        s = max(s, t)
+        if e > s:
+            if hours <= (e - s) / 3600:
+                return s + hours * 3600
+            hours -= (e - s) / 3600
+
+
+def friday(t):
+    """The next Friday 18:00 after t."""
+    d = midnight(t) + timedelta(days=(4 - midnight(t).weekday()) % 7)
+    d = d.replace(hour=WORK[1])
+    return (d if d.timestamp() > t else d + timedelta(days=7)).timestamp()
+
+
+def clock(t):
+    return datetime.fromtimestamp(t).strftime('%a %H:%M')
+
+
+def path(name):
+    return os.path.join(DIR, name)
+
+
+def get(name):
+    try:
+        with open(path(name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def put(name, data):
+    os.makedirs(DIR, exist_ok=True)
+    tmp = path(name) + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(data, f)
+    os.replace(tmp, path(name))
+
+
+def accounts(j):
+    """[{n, name, off, pct, start}] from `cswap list --json`."""
+    out = []
+    for a in (j or {}).get('accounts', []):
+        u = (a.get('usage') or {}).get('sevenDay') or {}
+        try:
+            start = datetime.fromisoformat(u['resetsAt']).timestamp() \
+                - 7 * 86400
+        except (KeyError, ValueError, TypeError):
+            start = None
+        out.append(dict(n=str(a.get('number')),
+                        name=a.get('alias') or (a.get('email') or '?')
+                        .split('@')[0],
+                        off=bool(a.get('disabled')),
+                        pct=float(u.get('pct') or 0), start=start))
+    return out
+
+
+def rose(a, day):
+    """An account's 7d % used today (a reset window counts from 0)."""
+    s = (day or {}).get('start', {}).get(a['n'])
+    if s is None:
+        return 0.0
+    return a['pct'] - s if a['pct'] >= s else a['pct']
+
+
+def pool(j, day, t=None):
+    """The enabled accounts' pool: left, today, budget/day, run-out."""
+    t = t or now()
+    accts = accounts(j)
+    on = [a for a in accts if not a['off']]
+    if not on:
+        return None
+    fri = friday(t)
+    left = sum(100 - a['pct'] for a in on)
+    used = sum(a['pct'] for a in on)
+    today = sum(rose(a, day) for a in on)
+    wd = work(midnight(t).timestamp(), fri) / (WORK[1] - WORK[0])
+    opened = min((a['start'] for a in on if a['start']), default=t)
+    h = work(opened, t)
+    out = after(t, left / (used / h)) if h >= 1 and used > 0 else None
+    return dict(n=len(on), left=left, today=today, fri=fri, out=out,
+                budget=(left + today) / wd if wd else left,
+                off=[(a['name'], rose(a, day)) for a in accts
+                     if a['off'] and rose(a, day) > 0])
+
+
+def early(p):
+    return bool(p['out'] and p['out'] < p['fri'])
+
+
+def ping(p):
+    if not p:
+        return None
+    pace = (f"Run out {clock(p['out'])} at this pace"
+            if p['out'] else 'No pace yet')
+    return (f"{'yes' if early(p) else 'no'} {pace}; {p['budget']:.0f}% a "
+            f"workday lasts to {clock(p['fri'])}.")
+
+
+def cswap():
+    r = subprocess.run(['cswap', 'list', '--json'], capture_output=True,
+                       text=True, timeout=60)
+    return json.loads(r.stdout)
+
+
+def snap(j, t):
+    """The day's first 7d % per account: today's use counts from it."""
+    d = get('day.json') or {}
+    today = midnight(t).strftime('%F')
+    if d.get('date') != today:
+        d = dict(date=today, start={})
+    for a in accounts(j):
+        d['start'].setdefault(a['n'], a['pct'])
+    put('day.json', d)
+
+
+def entry(f):
+    sub = '/subagents/' in f
+    e = dict(off=0, last=[], w=0.0, turns=0, ctx=0, sub=sub, type=None)
+    if sub:
+        parent = f.split('/subagents/')[0]
+        e['sid'] = os.path.basename(parent)
+        try:
+            with open(f[:-len('.jsonl')] + '.meta.json') as m:
+                e['type'] = json.load(m).get('agentType') or '?'
+        except (OSError, ValueError):
+            e['type'] = '?'
+        main = parent + '.jsonl'
+        e['cwd'] = tt.first_cwd(main if os.path.exists(main) else f)
+    else:
+        e['sid'] = os.path.basename(f)[:-len('.jsonl')]
+        e['cwd'] = tt.first_cwd(f)
+    return e
+
+
+def read_on(f, e, lo):
+    """Add f's turns since the last read to e (tok-top's weights)."""
+    with open(f, 'rb') as fh:
+        fh.seek(e['off'])
+        data = fh.read()
+    end = data.rfind(b'\n') + 1
+    e['off'] += end
+    for line in data[:end].decode('utf-8', 'replace').splitlines():
+        if '"usage"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        m = d.get('message') or {}
+        u = m.get('usage')
+        if d.get('type') != 'assistant' or not u:
+            continue
+        mid = m.get('id') or d.get('requestId')
+        if mid in e['last']:
+            continue
+        e['last'] = (e['last'] + [mid])[-8:]
+        try:
+            t = datetime.fromisoformat(
+                d['timestamp'].replace('Z', '+00:00')).timestamp()
+        except (KeyError, ValueError):
+            continue
+        if t < lo:
+            continue
+        e['w'] += sum((u.get(k) or 0) * v for k, v in tt.W.items())
+        e['turns'] += 1
+        e['ctx'] += sum(u.get(k) or 0 for k in (
+            'input_tokens', 'cache_read_input_tokens',
+            'cache_creation_input_tokens'))
+
+
+def scan(t):
+    """Today's transcripts, read on from the last scan's offsets."""
+    lo = midnight(t)
+    c = get('burn.json') or {}
+    if c.get('date') != lo.strftime('%F'):
+        c = dict(date=lo.strftime('%F'), files={})
+    files = c['files']
+    root = os.path.join(CLAUDE, 'projects')
+    for f in glob.glob(root + '/*/*.jsonl') + glob.glob(
+            root + '/*/*/subagents/agent-*.jsonl'):
+        try:
+            st = os.stat(f)
+        except OSError:
+            continue
+        if st.st_mtime < lo.timestamp():
+            continue
+        e = files.get(f)
+        if e and e['off'] == st.st_size:
+            continue
+        if not e or e['off'] > st.st_size:
+            e = files[f] = entry(f)
+        read_on(f, e, lo.timestamp())
+    c['at'] = t
+    c['sum'] = summary(files)
+    put('burn.json', c)
+
+
+def summary(files):
+    s = dict(main=0.0, sub=0.0, places={}, agents={}, chats={})
+    for e in files.values():
+        if not e['turns']:
+            continue
+        place = tt.place_of(e['cwd'] or '')[0]
+        s['places'][place] = s['places'].get(place, 0) + e['w']
+        if e['sub']:
+            s['sub'] += e['w']
+            a = s['agents'].setdefault(e['type'], {})
+            a[place] = a.get(place, 0) + e['w']
+        else:
+            s['main'] += e['w']
+            s['chats'][e['sid']] = dict(w=e['w'], turns=e['turns'],
+                                        ctx=e['ctx'], place=place)
+    return s
+
+
+def locked():
+    try:
+        return time.time() - os.path.getmtime(path('lock')) < 300
+    except OSError:
+        return False
+
+
+def lock():
+    if locked():
+        return False
+    os.makedirs(DIR, exist_ok=True)
+    with open(path('lock'), 'w') as f:
+        f.write(str(os.getpid()))
+    return True
+
+
+def refresh():
+    if not lock():
+        return
+    try:
+        t = now()
+        try:
+            j = cswap()
+            put('cswap.json', j)
+            snap(j, t)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        scan(t)
+    finally:
+        os.remove(path('lock'))
+
+
+def read():
+    """(pool, today's burn summary) from the caches, a refresh started
+    in the background when they are stale."""
+    t = now()
+    b = get('burn.json') or {}
+    if t - (b.get('at') or 0) > FRESH and not locked():
+        subprocess.Popen([os.path.join(BIN, 'tok-pace'), '--refresh'],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    today = midnight(t).strftime('%F')
+    day = get('day.json')
+    return (pool(get('cswap.json'), day if (day or {}).get('date') == today
+                 else None, t),
+            b.get('sum') if b.get('date') == today else None)
+
+
+def short(place):
+    m = re.match(r'[a-z]+-\d+', place)
+    return m.group(0) if m else place[:24]
+
+
+def M(w):
+    return f'{w / 1e6:.0f}M'
+
+
+def fit(s, n=W):
+    return s if len(s) <= n else s[:n - 1] + '…'
+
+
+def ranked(d, n):
+    return sorted(d.items(), key=lambda x: -x[1])[:n]
+
+
+def section(p, b):
+    """load's tokens lines: the pool, today's burn, where it goes."""
+    out = []
+    if p:
+        when = (f"runs out {clock(p['out'])}" if early(p)
+                else f"lasts past {clock(p['fri'])}" if p['out']
+                else 'no pace yet')
+        out.append(fit(f"tokens   {p['left']:.0f}/{p['n'] * 100}% left, "
+                       f"today {p['today']:.0f}% of {p['budget']:.0f}%/day,"
+                       f" {when}"))
+    if b:
+        types = {k: sum(v.values()) for k, v in b['agents'].items()}
+        head = 'tokens  ' if not out else '        '
+        out.append(fit(f"{head} {M(b['main'] + b['sub'])} today: main "
+                       f"{M(b['main'])}, agents {M(b['sub'])}: "
+                       + ', '.join(f"{k.split('-')[0]} {M(v)}"
+                                   for k, v in ranked(types, 3))))
+        out.append(fit('         top: ' + ', '.join(
+            f'{short(k)} {M(v)}' for k, v in ranked(b['places'], 4))))
+    return out
+
+
+def act(p, b, live=None):
+    """What to do about the burn, each with its command: over budget
+    (or pace) → the agent type burning most; a live chat (live: {sid:
+    tmux session}) heavy today with a big context; a disabled account
+    still gaining use."""
+    out = []
+    if p and b and b['agents'] and (p['today'] > p['budget'] or early(p)):
+        types = {k: sum(v.values()) for k, v in b['agents'].items()}
+        ty, w = ranked(types, 1)[0]
+        where = ranked(b['agents'][ty], 1)[0][0]
+        why = (f"today {p['today']:.0f}% of {p['budget']:.0f}%/day"
+               if p['today'] > p['budget']
+               else f"runs out {clock(p['out'])}")
+        over = 'budget' if p['today'] > p['budget'] else 'pace'
+        out.append(fit(f'over {over}, {why}: {ty} agents {M(w)}, most in '
+                       f'{short(where)}', W - 2))
+        out.append(f'  → tok-runs --type {ty} --since today --runs')
+    for sid, s in sorted((b or {}).get('chats', {}).items(),
+                         key=lambda x: -x[1]['w']):
+        k = s['ctx'] / s['turns'] / 1e3
+        if sid in (live or {}) and s['w'] >= HEAVY_M * 1e6 and k >= HEAVY_K:
+            out.append(fit(f"heavy chat {live[sid]}: {M(s['w'])} today, "
+                           f"{k:.0f}k ctx → /clear or close: wt open "
+                           f"{s['place']}", W - 2))
+    for name, d in (p or {}).get('off', []):
+        out.append(fit(f'{name} disabled yet +{d:.0f}% today: chats still '
+                       f'logged in on it → restart them', W - 2))
+    return out
+
+
+def main(a):
+    if a == ['--refresh']:
+        refresh()
+        return 0
+    if a == ['--ping']:
+        refresh()
+        msg = ping(pool(get('cswap.json'), get('day.json')))
+        if not msg:
+            return 1
+        print(msg)
+        return 0
+    if a:
+        print(__doc__, file=sys.stderr)
+        return 2
+    refresh()
+    p, b = read()
+    print('\n'.join(section(p, b) + [f'  {x}' for x in act(p, b)]))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

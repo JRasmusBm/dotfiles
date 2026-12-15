@@ -7,10 +7,16 @@
                   slots, then every holder (busy, starting) by
                   worktree, how long it has held it, its CPU and RAM;
                   memory; the worktrees using the Mac most; the
-                  queue; the pool; then act: only what I can act on,
-                  each with its command (blocked starts, a long-queued
-                  item and why, idle chats' RAM, a prompt with text
-                  typed, held tells), nothing when nothing; -w: every 2 s
+                  queue; the pool; tokens (tok-pace): the week's
+                  account pool left, today's use against its per-
+                  workday budget, when it runs out; today's tokens,
+                  main threads vs agents by type, the top places;
+                  then act: only what I can act on, each with its
+                  command (blocked starts, a long-queued item and
+                  why, idle chats' RAM, a prompt with text typed,
+                  held tells, burning over budget or pace, a heavy
+                  live chat, a disabled account still used), nothing
+                  when nothing; -w: every 2 s
   load [SLOT|FILTER...] | consumer
                   piped (or --refs): the units' refs, as `wt ls`
                   piped, for `wls`/`wd`: a SLOT word is `slot:SLOT`,
@@ -52,6 +58,7 @@ def module(name):
 
 rs = module('run-slot')
 wq = module('wt-quiet')
+tp = module('tok-pace')
 
 
 def bg(*cmd):
@@ -399,7 +406,7 @@ def pool(p):
 STALE = 120
 
 
-def act(st):
+def act(st, tk=(None, None)):
     """Only what I can do something about, each with its command."""
     room = st.room
     lines = []
@@ -430,14 +437,17 @@ def act(st):
         cats = sorted(n, key=lambda k: -n[k])
         lines.append(fit('held: ' + ', '.join(f'{n[k]} {k}' for k in cats)
                          + f' \u2192 wt quiet send {",".join(cats)}', W - 2))
+    lines += tp.act(*tk, {s.get('sessionId'): name(s) for s in st.sessions})
     return ['act', *(f'  {ln}' for ln in lines)] if lines else []
 
 
 def screen():
     pp = bg(os.path.join(BIN, 'pool'), 'ls')
     st = State()
+    tk = tp.read()
     return '\n'.join([gate(st), *slots(st), *memory(st), *top(st),
-                      *queue(st), *pool(pp), *act(st)])
+                      *queue(st), *pool(pp), *tp.section(*tk),
+                      *act(st, tk)])
 
 
 def refs(args):
