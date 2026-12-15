@@ -16,7 +16,8 @@
                   why, idle chats' RAM, a prompt with text typed,
                   held tells, burning over budget or pace, a heavy
                   live chat, a disabled account still used), nothing
-                  when nothing; -w: every 2 s
+                  when nothing; -w: every 2 s; on a terminal each
+                  section's first line bold soft yellow
   load [SLOT|FILTER...] | consumer
                   piped (or --refs): the units' refs, as `wt ls`
                   piped, for `wls`/`wd`: a SLOT word is `slot:SLOT`,
@@ -441,14 +442,25 @@ def act(st, tk=(None, None)):
     return ['act', *(f'  {ln}' for ln in lines)] if lines else []
 
 
+SUMMARY = "1;38;5;221"  # bold soft yellow: each section's first row
+
+
+def paint(s, sgr):
+    """s in SGR code sgr on a terminal (not NO_COLOR), else as is."""
+    if not sgr or not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+        return s
+    return f"\033[{sgr}m{s}\033[0m"
+
+
 def screen():
     pp = bg(os.path.join(BIN, 'pool'), 'ls')
     rp = tp.kick()
     st = State()
     tk = tp.read(rp)
-    return '\n'.join([gate(st), *slots(st), *memory(st), *top(st),
-                      *queue(st), *pool(pp), *tp.section(*tk),
-                      *act(st, tk)])
+    secs = [[gate(st)], slots(st), memory(st), top(st), queue(st),
+            pool(pp), tp.section(*tk), act(st, tk)]
+    return '\n'.join(paint(ln, '' if i else SUMMARY)
+                     for sec in secs for i, ln in enumerate(sec))
 
 
 def refs(args):
