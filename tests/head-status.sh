@@ -116,7 +116,8 @@ chmod +x "$FAKE/bin/gh"
 cd "$_h" || exit 1
 head-status > "$_t/out" 2> "$_t/err"
 cat "$_t/out"
-grp() { awk -v g="$1" '/^[A-Z]/ { on = index($0, g) == 1 } on' "$_t/out"; }
+head-status all > "$_t/cards" 2>&1
+grp() { grep "^## [A-Z0-9-]* $1: " "$_t/cards"; }
 check 'one gh call' 'test "$(grep -c "api graphql" "$FAKE/calls")" = 1'
 touch "$FAKE/open-only"
 head-status > "$_t/out2" 2>&1
@@ -125,8 +126,6 @@ check 'closed PRs are kept: a run gh gives only open ones says the same' \
   'cmp -s "$_t/out" "$_t/out2"'
 check 'ABC-3 waits on the ship word (pending status is no running CI)' \
   'grp "WAITING ON YOU" | grep -q "ABC-3 .*#3 .*green ship word?"'
-check 'ABC-3 line says what it does' \
-  'grp "WAITING ON YOU" | grep -q "the ready one"'
 check 'snoozed under SHIPPING: its ship date' \
   'grp SHIPPING | grep -q "ABC-10 .*ships 2099-01-02T08:00"'
 check 'ABC-5 on the board in PROD REVIEW' \
@@ -135,14 +134,48 @@ check 'ABC-6: IN PROGRESS from its board row, no stall of its agent' \
   'grp "IN PROGRESS" | grep -q "ABC-6 .*no PR" && ! grep -q stalled "$_t/out"'
 check 'merged, in neither rp nor ra: SHIPPING' \
   'grp SHIPPING | grep -q "ABC-8 .*merged, deploying"'
-check 'no STALLED group, no REPORTS' '! grep -q "^STALLED\|^REPORTS" "$_t/out"'
-check 'header counts on head and not' \
-  'head -1 "$_t/out" | grep -q "0 on head, [0-9]* not$"'
+check 'header: head not moved, nothing landed' \
+  'head -1 "$_t/out" | grep -q "^abc-1-head: not moved yet; 0 ready to try"'
 check 'ABC-9 on the board in TO ANNOUNCE' \
   'grp "TO ANNOUNCE" | grep -q "ABC-9 .*#9"'
 check 'wt done child is gone' '! grep -q ABC-7 "$_t/out"'
 check 'no ORPHANS, no JUDGMENT DUE, no no-child rows' \
   '! grep -q "^ORPHANS\|^JUDGMENT\|no child" "$_t/out"'
+
+# ABC-3's tip landed: ready to try; ABC-6's moved since it landed.
+for s in abc-3-ready abc-6-hung; do
+  mv "$_r/.worktrees/$s" "$_t/$s"
+  git -C "$_r" worktree add -q -b "feat/me/$s" "$_r/.worktrees/$s" main
+  cp -R "$_t/$s/.jrb" "$_r/.worktrees/$s/"
+done
+_lf="$XDG_CACHE_HOME/head-status/app/.landed-abc-1-head.json"
+mkdir -p "${_lf%/*}"
+printf '{"abc-3-ready":{"tip":"%s"},"abc-6-hung":{"tip":"0123"}}' \
+  "$(git -C "$_r/.worktrees/abc-3-ready" rev-parse HEAD)" > "$_lf"
+_ht="$(git -C "$_h" rev-parse HEAD)"
+git -C "$_h" update-ref refs/heads/feat/me/abc-1-head HEAD~
+git -C "$_h" update-ref -m 'head-status autoland' \
+  refs/heads/feat/me/abc-1-head \
+  "$_ht"
+head-status > "$_t/ready" 2>&1
+head-status -a > "$_t/every" 2>&1
+check 'header: when head moved, how many ready and more' \
+  'head -1 "$_t/ready" | grep -q \
+   "^abc-1-head: moved 0m ago (autoland); 1 ready to try, 1 more on head (-a)$"'
+check 'ready: ABC-3 only, what it does' \
+  'test "$(sed 1d "$_t/ready" | grep -c "^ [A-Z]")" = 1 &&
+   grep -q "^ ABC-3 .*the ready one" "$_t/ready"'
+check '-a: ABC-6 too, marked moved' \
+  'grep -q "^ ABC-6 .*\[moved\]" "$_t/every" &&
+   grep -q "^ ABC-3 " "$_t/every" &&
+   ! head -1 "$_t/every" | grep -q "(-a)"'
+rm "$_lf"
+for s in abc-3-ready abc-6-hung; do
+  git -C "$_r" worktree remove --force "$_r/.worktrees/$s"
+  git -C "$_r" branch -q -D "feat/me/$s"
+  mv "$_t/$s" "$_r/.worktrees/$s"
+done
+
 head-status abc-11 > "$_t/lost" 2>&1
 check 'a subject without its ticket takes it from its PR title' \
   'grep -q "^## ABC-11: no live child; 1 head commits" "$_t/lost"'
@@ -155,7 +188,7 @@ head-status abc-3 > "$_t/card" 2>&1
 check 'card header from the doc' \
   'grep -q "What: shows a ready thing" "$_t/card"'
 check 'card shows the PR and CI' 'grep -q "PR #3 open draft, green" "$_t/card"'
-check 'no overview without --full' '! grep -q "^SHIPPING" "$_t/card"'
+check 'no overview without --full' '! grep -q "ready to try" "$_t/card"'
 head-status 3 > "$_t/amb" 2>&1 && _rc=0 || _rc=$?
 check 'bare 3 is ambiguous, naming both' \
   'test "$_rc" != 0 && grep -q "ABC-3" "$_t/amb" && grep -q "XYZ-3" "$_t/amb"'
@@ -176,14 +209,14 @@ mkdir -p "$_r/.worktrees/xyz-3-key"
 printf 'xyz-3-key\n' >> "$_w/app.children"
 head-status --full abc-5 > "$_t/full" 2>&1
 check '--full prints overview and cards' \
-  'grep -q "^SHIPPING" "$_t/full" && grep -q "^## ABC-5" "$_t/full"'
+  'grep -q "ready to try" "$_t/full" && grep -q "^## ABC-5" "$_t/full"'
 (cd "$_h" && head-status --full all) > "$_t/all" 2>&1
 _ov="$(awk '/^## /{exit} {print}' "$_t/all")"
-check 'all: a card per overview child, in overview order' \
-  'test "$(grep "^## " "$_t/all" | cut -d" " -f2 | tr "\n" " ")" = \
-   "$(printf "%s\n" "$_ov" | grep -oE "\b[A-Z]+-[0-9]+\b" |
-      awk "!s[\$0]++" | while read -r x; do
-        grep -q "^## $x " "$_t/all" && printf "%s " "$x"; done)"'
+check 'all: a card per child, the overview'"'"'s in its order' \
+  'test "$(grep "^## " "$_t/all" | cut -d" " -f2 | while read -r x; do
+        printf "%s\n" "$_ov" | grep -q "^ $x " && printf "%s " "$x"; done)" = \
+   "$(printf "%s\n" "$_ov" | grep -oE "^ [A-Z]+-[0-9]+" | tr -d " " |
+      tr "\n" " ")" && test "$(grep -c "^## " "$_t/all")" -gt 5'
 others() { awk '/^## / { t = $2; next } t { s = $0
   while (match(s, /[A-Z]+-[0-9]+/)) { x = substr(s, RSTART, RLENGTH)
     if (x != t) print x; s = substr(s, RSTART + RLENGTH) } }' "$1"; }

@@ -80,7 +80,8 @@ _was="$(tip)"
 land
 check 'an unmoved child: nothing moves' 'test "$(tip)" = "$_was"'
 (cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
-check 'the overview counts it on head' 'head -1 "$_t/ov" | grep -q "1 on head, 0 not"'
+check 'the overview: head moved by autoland, it is ready to try' \
+  'head -1 "$_t/ov" | grep -q "moved 0m ago (autoland); 1 ready to try, 0 more"'
 
 child abc-3-beta b.txt 'beta' 'wip: no ticket in this subject'
 land
@@ -103,10 +104,9 @@ _was="$(tip)"
 _g="$_r/.worktrees/abc-4-gamma"
 land
 land
-(cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
+(cd "$_h" && head-status abc-4) > "$_t/ov" 2>/dev/null
 check 'a conflict leaves head and the child off it' \
-  'test "$(tip)" = "$_was" && grep -A3 "^NOT ON HEAD" "$_t/ov" |
-   grep -q "ABC-4 .*conflict in .*: a.txt"'
+  'test "$(tip)" = "$_was" && grep -q "conflict in .*: a.txt" "$_t/ov"'
 check 'it wakes nobody: no ping, no tell' \
   'test "$(lines notify)" = 0 && test "$(lines tell)" = 0'
 _j="$XDG_CACHE_HOME/head-status/app/.landed-abc-1-head.json"
@@ -206,7 +206,7 @@ child abc-22-kappa a.txt 'kappa' 'feat(kappa): rewrite a too (ABC-22)'
 (cd "$_r/.worktrees/abc-20-head" && head-status) > "$_t/ov" 2>/dev/null
 check 'a run overlapping one that lands keeps it counted on head' \
   'test "$(cat "$_r/.worktrees/abc-20-head/a.txt")" = iota &&
-   head -1 "$_t/ov" | grep -q "1 on head, 1 not$"'
+   head -1 "$_t/ov" | grep -q "1 ready to try, 0 more on head$"'
 printf 'abc-1-head\n' > "$LOCAL_CONFIG/worktrees/app.head"
 cp "$_t/children" "$LOCAL_CONFIG/worktrees/app.children"
 

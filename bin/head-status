@@ -5,11 +5,14 @@ routes through it. Children are units like any other (their pings,
 asks and stalls are his inbox's, on their own rows); code alone moves
 head.
 
-  head-status                    grouped overview of this head (run in
+  head-status                    what on head is ready to try (run in
                                  the head's worktree or a child's; `.`
                                  is the same)
+  head-status -a|--all           that, plus the children on head whose
+                                 tip moved since it landed, or whose
+                                 agent is working
   head-status <sel>[,<sel>...]   a card per matching child, batched
-  head-status --full <sel>...    the overview, then those cards
+  head-status --full <sel>...    the overview (as -a), then those cards
   head-status --refs [<sel>...]  the matching children (default all)
                                  as `wt ls` refs, one per line, for wd
                                  (a child with no unit: stderr)
@@ -39,8 +42,8 @@ head.
                                  blames it. A conflict still there
                                  leaves that child out, wakes nobody
                                  and pings nobody: it is recorded
-                                 (commit, files, head's tip) for the
-                                 overview's NOT ON HEAD, `wls
+                                 (commit, files, head's tip) for its
+                                 card, `wls
                                  land.state:conflict` and `head-status
                                  note`, which hands the child's agent
                                  how to resolve it (with rerere) at
@@ -111,15 +114,18 @@ Selectors, comma-joined or as separate args, mean "any of":
   touches:<file>   children with a head commit touching a path that
                    contains <file>
 
-Overview: a header counting children on head and not, then groups in
-order: WAITING ON YOU (OWNER REVIEW, NEEDS FOCUS), then the board
-sections SHIPPING, IN PROGRESS (STALLED too), PROD REVIEW, TO
-ANNOUNCE, BLOCKED, SNOOZED, PAUSED; NOT ON HEAD, each child autoland
-couldn't land and why; then IN BASE, STILL ON HEAD (commits base has,
-with the restack's state); HOOK FIXES ON HEAD; NOT PUSHED while
-origin's head is behind head's tip. One line per child: ticket, PR,
-state (PR and CI, on head or not), time since it moved, what it
-does. A child stays listed until `wt done`/`wt cancel`.
+Overview: a header with when autoland or restack last moved head
+(its branch reflog), how many children are ready to try and how many
+more are on head, then how many of my worktrees in the repo are not
+on head (neither the head nor a landed child) with the `wls` filter
+that lists them. Then one line per child ready to try: its current
+tip landed, its agent not working, not live yet (no merged PR, not
+PROD REVIEW or TO ANNOUNCE): ticket, PR, time since it moved, its
+board/PR state, what it does. -a adds the other children with a
+landing on head, the reason in brackets: working, moved (its tip
+moved since it landed), conflict, live. Then, when there are any: IN BASE,
+STILL ON HEAD (commits base has, with the restack's state); HOOK
+FIXES ON HEAD; NOT PUSHED while origin's head is behind head's tip.
 
 Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.head (the repo's
 one head) and <repo>.children (its children, one slug each), the
@@ -164,7 +170,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import time
 from datetime import datetime, timedelta
 
@@ -187,7 +192,6 @@ SEL_GROUPS.update({'on-me': 'WAITING ON YOU', 'ip': 'IN PROGRESS',
                    'owner-review': 'WAITING ON YOU',
                    'rd': 'WAITING ON YOU', 'rp': 'PROD REVIEW',
                    'ra': 'TO ANNOUNCE', 'rb': 'BLOCKED', 'sz': 'SNOOZED'})
-FOLDS = {'IN PROGRESS', 'BLOCKED', 'SNOOZED'}
 
 
 def sh(*cmd, cwd=None, stdin=None, env=None):
@@ -746,6 +750,7 @@ def collect():
         since = head_since(hpath, base)
         gfut = ex.submit(git_state, hpath, base, repo, head)
         pfut = ex.submit(prs, root, since)
+        wfut = ex.submit(sh, 'wt', 'ls', f'repo:{repo}', '--tsv')
         bd = board(repo)
         reg = side(repo, 'registry')
         w8s, nfs = side(repo, 'waiting'), side(repo, 'needsfocus')
@@ -786,24 +791,29 @@ def collect():
     for t, c in chs.items():
         c['pr'] = bypr.get(t)
         c['group'], c['state'], c['for'] = judge(c)
+    units = {os.path.basename(f[10]): f for f in (
+        ln.split('\t') for ln in wfut.result().splitlines())
+        if len(f) > 10 and f[10] != '-'}
+    on = {c['slug'] for c in chs.values() if c['landed'].get('on')}
+    for c in chs.values():
+        c['status'] = units.get(c['slug'], [''])[0]
+    branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
     return {'repo': repo, 'head': head, 'base': base, 'commits': commits,
-            'chs': chs,
+            'chs': chs, 'hpath': hpath, 'branch': branch,
+            'off': len([s for s, f in units.items() if s not in on
+                        and f[6] != 'HEAD']) if units else None,
             'ended': {t: (os.path.join(root, '.worktrees', s), how)
                       for t, (s, how) in ended.items() if t not in chs},
             'inbase': sum(c['inbase'] for c in commits),
             'folds': sum(bool(c.get('fold')) for c in commits),
             'tip': sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip(),
             'mark': read(cache_path(repo, f'.restack-{head}')),
-            'unpushed': owed_push(hpath, sh(
-                'git', '-C', hpath, 'branch', '--show-current').strip()),
-            'pushmark': read(cache_path(repo, f'.push-{head}')),
-            'tickets': len([t for t in bytk if t])}
+            'unpushed': owed_push(hpath, branch),
+            'pushmark': read(cache_path(repo, f'.push-{head}'))}
 
 
 WIDTH = max(80, min(160, os.get_terminal_size(sys.stdout.fileno()).columns
                      if sys.stdout.isatty() else 120))
-# Overview folds these into one wrapped line per kind; cards list them.
-PARKED = re.compile(r'^(blocked|snoozed|w8)\b')
 
 
 def cut(s, n=None):
@@ -811,35 +821,20 @@ def cut(s, n=None):
     return s if len(s) <= n else s[:n - 1] + '…'
 
 
-def row(c):
+def row(c, mark=''):
     pr = f'#{c["pr"]["number"]}' if c['pr'] else '-'
     state = re.sub(r'^#\d+\s*', '', c['state'])
+    state = re.sub(r', not on head: .*', '', state)
+    state = state if mark in ('', state) else f'[{mark}] {state}'
     return cut(f' {c["ticket"]:<9} {pr:<6} {ago(c["for"]):>4}  {state}'
                f'  · {defang(what_of(c), c["ticket"])}')
 
 
-def layout(st):
-    """(group, rows, parked {kind: [ticket]}) in overview order."""
-    out = []
-    for g in GROUPS:
-        rows = sorted((c for c in st['chs'].values() if c['group'] == g),
-                      key=lambda c: -(c['for'] or 0))
-        parked = {}
-        for c in [c for c in rows if g in FOLDS
-                  and PARKED.match(c['state'])]:
-            parked.setdefault(PARKED.match(c['state']).group(1),
-                              []).append(c['ticket'])
-            rows.remove(c)
-        for k in parked:
-            parked[k].sort()
-        out.append((g, rows, parked))
-    return out
-
-
 def order(st):
-    return [t for _, rows, parked in layout(st)
-            for t in [c['ticket'] for c in rows]
-            + [t for ts in parked.values() for t in ts]]
+    """Tickets by group, then most recently moved first."""
+    return [c['ticket'] for c in sorted(
+        st['chs'].values(),
+        key=lambda c: (GROUPS.index(c['group']), -(c['for'] or 0)))]
 
 
 def defang(text, own=None):
@@ -849,28 +844,52 @@ def defang(text, own=None):
                       else m.group(0).split('-')[1], text)
 
 
-def overview(st):
+LIVE = ('PROD REVIEW', 'TO ANNOUNCE')
+
+
+def stale_on(c):
+    """Why a child on head is not ready to try, or '': its agent is
+    working, its tip moved since it landed, or it is live already."""
+    if c['group'] in LIVE or c['pr'] and c['pr']['state'] == 'MERGED':
+        return 'live'
+    if c['status'] == 'working':
+        return 'working'
+    if not c['landed'].get('on'):
+        return 'conflict' if c['landed'].get('why') else 'moved'
+    return ''
+
+
+def moved_at(st):
+    """(seconds, step) of the last autoland or restack that moved
+    head, from its branch's reflog; None when there is none."""
+    for ln in sh('git', '-C', st['hpath'], 'log', '-g', '-n', '200',
+                 '--date=unix', '--format=%gd%x09%gs',
+                 f'refs/heads/{st["branch"]}').splitlines():
+        at, _, why = ln.partition('\t')
+        m = re.search(r'@\{(\d+)\}$', at)
+        if m and why.startswith('head-status'):
+            return int(m.group(1)), why[11:].strip(': ').split()[0]
+    return None
+
+
+def overview(st, every=False):
     chs = st['chs']
-    on = sum(bool(c['landed'].get('on')) for c in chs.values())
-    print(f'{st["head"]}: {len(st["commits"])} commits on {st["base"]}, '
-          f'{st["tickets"]} tickets, {len(chs)} live children, {on} on '
-          f'head, {len(chs) - on} not')
-    for g, rows, parked in layout(st):
-        if not rows and not parked:
-            continue
-        print(g)
-        for c in rows:
-            print(row(c))
-        for k, ts in parked.items():
-            print(textwrap.fill(' '.join(ts), WIDTH,
-                                initial_indent=f' {k} ({len(ts)}): ',
-                                subsequent_indent='   '))
-    off = sorted((c for c in chs.values() if c['landed'].get('why')),
-                 key=lambda c: c['ticket'])
-    if off:
-        print('NOT ON HEAD')
-        for c in off:
-            print(cut(f' {c["ticket"]:<9} {c["landed"]["why"]}'))
+    ready = [c for c in chs.values() if not stale_on(c)]
+    more = [c for c in chs.values() if stale_on(c)
+            and (c['landed'].get('on') or c['landed'].get('was'))]
+    mv = moved_at(st)
+    when = f'moved {ago(NOW - mv[0])} ago ({mv[1]})' if mv \
+        else 'not moved yet'
+    print(cut(f'{st["head"]}: {when}; {len(ready)} ready to try, '
+              f'{len(more)} more on head'
+              + ('' if every or not more else ' (-a)')))
+    if st['off'] is not None:
+        print(cut(f'{st["off"]} of my {st["repo"]} worktrees not on head: '
+                  f'wls repo:{st["repo"]} -board:head \'-land.state:^on$\''))
+    rows = sorted(ready + (more if every else []),
+                  key=lambda c: (GROUPS.index(c['group']), -(c['for'] or 0)))
+    for c in rows:
+        print(row(c, stale_on(c)))
     mark = st['mark'].split(' ', 2)
     if st['inbase']:
         why = mark[2] if mark[0] == 'conflict' and mark[1] == st['tip'] \
@@ -1245,8 +1264,8 @@ def on_head(path, rec):
     cur = child_tip(path)
     if cur and rec.get('tip') == cur:
         return {'on': True, 'tip': cur}
-    return {'on': False, 'why': rec.get('why') if rec.get('bad') == cur
-            else ''}
+    return {'on': False, 'was': bool(rec.get('tip')),
+            'why': rec.get('why') if rec.get('bad') == cur else ''}
 
 
 def git_op(path):
@@ -1760,7 +1779,8 @@ def main():
         dim()
         return
     full, refs = '--full' in args, '--refs' in args
-    args = [a for a in args if a not in ('--full', '--refs')]
+    every = bool({'-a', '--all'} & set(args))
+    args = [a for a in args if a not in ('--full', '--refs', '-a', '--all')]
     if refs:  # wt ls (~0.5s) runs beside collect
         with cf.ThreadPoolExecutor(1) as ex:
             have = ex.submit(lambda: sh('wt', 'ls', 'all',
@@ -1779,7 +1799,7 @@ def main():
               + ''.join(f'{t}\t-\t{p}\t-\t{how}\t-\n'
                         for t, (p, how) in sorted(st['ended'].items())))
     if full or not args:
-        overview(st)
+        overview(st, every or full)
     if not args:
         return
     for t in select(st, args):

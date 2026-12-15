@@ -34,7 +34,7 @@ Code alone moves it; no agent routes, lands or restacks for it.
   orphans go, a pre-push fix is folded in, head is pushed, and a
   running stack restarts.
 - An autoland conflict leaves head alone and wakes nobody. It is
-  recorded on the child (`wls land.state:conflict`, NOT ON HEAD),
+  recorded on the child (`wls land.state:conflict`, its card),
   and its agent gets the note, with the rerere commands, at the start
   of its next turn. Autoland retries it every minute, after the
   pass's other children land. A restack conflict still pings and
@@ -69,12 +69,14 @@ Code alone moves it; no agent routes, lands or restacks for it.
 Read only. Run it in head's worktree or a child's; its header has
 the full usage.
 
-- `head-status` prints the overview. The header counts children on
-  head and not. Children are grouped by board section (WAITING ON
-  YOU, SHIPPING, IN PROGRESS, PROD REVIEW, TO ANNOUNCE, BLOCKED,
-  SNOOZED, PAUSED). Then come NOT ON HEAD (each child autoland
-  couldn't land, and why), IN BASE, STILL ON HEAD, HOOK FIXES ON
-  HEAD and NOT PUSHED.
+- `head-status` prints what is ready to try: each child whose
+  current tip is on head, its agent not working, not live yet; one
+  line each (ticket, PR, board/PR state, what it does). The header
+  says when autoland or restack last moved head, and how many of my
+  worktrees in the repo are not on head, with the `wls` filter that
+  lists them. `-a` adds the children on head that aren't ready
+  (working, moved since landing, conflict, live). IN BASE, STILL ON
+  HEAD, HOOK FIXES ON HEAD and NOT PUSHED follow when there are any.
 - `head-status <sel>` prints a card per match. A selector is a
   ticket, a group, `on-head`/`not-on-head`, `all`, `@area` or
   `touches:<file>`. `--refs` gives `wt ls` refs, for `wd`.
