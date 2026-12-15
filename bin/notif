@@ -50,7 +50,8 @@ set -e
 #   notif go <pane> <ctx> <path> [sid]  jump like the picker does;
 #                       a `prio:` guess row opens its popup
 #                       (`prio guess`), which clears it once settled;
-#                       a `stray:` row (key, else ctx) `nld`
+#                       a row with no pane, chat or worktree
+#                       opens its link (`_notif_link`) and stays
 #   notif count         status-bar badge
 #   notif clear         empty the inbox
 
@@ -314,6 +315,30 @@ _notif_rekey() {
   tmux refresh-client -S 2>/dev/null || true
 }
 
+# The link a place-less row points at (no pane, chat or worktree:
+# a stray reply, a pane-less report): its stray payload's url, else
+# the first URL in its title or message. Empty when it has a place.
+_notif_link() {
+  test -f "$(_inbox)" || return 0
+  _l_row="$(awk -F'\t' -v k="$1" "$_KEY"'
+    key() == k { r = $0 } END { print r }' "$(_inbox)")"
+  test -n "$_l_row" || return 0
+  printf '%s\n' "$_l_row" | awk -F'\t' '
+    $6 != "" || $9 != "" || $5 ~ /\/\.worktrees\/./ { exit 1 }' \
+    || return 0
+  _l_ref="$(printf '%s\n' "$_l_row" | cut -f10)"
+  case "$_l_ref" in
+    stray:?*)
+      _l_f="$LOCAL_CONFIG/strays/$(printf '%s' "${_l_ref#stray:}" \
+        | tr -c 'A-Za-z0-9._-' _).json"
+      _l_url="$(jq -r '.url // empty' "$_l_f" 2>/dev/null || true)"
+      test -z "$_l_url" || { printf '%s\n' "$_l_url"; return 0; }
+      ;;
+  esac
+  printf '%s\n' "$_l_row" | cut -f3,4 \
+    | grep -oE '[a-z][a-z0-9+.-]*://[^][:space:]<>"()]+' | head -1 || true
+}
+
 # Jump to a Claude chat by its sid ($4) wherever it runs now, or
 # resumed in a new window when it runs nowhere; else to a pane:
 # by id while it lives, else its session:window,
@@ -335,12 +360,12 @@ _notif_jump() {
         || tmux new-window "prio guess $_j_t" 2>/dev/null || return 2
       return 0
       ;;
-    stray:*)
-      tmux display-popup -E -w 90% -h 80% "nld" 2>/dev/null \
-        || tmux new-window "nld" 2>/dev/null || return 2
-      return 0
-      ;;
   esac
+  _j_url="$(_notif_link "${_j_key:-$_j_ctx}")"
+  if test -n "$_j_url"; then
+    open "$_j_url" 2>/dev/null || return 2
+    return 0
+  fi
   if test -n "$_j_sid"; then
     _j_live="$(claude-pane "$_j_sid" || true)" _j_to=""
     # Closed by run-slot: resume it (in its pane while that is a shell)

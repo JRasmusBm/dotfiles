@@ -3,8 +3,9 @@
 # tests/notif-jump.sh [NOTIF] — a failed M-i jump (`notif next`)
 # never drops a row silently: a place that is there but won't take
 # the switch keeps its rows and says so; a gone place is dropped and
-# says so. A throwaway tmux server with no client, so every switch
-# fails. NOTIF defaults to this checkout's bin/notif.
+# says so. A row with no pane, chat or worktree opens its link
+# instead and stays. A throwaway tmux server with no client, so every
+# switch fails. NOTIF defaults to this checkout's bin/notif.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,7 +13,7 @@ _notif="${1:-$_root/bin/notif}"
 # Short: a tmux socket path must fit in 104 bytes.
 _t="$(mktemp -d /tmp/tnj.XXXX)"
 unset TMUX TMUX_PANE
-export TMUX_TMPDIR="$_t/s" LOCAL_CONFIG="$_t/cfg"
+export TMUX_TMPDIR="$_t/s" LOCAL_CONFIG="$_t/cfg" NOTIFY_QUIET=1
 trap 'tmux kill-server 2>/dev/null; rm -rf "$_t"' EXIT
 mkdir -p "$TMUX_TMPDIR" "$LOCAL_CONFIG" "$_t/bin"
 
@@ -63,11 +64,37 @@ test "$_rc" -eq 1 && _ok "go to a gone place: rc 1" || _no "go gone" "rc=$_rc"
 _rc=0; "$_notif" go "$_p@default" live "$_t" || _rc=$?
 test "$_rc" -eq 2 && grep -q "$_p" "$_inbox" \
   && _ok "go to a stuck place keeps it (rc 2)" || _no "go stuck" "rc=$_rc"
-printf '#!/bin/sh\nsleep 60\n' > "$_t/bin/nld"
-chmod +x "$_t/bin/nld"
-_rc=0; "$_notif" go "" stray:old-slug /nonexistent || _rc=$?
-test "$_rc" -eq 0 && tmux list-windows -a -F '#{pane_start_command}' \
-  | grep -q nld && _ok "toast go on a stray ctx opens nld" \
-  || _no "go stray" "rc=$_rc"
+# A place-less row opens its link and stays pending; one with a
+# pane keeps the jump. `open` logs.
+printf '#!/bin/sh\necho "$*" >> "%s/opened"\n' "$_t" > "$_t/bin/open"
+chmod +x "$_t/bin/open"
+mkdir -p "$LOCAL_CONFIG/strays"
+printf '{"ref":"slack:C1/1.5","url":"https://x.slack.com/p1"}\n' \
+  > "$LOCAL_CONFIG/strays/slack_C1_1.5.json"
+_srow() { printf '%s\t%s\tt\t%s\t%s\t%s\t\tstray\t\t%s\n' "$@"; }
+{
+  _srow 103 stray:old-slug "hi https://x.slack.com/msg" "$_t" "" \
+    stray:slack:C1/1.5
+  _srow 104 stray:plain "see https://ex.com/a?b=1 now" "$_t" "" ""
+  _srow 105 stray:none "no link" "$_t" "" ""
+  _srow 106 live "https://ex.com/pane" "$_t" "$_p" ""
+} >> "$_inbox"
+: > "$_t/opened"
+_rc=0; "$_notif" go "" stray:old-slug "$_t" || _rc=$?
+test "$_rc" -eq 0 && test "$(cat "$_t/opened")" = https://x.slack.com/p1 \
+  && grep -q stray:old-slug "$_inbox" \
+  && _ok "stray click opens its payload url, row stays" \
+  || _no "go stray" "rc=$_rc opened=$(cat "$_t/opened")"
+: > "$_t/opened"
+"$_notif" go stray:plain stray:plain "$_t" || true
+test "$(cat "$_t/opened")" = 'https://ex.com/a?b=1' \
+  && grep -q stray:plain "$_inbox" \
+  && _ok "pane-less row opens the URL in its message" \
+  || _no "go url" "$(cat "$_t/opened")"
+: > "$_t/opened"
+"$_notif" go "" stray:none "$_t" || true
+"$_notif" go "$_p" live "$_t" || true
+test ! -s "$_t/opened" && _ok "no link, or a pane: no open" \
+  || _no "go no link" "$(cat "$_t/opened")"
 
 exit "$_fail"
