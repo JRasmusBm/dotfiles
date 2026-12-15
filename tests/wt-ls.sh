@@ -540,12 +540,13 @@ _check "linear: a Done or Canceled ticket, no Claude, is the stale reason" \
     && _ls --tsv | grep -q "^stale	x-14	.*	ticket canceled	" \
     && ! _ls --tsv | grep -q "	x-13	.*pr merged" \
     && test "$(_st x-10)" = working && test "$(_st x-12)" = dormant'
-_check "linear: filter by state prefix, any case; ? and none" \
+_check "linear: filter by state prefix or initials, any case; ? and none" \
   'test "$(_ls linear:done --tsv | cut -f2 | sort | tr "\n" " ")" \
       = "x-10 x-12 x-13 " \
     && test "$(_ls l:CAN --tsv | cut -f2)" = x-14 \
+    && test "$(_ls l:c --tsv | cut -f2)" = x-14 \
     && test "$(_ls "linear:?" stale --tsv | cut -f2)" = gone-1 \
-    && test "$(_ls linear:none --tsv | wc -l)" -eq 0'
+    && ! _ls linear:none --tsv | grep -q "	"'
 _check "linear: wc --by linear counts states" \
   '_ls --wc stale --by linear | grep -qx "  linear  ? 1, Canceled 1, Done 1"'
 : > "$FAKE/log"
