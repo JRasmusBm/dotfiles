@@ -1,0 +1,6 @@
+#!/bin/sh
+# wd-help: post a wd tm doc as me, then wt done its units
+#
+# wd tmsend NAME [--dry-run] — post doc NAME's blocks (`wd tm`), then
+# `wt done` each unit whose blocks all went. Usage: `wd tm --help`.
+exec "$(dirname "$0")/wd-tm" --send "$@"

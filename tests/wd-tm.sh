@@ -1,0 +1,180 @@
+#!/bin/sh
+#
+# tests/wd-tm.sh — bin/wd-tm (wd tm / tmgroup / tmsend) and
+# bin/wd-reply against a fake `wt` (units exp-1..4 in repo r), fake
+# `wt-tell`, `slack-post` and `notif` that log what they get, and a
+# temp $LOCAL_CONFIG. Nothing is posted.
+
+set -u
+_root="$(cd "$(dirname "$0")/.." && pwd)"
+_t="$(mktemp -d /tmp/wdtm.XXXX)"
+test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
+mkdir -p "$_t/bin" "$_t/cfg/announce" "$_t/home/.config" "$_t/r"
+export PATH="$_t/bin:$_root/bin:$PATH" LOG="$_t/log" HOME="$_t/home" \
+  LOCAL_CONFIG="$_t/cfg" EDITOR=true WD_TM_WAIT=0 T="$_t"
+git init -q -b main "$_t/r"
+for _n in exp-1-a exp-2-b exp-3-c exp-4-d; do
+  mkdir -p "$_t/r/.worktrees/$_n"
+done
+printf 't1\tThreads\t\n' > "$LOCAL_CONFIG/topics"
+printf 'fix/exp-1-a\tt1\n' > "$LOCAL_CONFIG/topics.members"
+: > "$LOCAL_CONFIG/topics.tickets"
+
+cat > "$_t/bin/wt" <<'X'
+#!/bin/sh
+echo "wt $* @$(basename "$PWD")" >> "$LOG"
+row() {
+  printf '%s\tidle\t%s\tr\tfix/%s\t-\t-\tTO ANNOUNCE\t-\t-\t-\t%s\n' \
+    "$1" "${1#wt1:r/}" "${1#wt1:r/}" "$T/r/.worktrees/${1#wt1:r/}"
+}
+case "$1 $2" in
+  "ls --refs")
+    case "$*" in *topic:threads*) echo wt1:r/exp-1-a ;; *) exit 1 ;; esac ;;
+  "ref --keyed")
+    shift 2
+    for r in "$@"; do
+      test -d "$T/r/.worktrees/${r#wt1:r/}" && row "$r" \
+        || echo "wt ref: $r: no such unit" >&2
+    done ;;
+  "ref --field")
+    r="$4"
+    test -d "$T/r/.worktrees/${r#wt1:r/}" || exit 1
+    case "$3" in
+      path) echo "$T/r/.worktrees/${r#wt1:r/}" ;;
+      linear) grep -qx "$r" "$T/done" 2>/dev/null && echo Done \
+        || echo "In Progress" ;;
+    esac ;;
+  "resume "*) mkdir -p "$T/r/.worktrees/$2" ;;
+esac
+X
+cat > "$_t/bin/wt-tell" <<'X'
+#!/bin/sh
+printf 'tell %s %s %s\n' "$(basename "$1")" "$2" "$CLAUDE_MSG_FROM" >> "$LOG"
+printf '%s\n' "$4" > "$T/told.$(basename "$1")"
+X
+cat > "$_t/bin/slack-post" <<'X'
+#!/bin/sh
+printf 'post %s|%s|%s|%s\n' "$1" "$2" "$3" "$4" >> "$LOG"
+case "$5" in *FAIL*) echo "slack-post: channel_not_found" >&2; exit 1 ;;
+esac
+echo "https://x.slack.com/archives/C1/p$(wc -l < "$LOG" | tr -d ' ')"
+X
+cat > "$_t/bin/notif" <<'X'
+#!/bin/sh
+echo "notif $*" >> "$LOG"
+test "$1" = ls && cat "$T/rows" 2>/dev/null
+exit 0
+X
+chmod +x "$_t/bin/"*
+
+_pass=0 _fail=0
+_check() {
+  if eval "$2"; then _pass=$((_pass + 1)); echo "ok   $1"
+  else _fail=$((_fail + 1)); echo "FAIL $1"; fi
+}
+
+_a="$LOCAL_CONFIG/announce"
+_d="$_a/docs"
+cat > "$_a/exp-1-a.md" <<'X'
+to: #ship
+to: #threads https://x.slack.com/archives/C9/p1700000000000100
+line: Threads mute per channel ([EXP-1](https://l/EXP-1))
+---
+Threads: mute a channel's replies. See [EXP-1](https://l/EXP-1) & <@U1>.
+X
+cat > "$_a/exp-2-b.md" <<'X'
+to: #ship
+line: Faster exports
+---
+Exports are 3x faster.
+X
+echo 'no post: internal refactor' > "$_a/exp-3-c.md"
+_refs="wt1:r/exp-1-a wt1:r/exp-2-b wt1:r/exp-3-c wt1:r/exp-4-d"
+
+wd-tm week $_refs >/dev/null 2>"$_t/err" </dev/null
+_check "tm: one block per ship per place, its full post" \
+  'test "$(grep -c "^--- to:" "$_d/week.md")" = 3 \
+    && grep -qx -- "--- to: #ship  thread: -" "$_d/week.md" \
+    && grep -q "^--- to: #threads  thread: https://x.slack.com/archives/C9/" \
+      "$_d/week.md" \
+    && test "$(grep -c "^Threads: mute" "$_d/week.md")" = 2 \
+    && grep -qx "Exports are 3x faster." "$_d/week.md"'
+_check "tm: a unit with no draft is told once, then listed; no post too" \
+  'grep -q "^tell exp-4-d wd-tm:.*:week wd tm (jrb)$" "$LOG" \
+    && ! grep -q "^tell exp-[123]" "$LOG" \
+    && grep -q "into .*announce/exp-4-d.md" "$_t/told.exp-4-d" \
+    && grep -qx "exp-4: no draft (did not answer)" "$_d/week.md" \
+    && grep -qx "exp-3: no post: internal refactor" "$_d/week.md"'
+
+wd-tmgroup threadsg $_refs >/dev/null 2>&1 </dev/null
+_check "tmgroup: one block per place, topic headings, other last" \
+  'test "$(grep -c "^--- to:" "$_d/threadsg.md")" = 2 \
+    && test "$(sed -n "/^--- to: #ship/,/^--- to/p" "$_d/threadsg.md" \
+      | grep -v "^$" | sed -n 2,6p | tr "\n" "|")" \
+    = "sources: exp-1 exp-2|*Threads*|• Threads mute per channel \
+([EXP-1](https://l/EXP-1))|*other*|• Faster exports|"'
+_check "tmgroup: a ship with two places is in both blocks" \
+  'test "$(grep -c "^sources: .*exp-1" "$_d/threadsg.md")" = 2'
+
+: > "$LOG"
+wd-tm threads >/dev/null 2>&1 </dev/null
+_check "tm: no refs takes the topic's TO ANNOUNCE units" \
+  'grep -q "^wt ls --refs board:to-announce topic:threads" "$LOG" \
+    && test "$(grep -c "^--- to:" "$_d/threads.md")" = 2'
+_check "tm: no refs and none in the topic is refused" \
+  '! wd-tm nothing </dev/null 2>/dev/null'
+_check "tm: no name lists the docs" \
+  'wd-tm </dev/null | grep -qx "week  3 posts"'
+
+: > "$LOG"
+cp "$_d/week.md" "$_t/week.before"
+_out="$(wd-tmsend week --dry-run 2>&1)"
+_check "tmsend --dry-run: posts and done-list printed, nothing changes" \
+  '! grep -q "^post\|wt done" "$LOG" && cmp -s "$_d/week.md" "$_t/week.before" \
+    && echo "$_out" | grep -q "^would wt done exp-1" \
+    && echo "$_out" | grep -q "<https://l/EXP-1|EXP-1> &amp; <@U1>\."'
+
+sed -i.bak 's/^Exports are 3x faster.$/Exports FAIL/' "$_d/week.md"
+: > "$LOG"
+wd-tmsend week >/dev/null 2>"$_t/err"; _rc=$?
+_check "tmsend: posts as me with a tm: ping, thread when set" \
+  'grep -q "^post --own|--ping|tm:week wt1:r/exp-1-a|#ship$" "$LOG" \
+    && grep -q "^post --own|--ping|tm:week wt1:r/exp-1-a|https://x.slack.com/\
+archives/C9/p1700000000000100$" "$LOG"'
+_check "tmsend: a failed send stops, it and the rest stay" \
+  'test "$_rc" = 1 && test "$(grep -c "^--- to:" "$_d/week.md")" = 1 \
+    && grep -q "^Exports FAIL" "$_d/week.md" \
+    && grep -q "exp-4: no draft" "$_d/week.md" \
+    && test "$(grep -c "^sent: https://" "$_a/sent/week-"*.md)" = 2'
+_check "tmsend: a unit whose blocks all went is wt done, its draft moved" \
+  'grep -q "^wt done @exp-1-a" "$LOG" && ! grep -q "wt done @exp-2-b" "$LOG" \
+    && test -f "$_a/sent/exp-1-a.md" && test -f "$_a/exp-2-b.md"'
+
+sed -i.bak 's/^Exports FAIL$/Exports are 3x faster./' "$_d/week.md"
+echo wt1:r/exp-2-b > "$_t/done"
+: > "$LOG"
+wd-tmsend week >/dev/null 2>"$_t/err"
+_check "tmsend: the last block sent removes the doc; Done is skipped" \
+  'test ! -f "$_d/week.md" && ! grep -q "wt done" "$LOG" \
+    && grep -q "exp-2: Done already" "$_t/err"'
+
+_f='pending\t1\t-\tslack\t-\tr\tnone\ttm:week\twt1:r/exp-1-a\t%s\t-\t-'
+printf "$_f\t%s\t%s\t%s\t%s\n" \
+  "tm:week wt1:r/exp-1-a wt1:r/gone-x" "Slack: J in #ship" \
+  "Does it cover DMs? https://x/p2" "$_t/r" "slack:C1:2.0" > "$_t/rows"
+: > "$LOG"
+echo wt1:r/exp-1-a | wd-reply --dry-run >"$_t/out" 2>&1
+_check "reply --dry-run: who would be told what, nothing sent" \
+  'grep -q "^would tell wt1:r/exp-1-a: .*Does it cover DMs? https://x/p2" \
+    "$_t/out" && ! grep -q "^tell\|seen-ref" "$LOG"'
+printf 'wt1:r/exp-1-a\nwt1:r/gone-x\n' | wd-reply -wt1:r/exp-1-a \
+  >/dev/null 2>&1
+_check "reply: a Done unit is resumed, told never to post; row cleared" \
+  'grep -q "^wt resume gone-x @r$" "$LOG" \
+    && grep -q "^tell gone-x wd-reply:.*:slack:C1:2.0 wd reply (jrb)$" "$LOG" \
+    && grep -q "never post it" "$_t/told.gone-x" \
+    && ! grep -q "^tell exp-1-a" "$LOG" \
+    && grep -q "^notif seen-ref slack:C1:2.0$" "$LOG"'
+
+echo "$_pass passed, $_fail failed"
+test "$_fail" -eq 0

@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+# wd-help: announcement doc: one post per ship per place (edit, tmsend)
+"""wd tm — announce what shipped, on my word: gather each unit's
+draft into one doc I edit, then `wd tmsend` posts it as me.
+
+  wd tm                  the docs waiting to be sent
+  wd tm :                pick one (fzf) and open it
+  wd tm NAME [REF...]    build doc NAME from those units (args or
+                         piped), else the TO ANNOUNCE units in topic
+                         NAME; then open it in $EDITOR. An existing
+                         doc and no refs: open it (--rebuild: build)
+  wd tmgroup NAME [REF...]   the same, one post per place: a line
+                         per ship under its topic's heading
+  wd tmsend NAME [--dry-run]   post the doc (below)
+
+Drafts: $LOCAL_CONFIG/announce/<slug>.md, written by the unit's agent
+(flow announce node): `to: CHANNEL [THREAD-PERMALINK]` lines (one per
+place), `line: <one line>`, `---`, the full post; or `no post: <why>`.
+A unit without one is told to write it (wt-tell, key
+`wd-tm:<day>:NAME`, `wd told tm` follows up) and waited on (--wait
+SECS, default $WD_TM_WAIT or 600; 0: no wait); who didn't answer, and
+the no-post verdicts, land in the doc's trailing comment.
+
+The doc, $LOCAL_CONFIG/announce/docs/NAME.md, is blocks:
+  --- to: #channel  thread: <permalink|->
+  sources: exp-2263 exp-2211
+  <the post, verbatim>
+tm: one block per ship per place, its full post; tmgroup: one per
+place. Edit freely; delete a block to skip it.
+
+wd tmsend NAME posts each block in order with `slack-post --own`
+(the thread when set, else the channel), [text](url) links as
+<url|text>; replies ping my inbox as `slack` rows, ctx `tm:NAME
+REF...` (`nls tm:NAME | wd reply`). A sent block leaves the doc for
+$LOCAL_CONFIG/announce/sent/NAME-<day>.md with its permalink; a
+failed one stops the run, it and the rest stay. A unit whose blocks
+all went is `wt done` (skipped when its ticket is Done already), its
+draft moved to sent/. --dry-run: print each post and the units it
+would finish; change nothing.
+"""
+
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from datetime import date
+from importlib.machinery import SourceFileLoader
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+CFG = os.environ.get("LOCAL_CONFIG") or os.path.expanduser(
+    "~/.config/jrasmusbm")
+A = os.path.join(CFG, "announce")
+DOCS = os.path.join(A, "docs")
+SENT = os.path.join(A, "sent")
+TICKET = re.compile(r"^([a-z]+-\d+)", re.I)
+BLOCK = re.compile(r"^--- to: (\S+)\s+thread: (\S+)\s*$")
+LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
+TOKEN = re.compile(r"<(?:https?://|[@#!])[^<>\n]*>")
+
+
+def module(name):
+    ld = SourceFileLoader(name.replace("-", "_"), os.path.join(BIN, name))
+    m = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(ld.name, ld))
+    ld.exec_module(m)
+    return m
+
+
+def run(args, **kw):
+    return subprocess.run(args, stdin=kw.pop("stdin", subprocess.DEVNULL),
+                          capture_output=True, text=True, **kw)
+
+
+def say(msg):
+    print("wd tm: " + msg, file=sys.stderr)
+
+
+def doc_path(name, ext=".md"):
+    return os.path.join(DOCS, name + ext)
+
+
+def key_of(session):
+    m = TICKET.match(session)
+    return m.group(1).lower() if m else session
+
+
+def units(refs):
+    p = run(["wt", "ref", "--keyed"] + refs)
+    for ln in p.stderr.splitlines():
+        say(ln)
+    out = []
+    for ln in p.stdout.splitlines():
+        c = ln.split("\t")
+        if len(c) > 11:
+            out.append({"ref": c[0], "session": c[2], "repo": c[3],
+                        "branch": c[4], "path": c[11],
+                        "key": key_of(c[2])})
+    return out
+
+
+def draft_file(u):
+    return os.path.join(A, u["session"] + ".md")
+
+
+def draft(u):
+    try:
+        text = open(draft_file(u)).read()
+    except OSError:
+        return None
+    first = text.strip().splitlines()[:1]
+    if first and first[0].startswith("no post:"):
+        return {"no": first[0][8:].strip()}
+    head, sep, post = text.partition("\n---\n")
+    to, line = [], ""
+    for ln in head.splitlines():
+        k, _, v = ln.partition(":")
+        if k.strip() == "to" and v.split():
+            w = v.split()
+            to.append((w[0], w[1] if len(w) > 1 else "-"))
+        elif k.strip() == "line":
+            line = v.strip()
+    if not sep or not to or not post.strip():
+        return {"bad": "no `to:` line, `---` or post"}
+    return {"to": to, "line": line, "post": post.strip()}
+
+
+def tell(u, name):
+    lead = run([os.path.join(BIN, "flow-lead"), "announce"]).stdout
+    msg = (f"{lead}Rasmus runs `wd tm {name}` to announce what shipped. "
+           f"Draft this work's announcement, per the announce node, "
+           f"into {draft_file(u)} (its format is there), or write "
+           f"`no post: <why>` there. Post nothing, send nothing; end "
+           f"the turn once it is written.")
+    p = run(["wt-tell", u["path"], f"wd-tm:{date.today()}:{name}", "",
+             msg], env=dict(os.environ, CLAUDE_MSG_FROM="wd tm (jrb)"))
+    if p.returncode:
+        say(f"{u['key']}: not told ({p.stderr.strip()})")
+    else:
+        say(f"told {u['key']}: draft into {draft_file(u)}")
+
+
+def wait(us, secs):
+    end = time.time() + secs
+    while any(draft(u) is None for u in us) and time.time() < end:
+        time.sleep(min(5, max(0, end - time.time())))
+
+
+def topics(us):
+    try:
+        tp = module("topic")
+    except Exception:
+        return {u["key"]: "other" for u in us}
+    out = {}
+    for u in us:
+        t = tp.topic_of((u["branch"], u["session"]))
+        out[u["key"]] = t[1] if t else "other"
+    return out
+
+
+def block(to, thread, keys, body):
+    return f"--- to: {to}  thread: {thread}\nsources: {' '.join(keys)}\n" \
+        f"{body}\n"
+
+
+def assemble(name, us, group):
+    ds = {u["key"]: draft(u) for u in us}
+    ok = [u for u in us if ds[u["key"]] and "to" in ds[u["key"]]]
+    out = [f"<!-- wd {'tmgroup' if group else 'tm'} {name}: edit, then "
+           f"`wd tmsend {name}`. Delete a block to skip it. -->\n"]
+    if group:
+        tp = topics(ok)
+        places = {}
+        for u in ok:
+            for dest in ds[u["key"]]["to"]:
+                places.setdefault(dest, []).append(u)
+        for (to, thread), pus in places.items():
+            names = list(dict.fromkeys(tp[u["key"]] for u in pus))
+            names.sort(key=lambda n: n == "other")
+            parts = []
+            for n in names:
+                lines = [f"• {ds[u['key']]['line'] or u['key']}"
+                         for u in pus if tp[u["key"]] == n]
+                parts.append(f"*{n}*\n" + "\n".join(lines))
+            out.append(block(to, thread, [u["key"] for u in pus],
+                             "\n\n".join(parts)))
+    else:
+        for u in ok:
+            for to, thread in ds[u["key"]]["to"]:
+                out.append(block(to, thread, [u["key"]],
+                                 ds[u["key"]]["post"]))
+    rest = []
+    for u in us:
+        d = ds[u["key"]]
+        if d is None:
+            rest.append(f"{u['key']}: no draft (did not answer)")
+        elif "no" in d:
+            rest.append(f"{u['key']}: no post: {d['no']}")
+        elif "bad" in d:
+            rest.append(f"{u['key']}: draft unreadable: {d['bad']}")
+    if rest:
+        out.append("<!-- not in this doc:\n" + "\n".join(rest) + "\n-->\n")
+    os.makedirs(DOCS, exist_ok=True)
+    with open(doc_path(name), "w") as f:
+        f.write("\n".join(out))
+    with open(doc_path(name, ".units"), "w") as f:
+        for u in us:
+            f.write("\t".join(u[k] for k in ("key", "session", "ref",
+                                             "path")) + "\n")
+
+
+def edit(name):
+    ed = os.environ.get("EDITOR") or "vi"
+    try:
+        tty = open("/dev/tty")
+    except OSError:
+        tty = None
+    subprocess.run([*ed.split(), doc_path(name)], stdin=tty)
+
+
+def listing():
+    names = sorted(f[:-3] for f in os.listdir(DOCS)
+                   if f.endswith(".md")) if os.path.isdir(DOCS) else []
+    for n in names:
+        print(f"{n}  {len(parse(n)[0])} posts")
+    if not names:
+        say("no docs (wd tm NAME builds one)")
+    return names
+
+
+def build(name, refs, group, secs):
+    if not refs:
+        p = run(["wt", "ls", "--refs", "board:to-announce",
+                 f"topic:{name}"])
+        refs = p.stdout.split() if p.returncode == 0 else []
+        if not refs:
+            say(f"no TO ANNOUNCE units in topic {name}; pass refs")
+            return 1
+    us = units(refs)
+    if not us:
+        return 1
+    missing = [u for u in us if draft(u) is None]
+    for u in missing:
+        tell(u, name)
+    if missing and secs > 0:
+        say(f"waiting up to {secs}s for {len(missing)} draft(s)")
+        wait(missing, secs)
+    late = [u["key"] for u in missing if draft(u) is None]
+    if late:
+        say("no draft from: " + " ".join(late))
+    assemble(name, us, group)
+    print(doc_path(name))
+    edit(name)
+    return 0
+
+
+def parse(name):
+    """(blocks, trailing text) of doc NAME; a block is to, thread,
+    keys, body."""
+    try:
+        lines = open(doc_path(name)).read().splitlines()
+    except OSError:
+        return [], ""
+    blocks, cur, i, skip = [], None, 0, False
+    while i < len(lines):
+        ln = lines[i]
+        m = BLOCK.match(ln)
+        if m:
+            cur = [m.group(1), m.group(2), [], []]
+            blocks.append(cur)
+            if i + 1 < len(lines) and lines[i + 1].startswith("sources:"):
+                cur[2] = lines[i + 1][8:].split()
+                i += 1
+        elif ln.startswith("<!--") and (cur or "-->" not in ln):
+            if cur:
+                break
+            skip = "-->" not in ln
+        elif skip:
+            skip = "-->" not in ln
+        elif cur is not None:
+            cur[3].append(ln)
+        i += 1
+    tail = "\n".join(lines[i:])
+    return [(t, th, ks, "\n".join(b).strip()) for t, th, ks, b in blocks
+            ], tail
+
+
+def write(name, blocks, tail):
+    if not blocks:
+        for ext in (".md", ".units"):
+            if os.path.exists(doc_path(name, ext)):
+                os.remove(doc_path(name, ext))
+        return
+    head = open(doc_path(name)).read().split("\n", 1)[0]
+    body = [block(t, th, ks, b) for t, th, ks, b in blocks]
+    with open(doc_path(name), "w") as f:
+        f.write("\n".join([head + "\n"] + body + ([tail + "\n"] if tail
+                                                   else [])))
+
+
+def mrkdwn(text):
+    parts, last = [], 0
+    for m in TOKEN.finditer(text):
+        parts.append(esc(text[last:m.start()]))
+        parts.append(m.group(0))
+        last = m.end()
+    parts.append(esc(text[last:]))
+    return "".join(parts)
+
+
+def esc(s):
+    s = re.sub(r"&(?!amp;|lt;|gt;)", "&amp;", s)
+    s = s.replace("<", "&lt;").replace(">", "&gt;")
+    return LINK.sub(lambda m: f"<{m.group(2)}|{m.group(1)}>", s)
+
+
+def unitmap(name):
+    out = {}
+    try:
+        for ln in open(doc_path(name, ".units")):
+            c = ln.rstrip("\n").split("\t")
+            if len(c) >= 4:
+                out[c[0]] = {"key": c[0], "session": c[1], "ref": c[2],
+                             "path": c[3]}
+    except OSError:
+        pass
+    return out
+
+
+def finish(us, keys, dry):
+    for k in keys:
+        u = us.get(k)
+        if not u:
+            say(f"{k}: no unit recorded; wt done it yourself")
+            continue
+        if dry:
+            print(f"would wt done {k} ({u['path']})")
+            continue
+        st = run(["wt", "ref", "--field", "linear", u["ref"]]).stdout
+        if st.strip() == "Done":
+            say(f"{k}: Done already")
+        else:
+            p = run(["wt", "done"], cwd=u["path"]) \
+                if os.path.isdir(u["path"]) else None
+            if p is None or p.returncode:
+                say(f"{k}: wt done failed: "
+                    f"{p.stderr.strip() if p else 'no worktree'}")
+                continue
+            say(f"{k}: wt done")
+        src = os.path.join(A, u["session"] + ".md")
+        if os.path.exists(src):
+            os.makedirs(SENT, exist_ok=True)
+            shutil.move(src, os.path.join(SENT, u["session"] + ".md"))
+
+
+def send(name, dry):
+    blocks, tail = parse(name)
+    if not blocks:
+        say(f"{name}: no blocks to send ({doc_path(name)})")
+        return 1
+    us = unitmap(name)
+    sent_keys, rc = [], 0
+    log = os.path.join(SENT, f"{name}-{date.today()}.md")
+    while blocks:
+        t, th, ks, body = blocks[0]
+        target = th if th != "-" else t
+        text = mrkdwn(body)
+        note = " ".join([f"tm:{name}"] + [us[k]["ref"] for k in ks
+                                          if k in us])
+        if dry:
+            print(f"--- {target}  (sources: {' '.join(ks)})\n{text}\n")
+            sent_keys += ks
+            blocks = blocks[1:]
+            continue
+        p = run(["slack-post", "--own", "--ping", note, target, text])
+        if p.returncode:
+            say(f"send to {target} failed: {p.stderr.strip()}; "
+                f"{len(blocks)} block(s) left in {doc_path(name)}")
+            rc = 1
+            break
+        link = p.stdout.strip().splitlines()[-1] if p.stdout.strip() \
+            else "-"
+        say(f"sent to {target}: {link}")
+        os.makedirs(SENT, exist_ok=True)
+        with open(log, "a") as f:
+            f.write(block(t, th, ks, f"sent: {link}\n{body}") + "\n")
+        sent_keys += ks
+        blocks = blocks[1:]
+        write(name, blocks, tail)
+    left = {k for b in blocks for k in b[2]}
+    done = [k for k in dict.fromkeys(sent_keys) if k not in left]
+    finish(us, done, dry)
+    return rc
+
+
+def main(argv):
+    group = mode_send = dry = rebuild = False
+    secs = int(os.environ.get("WD_TM_WAIT") or 600)
+    args, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        if a == "--group":
+            group = True
+        elif a == "--send":
+            mode_send = True
+        elif a in ("--dry-run", "-n"):
+            dry = True
+        elif a == "--rebuild":
+            rebuild = True
+        elif a == "--wait":
+            i += 1
+            secs = int(argv[i])
+        else:
+            args.append(a)
+        i += 1
+    if not args:
+        if mode_send:
+            say("which doc? wd tmsend NAME")
+            return 2
+        listing()
+        return 0
+    name, refs = args[0], args[1:]
+    if name == ":":
+        names = sorted(f[:-3] for f in os.listdir(DOCS)
+                       if f.endswith(".md")) if os.path.isdir(DOCS) else []
+        p = subprocess.run(["fzf"], input="\n".join(names),
+                           capture_output=False, stdout=subprocess.PIPE,
+                           text=True)
+        name = p.stdout.strip()
+        if not name:
+            return 0
+        if not mode_send:
+            edit(name)
+            return 0
+    if "/" in name or name.startswith("."):
+        say(f"{name}: a doc name is a plain word")
+        return 2
+    if mode_send:
+        return send(name, dry)
+    if not refs:
+        refs = sorted(module("ls-filter").piped_refs() or [])
+    if not refs and os.path.exists(doc_path(name)) and not rebuild:
+        edit(name)
+        return 0
+    return build(name, refs, group, secs)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

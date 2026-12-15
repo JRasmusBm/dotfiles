@@ -1,7 +1,8 @@
 # Needs announcement
 
-Answer these, then send or don't. A draft written before this step is not an
-answer: re-decide its channel and audience too.
+Rasmus asked for a draft (`wd tm`): he sends it, never me. Answer
+these, then write the draft, or a no-post verdict, to the file the
+tell names, and end the turn.
 
 - Is it still unsettled? Is the ticket still in Needs announcement
   (Rasmus moving it on, e.g. to Done, means he decided it needed no
@@ -28,3 +29,12 @@ answer: re-decide its channel and audience too.
 - Check the date: is it still worth sending, or would it come across
   as old news?
 - Does it require numbers? (For example improved error percentages)
+
+The draft file, nothing else in it:
+
+    to: #channel [thread permalink]   (a line per place it goes)
+    line: <one line for a grouped post, ticket linked>
+    ---
+    <the full post: time-machine format, my-voice skill>
+
+or one line: `no post: <why>`.

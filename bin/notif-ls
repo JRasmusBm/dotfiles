@@ -26,7 +26,8 @@ slack, fail, check, unset, stalled, step, fyi; any prefix, `unset`
 for none), `sticky`, a repo, a board section (exact, prefix or
 initials), a session (glob), `all`, or `dim:value` for `class:`,
 `repo:` (`none`: no repo), `board:` (`none`: no board row), `state:`,
-`mode:` (sticky), `day:` (a date prefix: `day:2026-12`) and `age:`
+`mode:` (sticky), `tm:` (a `wd tm` doc's reply rows; bare `tm`: any
+doc's), `day:` (a date prefix: `day:2026-12`) and `age:`
 (`age:>1h` older, `age:<30m` newer, a bare amount is older; s, m, h,
 d, w; minutes when none). The grammar is `wt ls`'s (ls-filter): a
 dim by any prefix, values by case and `-`/`_`/space alike, a class
@@ -36,12 +37,15 @@ different kinds narrow; `-FILTER` excludes what it alone picks.
 Units: a row's unit is the `wt ls` unit of its pane's tmux session
 (else the session in its ctx, else its path's): its repo and board
 come from there, a row with none takes its path's repo and board
-`none`. Refs piped in (`wls ras | nls`): only rows of those units.
+`none`. A ctx `tm:NAME REF...` (a reply to a `wd tmsend` post) names
+its units itself, Done ones too: its session is `tm:NAME`. Refs piped
+in (`wls ras | nls`): only rows of those units.
 Piped (stdout not a terminal, no --tsv/--view) or --refs: the wt ref
-of each kept row's unit, once each, in order, so `nlc fail | wls`
+of each kept row's units, once each, in order, so `nlc fail | wls`
 lists the units with a failure; rows with no unit print none.
 --tsv (ls): state epoch cleared class mode repo board session unit
-ctx pane sid title message path, one row per inbox row, `-` empty.
+ctx pane sid title message path ref (NOTIFY_REF), one row per inbox
+row, `-` empty.
 """
 
 import fnmatch
@@ -74,10 +78,11 @@ STATES = ["pending", "recent"]
 CLASSES = ["env", "merge", "blocked", "slack", "fail", "check", "unset",
            "stalled", "step", "fyi"]
 DIMS = ["class", "repo", "board", "day"]
-FILTER_DIMS = ["class", "repo", "board", "state", "mode", "day", "age"]
+FILTER_DIMS = ["class", "repo", "board", "state", "mode", "tm", "day",
+               "age"]
 COLS = ["state", "epoch", "cleared", "class", "mode", "repo", "board",
         "session", "unit", "ctx", "pane", "sid", "title", "message",
-        "path"]
+        "path", "ref"]
 AGE = re.compile(r"([<>]?)(\d+(?:\.\d+)?)([smhdw]?)")
 UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, "": 60}
 NOW = time.time()
@@ -97,13 +102,13 @@ def read(path, state):
                 cleared, r = r[0], r[1:]
             if not r or not r[0].isdigit() or len(r) < 5:
                 continue
-            r += [""] * (9 - len(r))
+            r += [""] * (10 - len(r))
             out.append({
                 "state": state, "epoch": int(r[0]), "cleared": cleared,
                 "ctx": r[1], "title": r[2], "message": r[3], "path": r[4],
                 "pane": re.sub(r"@default$", "", r[5]),
                 "mode": r[6] or "-", "class": r[7] or "unset",
-                "sid": r[8] or "-"})
+                "sid": r[8] or "-", "ref": r[9] or "-"})
     out.sort(key=lambda e: -e["epoch"])
     return out
 
@@ -118,17 +123,27 @@ def place(es):
         p, _, s = ln.partition("\t")
         panes[p] = s
     for e in es:
+        if e["ctx"].startswith("tm:"):
+            name, *refs = e["ctx"].split()
+            rs = refs and wl.unref(refs[0])
+            e.update(tm=name[3:], refs=refs, unit=refs[0] if refs else "-",
+                     repo=rs[0] if rs else "none", board="none",
+                     session=name)
+            continue
+        e["tm"] = "-"
         ctx = e["ctx"].split(":")[0] if ":" in e["ctx"] else ""
         path = e["path"] if e["path"] not in ("", "/") else ""
         cands = [panes.get(e["pane"]), ctx,
                  path and wl.session_name(path)]
         u = next((units[c] for c in cands if c and c in units), None)
         if u:
-            e.update(unit=wl.ref(u), repo=u["repo"], session=u["session"],
+            e.update(unit=wl.ref(u), refs=[wl.ref(u)], repo=u["repo"],
+                     session=u["session"],
                      board=u["board"] if u["board"] != "-" else "none")
             continue
         root = path and wl.main_root(path)
-        e.update(unit="-", repo=os.path.basename(root) if root else "none",
+        e.update(unit="-", refs=[],
+                 repo=os.path.basename(root) if root else "none",
                  board="none", session=ctx or e["ctx"] or "-")
 
 
@@ -174,6 +189,8 @@ def test(e, es, f):
             return d, e["state"].startswith(v)
         if d == "mode":
             return d, lf.norm(e["mode"]).startswith(v)
+        if d == "tm":
+            return d, lf.norm(e["tm"]) == v
         if d == "day":
             return d, day(e).startswith(v)
         return d, old(e, v)
@@ -181,6 +198,8 @@ def test(e, es, f):
         return "state", e["state"] == f
     if f == "sticky":
         return "mode", e["mode"] == "sticky"
+    if f == "tm":
+        return "tm", e["tm"] != "-"
     if not glob and named("class", lf.norm(f)):
         return "class", lf.norm(e["class"]) in named("class", lf.norm(f))
     if any(x["repo"] == f for x in es):
@@ -308,10 +327,10 @@ def main(argv):
     es = read(INBOX, "pending") + read(INBOX + ".recent", "recent")
     place(es)
     sel = [e for e in es if keep(e, es, inc, xs)
-           and (piped is None or e["unit"] in piped)]
+           and (piped is None or piped & set(e["refs"]))]
     if "--refs" in flags or ("--tsv" not in flags and "--view" not in flags
                              and not sys.stdout.isatty()):
-        for r in dict.fromkeys(e["unit"] for e in sel if e["unit"] != "-"):
+        for r in dict.fromkeys(r for e in sel for r in e["refs"]):
             print(r)
         return 0
     if "--wc" in flags:

@@ -106,6 +106,6 @@ can't be public. Read it with the node when it exists.
   `nodes/shipping.md`
 - Merged or deployed, checking it works in prod → `nodes/live.md`
 - Infra to apply by hand → `nodes/applying-infra.md`
-- Live, deciding whether to tell people → `nodes/announce.md`
+- Asked to draft an announcement (`wd tm`) → `nodes/announce.md`
 - About to end a turn or wait → `nodes/waiting.md`
 - Learned something worth remembering → `nodes/learned-something.md`

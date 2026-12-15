@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+# wd-help: hand Slack replies to a tm post to its units, to draft
+"""wd reply [--dry-run] [REF...] [-REF...] — hand each pending reply
+to a `wd tmsend` post (an inbox row, ctx `tm:NAME REF...`) to the
+units it names: Done ones are brought back (`wt resume`, no attach),
+then told (wt-tell, key `wd-reply:<day>:<row ref>`) the reply's text
+and permalink, to draft an answer for me and never post it. A row
+whose units were all told is cleared (`notif seen-ref`).
+
+  nls tm | wd reply                 every tm post's replies
+  nls tm:threads | wd reply -wt1:r/exp-2211-x   all but that unit
+
+Refs from args, else piped; `-REF` drops one. None: this help.
+--dry-run: print who would be told what; change nothing.
+"""
+
+import importlib.util
+import os
+import subprocess
+import sys
+from datetime import date
+from importlib.machinery import SourceFileLoader
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+COLS = ["state", "epoch", "cleared", "class", "mode", "repo", "board",
+        "session", "unit", "ctx", "pane", "sid", "title", "message",
+        "path", "ref"]
+
+
+def module(name):
+    ld = SourceFileLoader(name.replace("-", "_"), os.path.join(BIN, name))
+    m = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(ld.name, ld))
+    ld.exec_module(m)
+    return m
+
+
+def run(args, **kw):
+    return subprocess.run(args, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, **kw)
+
+
+def say(msg):
+    print("wd reply: " + msg, file=sys.stderr)
+
+
+def rows():
+    p = run(["notif", "ls", "--tsv", "tm", "pending"])
+    out = []
+    for ln in p.stdout.splitlines():
+        e = dict(zip(COLS, ln.split("\t")))
+        if e.get("ctx", "").startswith("tm:"):
+            e["name"], *e["refs"] = e["ctx"].split()
+            out.append(e)
+    return out
+
+
+def root_of(repo, hints):
+    wl = module("wt-ls")
+    cands = list(hints)
+    try:
+        cands += [ln.split()[0] for ln in open(os.path.expanduser(
+            "~/.config/wt-sync-repos")) if ln.strip()]
+    except OSError:
+        pass
+    cands.append(os.path.expanduser(f"~/projects/{repo}"))
+    for c in cands:
+        r = os.path.isdir(c) and wl.main_root(c)
+        if r and os.path.basename(r) == repo:
+            return r
+    return None
+
+
+def path_of(ref, hints, dry):
+    p = run(["wt", "ref", "--field", "path", ref])
+    if p.returncode == 0 and p.stdout.strip():
+        return p.stdout.strip()
+    rs = module("wt-ls").unref(ref)
+    root = rs and root_of(rs[0], hints)
+    if not root:
+        say(f"{ref}: no repo to resume it in")
+        return None
+    if dry:
+        print(f"would wt resume {rs[1]} in {root}")
+        return os.path.join(root, ".worktrees", rs[1])
+    r = run(["wt", "resume", rs[1]], cwd=root,
+            env=dict(os.environ, WT_NO_ATTACH="1"))
+    if r.returncode:
+        say(f"{ref}: wt resume failed: {r.stderr.strip()}")
+        return None
+    p = run(["wt", "ref", "--field", "path", ref])
+    return p.stdout.strip() or None
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    dry = "--dry-run" in argv or "-n" in argv
+    args = [a for a in argv if a not in ("--dry-run", "-n")]
+    drop = {a[1:] for a in args if a.startswith("-")}
+    refs = [a for a in args if not a.startswith("-")]
+    if not refs:
+        refs = sorted(module("ls-filter").piped_refs() or [])
+    refs = [r for r in refs if r not in drop]
+    if not refs:
+        print(__doc__)
+        return 0
+    rc, paths = 0, {}
+    for e in rows():
+        who = [r for r in e["refs"] if r in refs]
+        if not who:
+            continue
+        told = 0
+        for ref in who:
+            if ref not in paths:
+                paths[ref] = path_of(ref, [e.get("path", "")], dry)
+            path = paths[ref]
+            if not path:
+                rc = 1
+                continue
+            msg = (f"A reply on Slack to the announcement of this work "
+                   f"(`wd tm {e['name'][3:]}`): {e['title']}: "
+                   f"{e['message']}\nDraft an answer for Rasmus to send, "
+                   f"in your reply here; never post it yourself.")
+            if dry:
+                print(f"would tell {ref}: {msg}")
+                told += 1
+                continue
+            p = run(["wt-tell", path,
+                     f"wd-reply:{date.today()}:{e['ref']}", "", msg],
+                    env=dict(os.environ, CLAUDE_MSG_FROM="wd reply (jrb)"))
+            if p.returncode:
+                say(f"{ref}: not told ({p.stderr.strip()})")
+                rc = 1
+            else:
+                say(f"told {ref}")
+                told += 1
+        if told == len(who) and not dry and e.get("ref", "-") != "-":
+            run(["notif", "seen-ref", e["ref"]])
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

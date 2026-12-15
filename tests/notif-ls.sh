@@ -136,5 +136,21 @@ _check "notif: ls and wc dispatch to notif-ls" \
   'test "$(notif ls --tsv | wc -l | tr -d " ")" = 6 \
     && notif wc --view | head -1 | grep -q "^pending 4"'
 
+# A reply to a `wd tmsend` post: its ctx names the doc and its units,
+# Done ones (no worktree) too.
+printf '%s\t%s\tSlack: J in #s\thi L\t%s\t\t\tslack\t\tslack:C1:1.2\n' \
+  "$(_a 10)" "tm:threads wt1:r/x-10 wt1:r/gone" "$_r" \
+  >> "$LOCAL_CONFIG/notifications"
+_check "tm: a reply row's session, units and ref from its ctx" \
+  'test "$(_col 8 tm)" = "tm:threads " \
+    && test "$(_col 9 tm)" = "wt1:r/x-10 " \
+    && test "$(_col 16 tm)" = "slack:C1:1.2 " \
+    && test "$(_col 13 tm:threads)" = "Slack: J in #s " \
+    && test -z "$(_col 13 tm:other)"'
+_check "tm: piped, every unit of the row, a Done one too" \
+  'test "$(notif-ls tm:threads | tr "\n" " ")" = "wt1:r/x-10 wt1:r/gone " \
+    && test "$(echo wt1:r/gone | notif-ls --tsv | cut -f13)" \
+    = "Slack: J in #s"'
+
 echo "$_pass passed, $_fail failed"
 test "$_fail" -eq 0
