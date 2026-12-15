@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """wt moved — how my work moved on a day, or per day/week over a
 range: my Linear tickets outside $WT_MOVED_SKIP teams (default RAS)
-that started (startedAt), shipped (completedAt) or were cancelled
-(canceledAt) then. One ticket counts in each movement it made. Days
+that started (startedAt), were cancelled (canceledAt) or shipped
+(completedAt) then. One ticket counts in each movement it made. Days
 are local.
 
   wt moved [DAY] [FILTER...] [--by topic] [--tsv]   one day (default
@@ -13,10 +13,10 @@ are local.
         --weeks) ending at DAY, newest first, zero rows kept; --by
         topic puts each row's topics under it, most moves first
         (`other`: in none), each count in its movement's column:
-          day         started  shipped  cancelled
-          2026-12-14        5       29          1
-            Threads         2       21          0
-            other           2        3          1
+          day         started  cancelled  shipped
+          2026-12-14        5          1       29
+            Threads         2          0       21
+            other           2          1        3
         --tsv: [bucket] movement dim value count (dim total, value
         all; topic rows with --by topic), one row per nonzero count;
         the bucket column only in history
@@ -36,8 +36,8 @@ import sys
 from importlib.machinery import SourceFileLoader
 
 BIN = os.path.dirname(os.path.realpath(__file__))
-MOVES = [("started", "startedAt"), ("shipped", "completedAt"),
-         ("cancelled", "canceledAt")]
+MOVES = [("started", "startedAt"), ("cancelled", "canceledAt"),
+         ("shipped", "completedAt")]
 QUERY = """query($f: IssueFilter, $a: String) {
   issues(first: 100, after: $a, filter: $f, includeArchived: true) {
     nodes { identifier startedAt completedAt canceledAt }
@@ -168,7 +168,7 @@ def line(label, cs, w, summary=False):
     a day/week summary bold soft yellow throughout, a topic plain
     with zeros dim."""
     out = [paint(f"{label:<{w}}", SUMMARY if summary else "")]
-    for c, n in zip(cs, (7, 7, 9)):
+    for c, n in zip(cs, (7, 9, 7)):
         sgr = SUMMARY if summary else "" if c else "2"
         out.append(paint(f"{c:>{n}}", sgr))
     print("  ".join(out))
@@ -259,8 +259,8 @@ def main(argv):
         return 0
     w = max([10] + [len(v) + 2 for _, t in ts for m, _ in MOVES
                     for v, _ in t[m][1]])
-    print(paint(f"{'week' if weeks else 'day':<{w}}  started  shipped"
-                "  cancelled", "2"))
+    print(paint(f"{'week' if weeks else 'day':<{w}}  started  cancelled"
+                "  shipped", "2"))
     for b, t in ts:
         line(str(b), [t[m][0] for m, _ in MOVES], w, summary=True)
         per = {}

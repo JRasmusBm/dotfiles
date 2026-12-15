@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # tests/wt-moved.sh — bin/wt-moved (`wt moved`): one day's started,
-# shipped and cancelled tickets, by topic, filtered, as TSV and piped
+# cancelled and shipped tickets, by topic, filtered, as TSV and piped
 # ids; history per day and per ISO week. Linear is a fake that pages
 # a fixture and logs each request; local time is UTC+2. A temp
 # LOCAL_CONFIG, nothing real touched.
@@ -57,7 +57,7 @@ chmod +x "$_t/linear"
 
 _check "day: one row, each movement's total; a ticket in each it made" \
   'test "$(_m 2026-12-10 | tr -s " " | tr "\n" ";")" \
-    = "day started shipped cancelled;2026-12-10 1 2 1;"'
+    = "day started cancelled shipped;2026-12-10 1 1 2;"'
 _check "day: one query, local midnight to midnight, mine, paged" \
   '_b="$(head -1 "$LOCAL_CONFIG/bodies")" \
     && test "$(wc -l < "$LOCAL_CONFIG/bodies")" -eq 2 \
@@ -68,37 +68,37 @@ _check "day: one query, local midnight to midnight, mine, paged" \
     && tail -1 "$LOCAL_CONFIG/bodies" | grep -qF "\"a\": \"c1\""'
 _check "day: --by topic, a row per topic, counts in movement columns" \
   'test "$(_m 2026-12-10 --by topic)" = "$(printf "%s\n" \
-    "day         started  shipped  cancelled" \
-    "2026-12-10        1        2          1" \
-    "  Threads         1        2          0" \
-    "  other           0        0          1")"'
+    "day         started  cancelled  shipped" \
+    "2026-12-10        1          1        2" \
+    "  Threads         1          0        2" \
+    "  other           0          1        0")"'
 _check "filter: bare prefix, t: and initials widen; -FILTER excludes" \
-  '_m 2026-12-10 thr | tr -s " " | grep -qx "2026-12-10 1 2 0" \
-    && _m 2026-12-10 t:tool other | tr -s " " | grep -qx "2026-12-10 0 0 1" \
-    && _m 2026-12-10 -other | tr -s " " | grep -qx "2026-12-10 1 2 0"'
+  '_m 2026-12-10 thr | tr -s " " | grep -qx "2026-12-10 1 0 2" \
+    && _m 2026-12-10 t:tool other | tr -s " " | grep -qx "2026-12-10 0 1 0" \
+    && _m 2026-12-10 -other | tr -s " " | grep -qx "2026-12-10 1 0 2"'
 _check "filter: a bare name naming no topic, or another dim, is refused" \
   '! wt-moved 2026-12-10 nope >/dev/null 2>&1 \
     && _m 2026-12-10 nope | grep -q "topics: Threads, Tooling, other" \
     && ! wt-moved 2026-12-10 board:x >/dev/null 2>&1'
 _check "tsv: movement dim value count, totals and topics" \
   'test "$(wt-moved 2026-12-10 --tsv --by topic | tr "\t\n" ":;")" \
-    = "started:total:all:1;started:topic:Threads:1;shipped:total:all:2;shipped:topic:Threads:2;cancelled:total:all:1;cancelled:topic:other:1;"'
+    = "started:total:all:1;started:topic:Threads:1;cancelled:total:all:1;cancelled:topic:other:1;shipped:total:all:2;shipped:topic:Threads:2;"'
 _check "piped: the counted ticket ids" \
   'test "$(wt-moved 2026-12-10 | tr "\n" " ")" = "X-1 X-2 X-4 "'
 _check "history: --days N, one row per day, newest first, zeros kept" \
   'test "$(_m 2026-12-10 --days 3 | tr -s " " | tr "\n" ";")" \
-    = "day started shipped cancelled;2026-12-10 1 2 1;2026-12-09 1 0 0;2026-12-08 0 0 0;"'
+    = "day started cancelled shipped;2026-12-10 1 1 2;2026-12-09 1 0 0;2026-12-08 0 0 0;"'
 _check "history: FROM..TO the same, either way round" \
   'test "$(_m 2026-12-08..2026-12-10)" = "$(_m 2026-12-10 --days 3)" \
     && test "$(_m 2026-12-10..2026-12-08)" = "$(_m 2026-12-10 --days 3)"'
 _check "history: --weeks N buckets by ISO week from its Monday" \
   'test "$(_m 2026-12-10 --weeks 2 | tr -s " " | tr "\n" ";")" \
-    = "week started shipped cancelled;2026-12-07 2 2 1;2026-11-30 2 0 0;" \
+    = "week started cancelled shipped;2026-12-07 2 1 2;2026-11-30 2 0 0;" \
     && grep -qF "\"gte\": \"2026-11-29T22:00:00.000Z\", \"lt\": \"2026-12-13T22:00:00.000Z\"" \
       "$LOCAL_CONFIG/bodies"'
 _check "history: --by topic rows under each bucket; tsv a bucket" \
   'test "$(_m 2026-12-10 --days 2 --by topic | tr -s " " | tr "\n" ";")" \
-    = "day started shipped cancelled;2026-12-10 1 2 1; Threads 1 2 0; other 0 0 1;2026-12-09 1 0 0; Tooling 1 0 0;" \
+    = "day started cancelled shipped;2026-12-10 1 1 2; Threads 1 0 2; other 0 1 0;2026-12-09 1 0 0; Tooling 1 0 0;" \
     && wt-moved 2026-12-10 --days 2 --tsv \
       | grep -qx "2026-12-09	started	total	all	1"'
 # _tty CMD...: CMD's output with its stdout a terminal.
@@ -123,8 +123,8 @@ _e="$(printf "\033")"
 _check "color: day rows bold yellow, topic zeros dim, only on a terminal" \
   '_o="$(_tty wt-moved 2026-12-10 --by topic)" \
     && _y="$_e\[1;38;5;221m" \
-    && echo "$_o" | grep -q "^${_y}2026-12-10$_e.*${_y}      2" \
-    && echo "$_o" | grep -q "^  Threads  .*      2  $_e\[2m        0" \
+    && echo "$_o" | grep -q "^${_y}2026-12-10$_e.*${_y}        1$_e.*${_y}      2" \
+    && echo "$_o" | grep -q "^  Threads  .*      1  $_e\[2m        0$_e\[0m        2" \
     && echo "$_o" | grep -q "^$_e\[2mday" \
     && ! echo "$_o" | grep -q "$_e\[3[126]" \
     && ! NO_COLOR=1 _tty wt-moved 2026-12-10 | grep -q "$_e" \
