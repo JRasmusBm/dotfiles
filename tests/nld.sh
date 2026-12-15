@@ -111,13 +111,13 @@ _check "show: replies and thread" \
   'nld show stray:slack:C1:1.5 | grep -q "^  me: Fixed it$"'
 
 : > "$LOG"
-nld new -n stray:watch:w1 > "$_t/out" 2>&1
-_check "new -n: says what it would do, does nothing" \
+nld tasks -n stray:watch:w1 > "$_t/out" 2>&1
+_check "tasks -n: says what it would do, does nothing" \
   'grep -q "^would create a ABC ticket .Bo: Can we add CSV?." "$_t/out" \
     && test ! -s "$LOG" && test ! -e "$_t/gql"'
 
-echo stray:watch:w1 | nld new > "$_t/out" 2>&1
-_check "new: ticket in the old team, related, wt feat in repo, dropped" \
+echo stray:watch:w1 | nld tasks > "$_t/out" 2>&1
+_check "tasks: ticket in the old team, related, wt feat in repo, dropped" \
   'grep -q "teamId.*t1.*assigneeId.*me.*Bo: Can we add CSV?" "$_t/gql" \
     && grep -q "Follows ABC-4" "$_t/gql" \
     && grep -q "issueRelationCreate.*\"a\": \"i8\", \"b\": \"ABC-4\"" \
@@ -127,13 +127,13 @@ _check "new: ticket in the old team, related, wt feat in repo, dropped" \
     && test ! -e "$LOCAL_CONFIG/strays/watch_w1.json" \
     && ! grep -q "stray:watch:w1" "$_inbox"'
 
-nld new stray:watch:w2 > "$_t/out" 2>&1
+nld tasks stray:watch:w2 > "$_t/out" 2>&1
 _rc=$?
-_check "new: no old ticket, no STRAY_TEAM: its error, exit 1, kept" \
+_check "tasks: no old ticket, no STRAY_TEAM: its error, exit 1, kept" \
   'test "$_rc" -eq 1 && grep -q "stray:watch:w2: no team" "$_t/out" \
     && test -e "$LOCAL_CONFIG/strays/watch_w2.json"'
-STRAY_TEAM=ZZZ nld new stray:watch:w2 > "$_t/out" 2>&1
-_check "new: a team Linear doesn't know is that stray's error" \
+STRAY_TEAM=ZZZ nld tasks stray:watch:w2 > "$_t/out" 2>&1
+_check "tasks: a team Linear doesn't know is that stray's error" \
   'grep -q "no Linear team ZZZ" "$_t/out"'
 
 : > "$LOG"
@@ -166,15 +166,20 @@ _check "wd no longer lists it" '! wd | grep -q "^  stray "'
 NOTIFY_CLASS=check NOTIFY_REF=chk:r1 notify "FYI" "read me" 2>/dev/null
 NOTIFY_CLASS=check NOTIFY_REF=chk:r2 notify "FYI 2" "and me" 2>/dev/null
 notify "plain" "no ref" 2>/dev/null
-notif-ls class:check | nld new > "$_t/out" 2>&1
+notif-ls class:check | nld resume > "$_t/out" 2>&1
 _rc=$?
-_check "new on piped non-stray rows: skipped, kept" \
+_check "resume on piped non-stray rows: skipped, kept" \
   'test "$_rc" -eq 0 && test ! -s "$_t/out" \
     && test "$(grep -c "	check	" "$_inbox")" -eq 2'
-nld new chk:r1 > "$_t/out" 2>&1
+STRAY_TEAM=ABC nld tasks -n chk:r1 > "$_t/out" 2>&1
+_check "tasks -n on a non-stray ref: its row's ticket" \
+  'grep -q "^would create a ABC ticket .FYI: read me., then" "$_t/out" \
+    && grep -q "; clear FYI — read me$" "$_t/out"'
+nld tasks chk:none > "$_t/out" 2>&1
 _rc=$?
-_check "new on a non-stray ref: its stderr line, exit 1" \
-  'test "$_rc" -eq 1 && grep -q "^nld: chk:r1: no such stray" "$_t/out"'
+_check "tasks on a ref no row or stray has: its stderr line, exit 1" \
+  'test "$_rc" -eq 1 \
+    && grep -q "^nld: chk:none: no such stray or pending row" "$_t/out"'
 nld clear -n chk:r1 > "$_t/out" 2>&1
 _check "clear -n on a ref: says so, keeps it" \
   'grep -qx "would clear chk:r1" "$_t/out" \
@@ -222,9 +227,9 @@ nld clear stray:watch:w3 2>/dev/null
 _add '{"ref":"watch:w5","title":"Watch: Ed","text":"Retry me","who":"Ed",
 "ticket":"XYZ-1","repo":"'"$_t/r"'"}'
 : > "$LOG"
-WT_PARTIAL=1 STRAY_TEAM=ABC nld new stray:watch:w5 > "$_t/out" 2>&1
+WT_PARTIAL=1 STRAY_TEAM=ABC nld tasks stray:watch:w5 > "$_t/out" 2>&1
 _rc=$?
-_check "new: old team unknown, STRAY_TEAM's; wt feat half done: kept" \
+_check "tasks: old team unknown, STRAY_TEAM's; wt feat half done: kept" \
   'test "$_rc" -eq 1 && grep -q "wt feat failed" "$_t/out" \
     && grep -q "teams.*XYZ" "$_t/gql" && grep -q "teamId.*t1.*Retry me" \
       "$_t/gql" \
@@ -232,11 +237,70 @@ _check "new: old team unknown, STRAY_TEAM's; wt feat half done: kept" \
       "$LOCAL_CONFIG/strays/watch_w5.json")" = "$(cd "$_t/r" && pwd -P)"'
 _n="$(jq -r .issue_id "$LOCAL_CONFIG/strays/watch_w5.json")"
 : > "$LOG"
-STRAY_TEAM=ABC nld new stray:watch:w5 > "$_t/out" 2>&1
-_check "new retry: worktree there, no second wt feat or ticket; dropped" \
+STRAY_TEAM=ABC nld tasks stray:watch:w5 > "$_t/out" 2>&1
+_check "tasks retry: worktree there, no second wt feat or ticket; dropped" \
   '! grep -q "^wt feat" "$LOG" && grep -qx "lin state In Progress $_n" "$LOG" \
     && test "$(grep -c "issueCreate" "$_t/gql")" -eq 2 \
     && test ! -e "$LOCAL_CONFIG/strays/watch_w5.json"'
+
+(cd "$_t/r" && NOTIFY_CLASS=fail notify "CI red" "build https://ci/1" \
+  && NOTIFY_CLASS=fail notify "Lint red" "eslint") 2>/dev/null
+: > "$LOG"
+_n0="$(grep -c issueCreate "$_t/gql")"
+notif-ls class:fail | STRAY_TEAM=ABC nld task > "$_t/out" 2>&1
+_check "task: one ticket for all rows, both texts and the link; started" \
+  'test "$(grep -c issueCreate "$_t/gql")" -eq $((_n0 + 1)) \
+    && tail -1 "$_t/gql" | grep -q "title.*Lint red: eslint" \
+    && tail -1 "$_t/gql" | grep -q "title.*CI red: build" \
+    && tail -1 "$_t/gql" | grep -q "\*\*CI red\*\* (\[link\](https://ci/1))" \
+    && test "$(grep -c "^wt feat" "$LOG")" -eq 1 \
+    && grep -q "^wt feat .* @r " "$LOG" \
+    && grep -q "^lin state In Progress ABC-" "$LOG" \
+    && ! grep -q "	fail	" "$_inbox"'
+(cd "$_t/r" && NOTIFY_CLASS=fail notify "A" "one" \
+  && NOTIFY_CLASS=fail notify "B" "two") 2>/dev/null
+notif-ls class:fail | STRAY_TEAM=ABC nld tasks -n > "$_t/out" 2>&1
+_check "tasks -n: a ticket per row" \
+  'test "$(grep -c "^would create a ABC ticket" "$_t/out")" -eq 2'
+
+notif-ls class:fail > "$_t/piped"
+FZF_DEFAULT_OPTS=--filter=one nld sel < "$_t/piped" > "$_t/out" 2>&1
+_check "sel, no verb: the picked row, as nls pipes it" \
+  'test "$(cat "$_t/out")" = "$(grep "$(notif-ls --tsv class:fail \
+      | awk -F"\t" "\$14 == \"one\" { print \$17 }")" "$_t/piped")"'
+FZF_DEFAULT_OPTS=--filter=fail nld sel clear -n < "$_t/piped" \
+  > "$_t/out" 2>&1
+_check "sel VERB: nld VERB gets the picks" \
+  'test "$(grep -c "^would clear [AB] — " "$_t/out")" -eq 2'
+FZF_DEFAULT_OPTS=--filter=zzz nld sel clear < "$_t/piped" > "$_t/out" 2>&1
+_check "sel, nothing picked: exit 130, nothing runs" \
+  'test $? -eq 130 && test "$(grep -c "	fail	" "$_inbox")" -eq 2'
+FZF_DEFAULT_OPTS=--filter=two nld sel < /dev/null > "$_t/out" 2>&1
+_check "sel, none piped: every pending row" \
+  'test "$(wc -l < "$_t/out" | tr -d " ")" -eq 1'
+
+cat > "$_t/bin/notif" <<X
+#!/bin/sh
+test "\$1" = go || exec "$_root/bin/notif" "\$@"
+echo "notif \$*" >> "\$LOG"
+X
+chmod +x "$_t/bin/notif"
+(cd "$_t/r" && TMUX_PANE=%7 NOTIFY_CLASS=step notify "P1" "x" \
+  && TMUX_PANE=%8 NOTIFY_CLASS=step notify "P2" "y") 2>/dev/null
+: > "$LOG"
+notif-ls pending fail step | nld open > "$_t/out" 2>&1
+_check "open: each link-only row, the last placed one only; rows stay" \
+  'test "$(grep -c "^notif go  " "$LOG")" -eq 2 \
+    && test "$(grep -c "^notif go %" "$LOG")" -eq 1 \
+    && grep -q "2 rows with a place, jumping to the last only" "$_t/out" \
+    && test "$(grep -c "	step	" "$_inbox")" -eq 2'
+rm "$_t/bin/notif"
+
+_add '{"ref":"watch:w6","title":"t","text":"Bot: Bot says hi","who":"Bot"}'
+_add '{"ref":"watch:w7","title":"t","text":"anon"}'
+_check "ls: no who prefix twice, none when who is unknown" \
+  'nld ls | grep -q "^stray:watch:w6	Bot: Bot says hi$" \
+    && nld ls | grep -q "^stray:watch:w7	anon$"'
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" -eq 0

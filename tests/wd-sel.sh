@@ -10,7 +10,7 @@ _t="$(mktemp -d /tmp/wd-sel.XXXX)"
 test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
 mkdir -p "$_t/bin" "$_t/fake" "$_t/home/.private/bin"
 export HOME="$_t/home"
-cp "$_root/bin/wd" "$_root/bin/wd-sel" "$_t/bin/"
+cp "$_root/bin/wd" "$_root/bin/wd-sel" "$_root/bin/sel-fzf" "$_t/bin/"
 printf '#!/bin/sh\n# wd-help: echo\necho "args $*"; cat\n' \
   > "$_t/bin/wd-echo"
 chmod +x "$_t/bin/wd-echo"
@@ -18,11 +18,12 @@ cat > "$_t/fake/wt" <<'FAKE'
 #!/bin/sh
 case "$1 $2" in
   "ls --refs") printf 'r:alpha\nr:beta\n' ;;
-  ref*) case "$2" in
-      r:alpha|r:beta|r:gamma) printf 'idle\t%s\trepo\tb\ta\t1m\tRA\t-\t-\t-\t/p/%s\n' \
-        "${2#r:}" "${2#r:}" ;;
-      *) echo "wt ref: $2: not a ref" >&2; exit 1 ;;
-    esac ;;
+  "ref --keyed") while read -r r; do case "$r" in
+      r:alpha|r:beta|r:gamma)
+        printf '%s\tidle\t%s\trepo\tb\ta\t1m\tRA\t-\t-\t-\t/p/%s\n' \
+          "$r" "${r#r:}" "${r#r:}" ;;
+      *) echo "wt ref: $r: not a ref" >&2 ;;
+    esac; done ;;
 esac
 FAKE
 chmod +x "$_t/fake/wt"

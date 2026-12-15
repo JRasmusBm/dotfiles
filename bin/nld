@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""nld [clear|new|resume|add|ls|show] [-n] [REF...]  (notif do)
+"""nld [clear|open|task|tasks|resume|sel|add|ls|show] [-n] [REF...]
+(notif do)
 
 Acts on inbox rows `nls F` pipes in (the selection), or on refs. A
 stray is a reply in a watched thread whose worktree is gone: a
@@ -10,17 +11,31 @@ $LOCAL_CONFIG/strays/. Its ref is `stray:<source ref>`.
   nld clear      clear each row, any class, as a reply or a visit
                  would (to recent); a ref: its rows (`notif
                  seen-ref`); a stray's payload too
-  nld new        a Linear ticket per stray, in the old ticket's team
-                 (else $STRAY_TEAM), related to it, the replies,
-                 thread and link its description; then `wt feat` in
-                 its repo (payload repo, else
-                 ~/.private/bin/wt-start-repo, else the cwd's) and
-                 In Progress, as `wd start`; then cleared. A retry
-                 reuses the ticket, and the worktree a failed `wt
-                 feat` left
+  nld open       open each row as its toast's click does (`notif
+                 go`); rows stay. Several: every link-only row (no
+                 pane, chat or worktree) opens, and only the last
+                 row with a place jumps: one screen holds one pane
+  nld task       ONE Linear ticket for all the rows, any class: each
+                 row's text and link (a stray's replies and thread)
+                 its description, in the first old ticket's team
+                 (else $STRAY_TEAM), related to every old ticket;
+                 then `wt feat` in its repo (a stray's payload repo
+                 or a row's, else ~/.private/bin/wt-start-repo, else
+                 the cwd's) and In Progress, as `wd start`; the rows
+                 clear once it started. A retry reuses the ticket,
+                 and the worktree a failed `wt feat` left
+  nld tasks      the same, a ticket per row
   nld resume     `wt resume` its old worktree, tell its agent the
                  replies and a short thread (wt-tell key
                  nld:<day>:<ref>); cleared
+  nld sel [VERB [ARG...]]
+                 pick rows in fzf: the piped ones (none piped:
+                 every pending one), each its `nls` line, its
+                 message and a stray's payload as preview; space or
+                 TAB marks, ctrl-a all, ctrl-d none, enter runs `nld
+                 VERB ARG...` on the marked rows (else the cursor's).
+                 No VERB: prints them as `nls` pipes them. Esc: exit
+                 130. Needs a terminal
   nld add        one JSON object on stdin: ref, title, text
                  (required); url, who, ticket (the old one), slug
                  (its worktree), repo (its main checkout), thread
@@ -30,27 +45,32 @@ $LOCAL_CONFIG/strays/. Its ref is `stray:<source ref>`.
   nld show REF   its payload, readable
 
   nls fyi age:>1d | nld clear
-  nls class:stray | nld new
-  nld ls | grep alice | nld new -n
+  nls class:stray | nld tasks
+  nls fail | nld sel task
+  nld ls | grep alice | nld tasks -n
+  nls stray | nld sel resume
 
-Refs from args, else a piped stdin: a line whose second TAB field is
-a row's id (`nls` piped) is that row, any other its first field, a
-ref. new and resume take strays only, skipping other piped rows.
+Refs or row ids from args, else a piped stdin: a line whose second
+TAB field is a row's id (`nls` piped) is that row, any other its
+first field, a ref: a stray, else the pending rows tagged with it
+(NOTIFY_REF). resume takes strays only, skipping other piped rows.
 One that fails is its stderr line and exit 1, the others still go.
 -n: print what each would run, change nothing. A reply added while
-new or resume ran keeps its stray (a stderr line): run it again to
-pass it on.
+a task or resume ran keeps its stray (a stderr line): run it again
+to pass it on.
 """
 
 import importlib.util
+import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from datetime import date
 from importlib.machinery import SourceFileLoader
 
@@ -116,8 +136,11 @@ def locked(ref):
 
 
 def update(s, **kw):
-    """Set kw on s and on its payload as it is now on disk."""
+    """Set kw on s and, for a stray, on its payload as it is now on
+    disk."""
     s.update(kw)
+    if "row" in s:
+        return
     with locked(s["ref"]):
         cur = load(s["ref"]) or dict(s)
         cur.update(kw)
@@ -145,9 +168,15 @@ def clip(s, n):
     return s if len(s) <= n else s[:n - 1] + "…"
 
 
+def said(who, text):
+    """`who: text`; text alone when who is unknown or already starts
+    it."""
+    return text if not who or text.startswith(who) else f"{who}: {text}"
+
+
 def summary(s):
     n = len(s.get("replies", []))
-    return (f"{s.get('who') or '?'}: {clip(first(s['text']), 60)}"
+    return (said(s.get("who"), clip(first(s["text"]), 60))
             + (f"  [was {s['ticket']}]" if s.get("ticket") else "")
             + (f" ({n} replies)" if n > 1 else ""))
 
@@ -157,12 +186,35 @@ def show(s):
     out += [f"{k}: {s[k]}" for k in ("ticket", "slug", "repo", "url",
                                       "issue") if s.get(k)]
     out += ["", "Replies:"]
-    out += [f"  {r.get('who') or '?'}: {r['text']}" for r in s["replies"]]
+    out += ["  " + said(r.get("who"), r["text"]) for r in s["replies"]]
     if s.get("thread"):
         out += ["", "Thread:"]
-        out += [f"  {m.get('who') or '?'}: {m.get('text', '')}"
+        out += ["  " + said(m.get("who"), str(m.get("text", "")))
                 for m in s["thread"]]
     return "\n".join(out)
+
+
+LINK = re.compile(r'[a-z][a-z0-9+.-]*://[^][\s<>"()]+')
+
+
+def as_item(e):
+    """A row as a stray-shaped item: its title and message the reply,
+    the first link in them, its path's repo."""
+    m = LINK.search(e["title"] + " " + e["message"])
+    root = module("wt-ls").main_root(e["path"]) \
+        if os.path.isdir(e["path"] or "") else None
+    return {"row": e, "title": e["title"], "who": e["title"],
+            "text": e["message"] or e["title"], "repo": root,
+            "replies": [{"who": e["title"], "text": e["message"]
+                         or e["title"], "url": m.group(0) if m else ""}]}
+
+
+def name(s):
+    return clip(what(s["row"]), 60) if "row" in s else "stray:" + s["ref"]
+
+
+def headline(s):
+    return clip(said(s.get("who"), first(s["text"])), 80)
 
 
 def cmd_add(_argv):
@@ -211,14 +263,15 @@ def add(new):
 def description(s):
     out = []
     for r in s["replies"]:
-        out.append(f"**{r.get('who') or '?'}**"
-                   + (f" ([link]({r['url']}))" if r.get("url") else "")
-                   + ":\n\n" + "\n".join("> " + ln for ln in
-                                        r["text"].splitlines()))
+        head = " ".join(x for x in (
+            f"**{r['who']}**" if r.get("who") else "",
+            f"([link]({r['url']}))" if r.get("url") else "") if x)
+        out.append((head + ":\n\n" if head else "") + "\n".join(
+            "> " + ln for ln in r["text"].splitlines()))
     if s.get("thread"):
         out.append("Thread:\n\n" + "\n".join(
-            f"- **{m.get('who') or '?'}**: "
-            + " ".join(str(m.get("text", "")).split())
+            "- " + said(f"**{m['who']}**" if m.get("who") else "",
+                        " ".join(str(m.get("text", "")).split()))
             for m in s["thread"]))
     if s.get("url"):
         out.append(f"Link: {s['url']}")
@@ -227,17 +280,20 @@ def description(s):
     return "\n\n".join(out)
 
 
-def teams_of(s):
-    m = TICKET.match(s.get("ticket") or "")
-    ts = [m.group(1).upper() if m else "", os.environ.get("STRAY_TEAM", "")]
+def teams_of(items):
+    ts = [m.group(1).upper() for m in (
+        TICKET.match(s.get("ticket") or "") for s in items) if m]
+    ts.append(os.environ.get("STRAY_TEAM", ""))
     return [t for i, t in enumerate(ts) if t and t not in ts[:i]]
 
 
-def ticket_of(s, gql):
-    """(identifier, url), creating it once: a retry reuses it."""
-    if s.get("issue"):
-        return s["issue_id"], s["issue"]
-    teams = teams_of(s)
+def ticket_of(items, gql):
+    """(identifier, url) of one ticket for items, created once: a
+    retry reuses it."""
+    have = {(s.get("issue_id"), s.get("issue")) for s in items}
+    if len(have) == 1 and None not in next(iter(have)):
+        return next(iter(have))
+    teams = teams_of(items)
     if not teams:
         raise RuntimeError("no team: no old ticket and no $STRAY_TEAM")
     for team in teams:
@@ -248,22 +304,27 @@ def ticket_of(s, gql):
             break
     else:
         raise RuntimeError("no Linear team " + " or ".join(teams))
-    who = s.get("who") or "?"
+    desc = description(items[0]) if len(items) == 1 else "\n\n".join(
+        f"### {headline(s)}\n\n{description(s)}" for s in items)
     d = gql("mutation($i: IssueCreateInput!) { issueCreate(input: $i) "
             "{ issue { id identifier url } } }",
             {"i": {"teamId": nodes[0]["id"], "assigneeId": d["viewer"]["id"],
-                   "title": clip(f"{who}: {first(s['text'])}", 80),
-                   "description": description(s)}})
+                   "title": title_of(items), "description": desc}})
     i = d["issueCreate"]["issue"]
-    update(s, issue_id=i["identifier"], issue=i["url"])
-    if s.get("ticket"):
+    for s in items:
+        update(s, issue_id=i["identifier"], issue=i["url"])
+    for old in dict.fromkeys(s["ticket"] for s in items if s.get("ticket")):
         try:
             gql("mutation($a: String!, $b: String!) { issueRelationCreate("
                 "input: {issueId: $a, relatedIssueId: $b, type: related}) "
-                "{ success } }", {"a": i["id"], "b": s["ticket"]})
+                "{ success } }", {"a": i["id"], "b": old})
         except RuntimeError as e:
-            say(f"{i['identifier']}: not related to {s['ticket']}: {e}")
+            say(f"{i['identifier']}: not related to {old}: {e}")
     return i["identifier"], i["url"]
+
+
+def title_of(items):
+    return clip("; ".join(headline(s) for s in items), 80)
 
 
 def worktree_of(root, tk):
@@ -279,62 +340,68 @@ def worktree_of(root, tk):
     return None
 
 
-def do_new(s, dry):
-    ref = "stray:" + s["ref"]
+def do_task(items, dry):
+    """One ticket for items, started (`wt feat`, In Progress), then
+    the items cleared."""
+    names = ", ".join(name(s) for s in items)
     ws = module("wd-start")
-    given = s.get("repo") if os.path.isdir(s.get("repo") or "") else None
+    given = next((s["repo"] for s in items
+                  if os.path.isdir(s.get("repo") or "")), None)
     if dry:
-        if not teams_of(s):
-            say(f"{ref}: no team: no old ticket and no $STRAY_TEAM")
+        if not teams_of(items):
+            say(f"{names}: no team: no old ticket and no $STRAY_TEAM")
             return False
-        print(f"would create a {teams_of(s)[0]} ticket "
-              f"'{clip((s.get('who') or '?') + ': ' + first(s['text']), 80)}'"
-              f", then wt feat it in {given or 'its repo'}; clear {ref}")
+        print(f"would create a {teams_of(items)[0]} ticket "
+              f"'{title_of(items)}', then wt feat it in "
+              f"{given or 'its repo'}; clear {names}")
         return True
     try:
-        tk, url = ticket_of(s, module("prio").gql)
+        tk, url = ticket_of(items, module("prio").gql)
     except RuntimeError as e:
-        say(f"{ref}: {e}")
+        say(f"{names}: {e}")
         return False
     root, why = ws.repo_of(url, given)
     if not root:
-        say(f"{ref}: {tk}: {why}")
+        say(f"{names}: {tk}: {why}")
         return False
     if run(["wt-quiet", "ok", root]).returncode == 1:
-        say(f"{ref}: {tk}: {os.path.basename(root)} is quiet (wt quiet), "
+        say(f"{names}: {tk}: {os.path.basename(root)} is quiet (wt quiet), "
             "not started")
         return False
-    wt = s.get("started") and worktree_of(root, tk)
+    wt = any(s.get("started") for s in items) and worktree_of(root, tk)
     if wt:
-        say(f"{ref}: {tk}: {os.path.basename(wt)} already there, "
+        say(f"{names}: {tk}: {os.path.basename(wt)} already there, "
             "no wt feat")
     else:
-        update(s, started={"repo": root})
+        for s in items:
+            update(s, started={"repo": root})
         env = {k: v for k, v in os.environ.items()
                if k != "WT_PROMPT_EXTRA"}
         p = run(["wt", "feat", url], cwd=root,
                 env=dict(env, WT_NO_ATTACH="1"))
         if p.returncode:
-            say(f"{ref}: {tk}: wt feat failed: {last_err(p)}")
+            say(f"{names}: {tk}: wt feat failed: {last_err(p)}")
             return False
         wt = worktree_of(root, tk)
         if wt:
-            update(s, started={"repo": root, "slug": os.path.basename(wt)})
+            for s in items:
+                update(s, started={"repo": root,
+                                   "slug": os.path.basename(wt)})
     if run(["lin", "state", "In Progress", tk]).returncode:
-        say(f"{ref}: {tk} started, Linear not moved (lin state)")
+        say(f"{names}: {tk} started, Linear not moved (lin state)")
     print(f"started {tk} in {os.path.basename(root)}")
-    return do_clear(s, False)
+    return all([do_clear(s, False) for s in items])
 
 
 THREAD_MAX = 2000
 
 
 def told(s):
-    out = [f"{r.get('who') or '?'}: {r['text']}"
+    out = [said(r.get("who"), r["text"])
            + (f" {r['url']}" if r.get("url") else "")
            for r in s.get("replies") or [s]]
-    thread = [f"- {m.get('who') or '?'}: "
-              + " ".join(str(m.get("text", "")).split())
+    thread = ["- " + said(m.get("who"),
+                          " ".join(str(m.get("text", "")).split()))
               for m in s.get("thread") or []]
     if thread and sum(map(len, thread)) <= THREAD_MAX:
         out += ["Thread:"] + thread
@@ -376,6 +443,8 @@ def do_resume(s, dry):
 
 
 def do_clear(s, dry):
+    if "row" in s:
+        return s["row"]["state"] != "pending" or clear_line(s["row"], dry)
     ref = "stray:" + s["ref"]
     if dry:
         print(f"would clear {ref}")
@@ -395,42 +464,128 @@ def do_clear(s, dry):
     return True
 
 
-ACTS = {"new": do_new, "resume": do_resume, "clear": do_clear}
+def cmd_sel(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    nl = module("notif-ls")
+    pipe = nl.lf.piped()
+    es = nl.rows()
+    nl.place(es)
+    es = nl.lf.picked(es, pipe, nl.key) if pipe is not None \
+        else [e for e in es if e["state"] == "pending"]
+    if not es:
+        say("sel: no rows")
+        return 1
+    w = nl.width(es)
+    with tempfile.TemporaryDirectory(prefix="nld-sel.") as d:
+        for n, e in enumerate(es):
+            s = e["class"] == "stray" and load(e["ref"][6:])
+            with open(os.path.join(d, str(n)), "w") as f:
+                f.write(e["title"] + "\n\n" + e["message"] + "\n"
+                        + ("\n" + show(s) + "\n" if s else ""))
+        p = subprocess.run(
+            [os.path.join(BIN, "sel-fzf"), "nld sel",
+             " ".join(["nld"] + argv), "--with-nth", "2..",
+             "--preview", f"cat {shlex.quote(d)}/{{1}}"],
+            input="".join(f"{n}\t{''.join(nl.view(e, w))}\n"
+                          for n, e in enumerate(es)),
+            stdout=subprocess.PIPE, text=True)
+    if p.returncode:
+        return p.returncode
+    picks = [es[int(ln.split("\t")[0])] for ln in p.stdout.splitlines()]
+    out = io.StringIO()
+    with redirect_stdout(out):
+        nl.lf.emit(picks, nl.key)
+    if not argv:
+        sys.stdout.write(out.getvalue())
+        return 0
+    return subprocess.run([os.path.join(BIN, "nld")] + argv,
+                          input=out.getvalue(), text=True).returncode
 
 
-def targets(name, pairs):
-    """What piped lines or args name: a stray's ref, else a row to
-    clear; rows only new or resume can't take are skipped."""
-    by_id = {e["id"]: e for e in module("notif-ls").rows()}
+def do_open(rows, dry):
+    """Each row as its toast's click opens it (`notif go`): every
+    link-only one, and of those with a place only the last."""
+    def bare(e):
+        return not e["pane"] and e["sid"] == "-" \
+            and "/.worktrees/" not in e["path"]
+    placed = [e for e in rows if not bare(e)]
+    if len(placed) > 1:
+        say(f"open: {len(placed)} rows with a place, jumping to the "
+            "last only")
+    ok = True
+    for e in [e for e in rows if bare(e)] + placed[-1:]:
+        args = ["notif", "go", e["pane"], e["ctx"], e["path"],
+                "" if e["sid"] == "-" else e["sid"]]
+        if dry:
+            print("would " + shlex.join(args))
+            continue
+        p = run(args)
+        if p.returncode:
+            say(f"{clip(what(e), 60)}: not opened: {last_err(p)}")
+            ok = False
+    return ok
+
+
+ACTS = {"tasks": lambda s, dry: do_task([s], dry), "resume": do_resume,
+        "clear": do_clear}
+VERBS = list(ACTS) + ["task", "open"]
+
+
+def targets(verb, pairs):
+    """What piped lines or args name: rows (dicts) or refs (a stray's,
+    else one no row carries); rows resume can't take are skipped."""
+    rows = module("notif-ls").rows()
+    by_id = {e["id"]: e for e in rows}
     out = {}
     for r, i in pairs:
         e = by_id.get(i)
-        if not e:
-            if r:
-                out[r] = r
-            elif i:
+        if not e and not r:
+            if i:
                 say(f"{i}: no such row")
-        elif e["class"] == "stray" and e["ref"] != "-":
+            continue
+        if not e:
+            tagged = [x for x in rows if x["ref"] == r
+                      and x["state"] == "pending"]
+            if verb in ("task", "tasks") and load(strip(r)) \
+                    or verb in ("clear", "resume") or not tagged:
+                out[r] = r
+            for x in tagged if r not in out else []:
+                out[x["id"]] = x
+        elif e["class"] == "stray" and e["ref"] != "-" and verb != "open":
             out[e["ref"]] = e["ref"]
-        elif name == "clear" and e["state"] == "pending":
+        elif verb == "open" or verb != "resume" and e["state"] == "pending":
             out[i] = e
     return list(out.values())
 
 
-def act(name, refs, dry):
-    rc = 0
+def strip(r):
+    return r[6:] if r.startswith("stray:") else r
+
+
+def act(verb, refs, dry):
+    rc, items = 0, []
     for r in refs:
-        if isinstance(r, dict):
-            rc = rc or (0 if clear_line(r, dry) else 1)
+        s = as_item(r) if isinstance(r, dict) else load(strip(r))
+        if s and (verb != "open" or "row" in s):
+            items.append(s)
             continue
-        s = load(r[6:] if r.startswith("stray:") else r)
-        if s:
-            ok = ACTS[name](s, dry)
-        elif name == "clear":
+        if verb == "clear":
             ok = clear_row(r, dry)
         else:
-            say(f"{r}: no such stray (nld ls)")
+            say(f"{r}: no such stray" + (" (nld ls)" if verb == "resume"
+                                         else " or pending row (nls)"))
             ok = False
+        rc = rc or (0 if ok else 1)
+    if verb == "open":
+        ok = do_open([s["row"] for s in items], dry) if items else True
+        return rc or (0 if ok else 1)
+    if verb == "task":
+        ok = do_task(items, dry) if items else True
+        return rc or (0 if ok else 1)
+    for s in items:
+        ok = ACTS[verb](s, dry)
         rc = rc or (0 if ok else 1)
     return rc
 
@@ -445,14 +600,17 @@ def clear_row(ref, dry):
     return p.returncode == 0
 
 
+def what(e):
+    return e["title"] + (" — " + e["message"] if e["message"] else "")
+
+
 def clear_line(e, dry):
-    what = e["title"] + (" — " + e["message"] if e["message"] else "")
     if dry:
-        print(f"would clear {what}")
+        print(f"would clear {what(e)}")
         return True
     p = run(["notif", "seen-row", e["raw"]])
     if p.returncode:
-        say(f"{what}: not cleared: {last_err(p)}")
+        say(f"{what(e)}: not cleared: {last_err(p)}")
     return p.returncode == 0
 
 
@@ -466,23 +624,24 @@ def main(argv):
     cmd, rest = argv[0], argv[1:]
     if cmd == "add":
         return cmd_add(rest)
+    if cmd == "sel":
+        return cmd_sel(rest)
     if cmd == "ls":
         for s in strays():
             print(f"stray:{s['ref']}\t{summary(s)}")
         return 0
     if cmd == "show":
-        s = rest and load(rest[0][6:] if rest[0].startswith("stray:")
-                          else rest[0])
+        s = rest and load(strip(rest[0]))
         if not s:
             say(f"{' '.join(rest) or 'show'}: no such stray")
             return 1
         print(show(s))
         return 0
-    if cmd not in ACTS:
+    if cmd not in VERBS:
         say(f"no {cmd} (nld --help)")
         return 2
     dry = any(a in ("-n", "--dry-run") for a in rest)
-    pairs = [(a, "") for a in rest if a not in ("-n", "--dry-run")]
+    pairs = [(a, a) for a in rest if a not in ("-n", "--dry-run")]
     if not pairs:
         pairs = module("ls-filter").piped() or []
     if not pairs:

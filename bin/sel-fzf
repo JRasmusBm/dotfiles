@@ -1,0 +1,24 @@
+#!/bin/sh
+# sel-fzf — the multi-pick `wd sel` and `nld sel` share: TAB-separated
+# lines on stdin, the marked ones (or the one under the cursor when
+# none is marked) on stdout, whole.
+#
+# sel-fzf PROG ACTION [FZF_ARG...]
+#   PROG names the caller in errors, ACTION what enter runs (the
+#   header); FZF_ARGs add --with-nth, --preview and the like.
+# space or TAB marks (●; shift-TAB up), ctrl-a all, ctrl-d none.
+# Nothing picked (Esc): exit 130. No terminal: exit 1. Tests drive it
+# through FZF_DEFAULT_OPTS=--filter=QUERY.
+
+set -u
+_prog="$1" _act="$2"
+shift 2
+test -r /dev/tty || { echo "$_prog: fzf needs a terminal" >&2; exit 1; }
+# fzf reads keys from /dev/tty; its list comes from stdin.
+_out="$(fzf --multi --reverse --delimiter "$(printf '\t')" \
+  --marker '● ' \
+  --header "space/TAB mark · ctrl-a all · ctrl-d none · enter: $_act" \
+  --bind 'space:toggle+down,ctrl-a:select-all,ctrl-d:deselect-all' \
+  --preview-window=right,50%,wrap "$@")" || true
+test -n "$_out" || exit 130
+printf '%s\n' "$_out"
