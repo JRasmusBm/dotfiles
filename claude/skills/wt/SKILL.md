@@ -174,11 +174,12 @@ me: never add a state that lets work go quiet. What is in it, not the
 picker: `notif ls` (`nls`) rows, pending then recent; `notif wc`
 (`nlc`) counts per state, class, repo, board (`--by day` too). Same
 filter grammar as `wt ls` (`nlc fail`, `nls bl -recent`, `age:>1h`,
-`b:nf`, `sticky`); piped they are wt refs both ways: `nlc fail | wls`,
-`wls ras | nls`. A reply whose worktree is gone is a `stray` row (ref
-`stray:…`, no unit): `nld` (notif do) picks them, `nls --rows
-class:stray | nld new|resume|drop` acts in bulk (`--rows`: each row's
-own ref; `nld drop` takes any row's).
+`b:nf`, `sticky`); piped, as `wlc | wls`: a line per row, its unit's
+wt ref then its row id, so `nlc F | nls` = `nls F`, `nlc fail | wls`,
+`wls ras | nls`. `nld` (notif do) acts on piped rows: `nls F | nld
+clear` clears exactly those. A reply whose worktree is gone is a
+`stray` row (no unit): `nls class:stray | nld new|resume` turns
+them into tickets or tells their old worktree.
 
 Priorities: `$LOCAL_CONFIG/priorities` (`prio`, `prio add`). Their
 tickets come from Linear groupings (project, parent, label).

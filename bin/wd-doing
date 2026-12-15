@@ -517,7 +517,8 @@ def main(argv):
     refs = [a for a in argv if not a.startswith("--")]
     m = os.fstat(0).st_mode
     if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
-        refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
+        refs = [r.split("\t")[0].strip() for r in sys.stdin
+                if r.split("\t")[0].strip()]
     default = not refs
     _, out, _ = sb.run(["wt", "ls", "--refs", "-unstarted"])
     every = out.split()

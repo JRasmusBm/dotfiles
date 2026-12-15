@@ -124,9 +124,31 @@ _check "wc: --by day counts per arrival date; --by rejects others" \
     | grep -qx "  day  $(date +%Y-%m-%d) 1" \
     && ! notif-ls --wc --by topic 2>/dev/null'
 
-_check "refs: piped, each kept row's unit once, rows without none" \
-  'test "$(notif-ls | tr "\n" " ")" = "wt1:r/x-10 wt1:r/x-11 " \
-    && test "$(notif-ls --wc merge | tr "\n" " ")" = "wt1:r/x-11 "'
+_ids() { notif-ls --tsv "$@" | cut -f17 | sort | tr '\n' ' '; }
+_same() { test "$(_ids "$@")" = "$(notif-ls "$@" | notif-ls --tsv \
+  | cut -f17 | sort | tr '\n' ' ')" \
+  && test "$(_ids "$@")" = "$(notif-ls --wc "$@" | notif-ls --tsv \
+  | cut -f17 | sort | tr '\n' ' ')"; }
+_check "refs: piped, a line per row: its unit once, then its id" \
+  'test "$(notif-ls | cut -f1 | tr "\n" " ")" \
+    = " wt1:r/x-10 wt1:r/x-11    " \
+    && test "$(notif-ls | cut -f2 | tr "\n" " ")" = "$(_col 17)" \
+    && test "$(notif-ls --wc merge | cut -f1)" = "wt1:r/x-11"'
+_check "refs: nls F | nls and nlc F | nls are nls F" \
+  '_same && _same fail && _same r && _same recent && _same "age:>1h" \
+    && _same b:none'
+_check "refs: an id names its row, a recent one too" \
+  'test "$(notif-ls pending r | notif-ls --tsv recent | wc -l)" -eq 0 \
+    && test "$(notif-ls recent | notif-ls --tsv | cut -f13 | tr "\n" " ")" \
+    = "PR done "'
+notif-ls > "$_t/ids1"
+cp "$LOCAL_CONFIG/notifications" "$_t/inbox1"
+printf '%s\tz\tnew\trow\t/\t\t\tfyi\t\n' "$(date +%s)" \
+  >> "$LOCAL_CONFIG/notifications"
+_check "refs: ids stay put while rows come" \
+  'test "$(notif-ls < "$_t/ids1" | cut -f2)" = "$(cut -f2 "$_t/ids1")" \
+    && test "$(notif-ls | wc -l | tr -d " ")" = 7'
+cp "$_t/inbox1" "$LOCAL_CONFIG/notifications"
 _check "refs piped in: only rows of those units" \
   'test "$(echo wt1:r/x-10 | notif-ls --tsv | cut -f13 | tr "\n" " ")" \
     = "CI done "'
@@ -148,23 +170,52 @@ _check "tm: a reply row's session, units and ref from its ctx" \
     && test "$(_col 13 tm:threads)" = "Slack: J in #s " \
     && test -z "$(_col 13 tm:other)"'
 _check "tm: piped, every unit of the row, a Done one too" \
-  'test "$(notif-ls tm:threads | tr "\n" " ")" = "wt1:r/x-10 wt1:r/gone " \
+  'test "$(notif-ls tm:threads | cut -f1 | tr "\n" " ")" \
+    = "wt1:r/x-10 wt1:r/gone " && _same tm \
     && test "$(echo wt1:r/gone | notif-ls --tsv | cut -f13)" \
     = "Slack: J in #s"'
 
 # A reply whose worktree is gone: no unit, its own ref.
 printf '%s\t%s\tWatch: Bo\tCSV?\t%s\t\t\tstray\t\tstray:watch:w1\n' \
   "$(_a 5)" "stray:old-slug" "$_r" >> "$LOCAL_CONFIG/notifications"
-_check "stray: its session the ctx, no unit; piped prints no stray ref" \
+_check "stray: its session the ctx, no unit; piped its id, no ref" \
   'test "$(_col 8 class:stray)" = "stray:old-slug " \
     && test "$(_col 9 class:stray)" = "- " \
-    && ! notif-ls | grep -q "^stray:" \
-    && test -z "$(notif-ls class:stray)"'
-_check "--rows: each kept row's own ref, rows without one skipped" \
-  'test "$(notif-ls --rows class:stray)" = "stray:watch:w1" \
-    && test "$(notif-ls --rows | tr "\n" " ")" \
-      = "stray:watch:w1 slack:C1:1.2 " \
-    && test -z "$(notif-ls --rows fail)"'
+    && test "$(notif-ls class:stray | cut -f1)" = "" \
+    && test "$(notif-ls class:stray | cut -f2)" = "$(_col 17 class:stray \
+      | tr -d " ")" \
+    && _same class:stray && _same \
+    && test -z "$(notif-ls class:stray | wt-ls --offline --tsv)"'
+
+# An env row whose message is a long command: wrapped on a terminal,
+# $HOME as ~; one line in a pipe.
+_m="until you run: dev trust $HOME/projects/far/away/x"
+printf '%s\tenvy\tTrust\t%s\t/\t\t\tenv\t\n' "$(_a 1)" "$_m" >> "$LOCAL_CONFIG/notifications"
+_tty() { python3 -c 'import os, pty, sys
+pid, fd = pty.fork()
+if not pid:
+    os.execvp(sys.argv[1], sys.argv[1:])
+out = b""
+while True:
+    try:
+        b = os.read(fd, 65536)
+    except OSError:
+        break
+    if not b:
+        break
+    out += b
+sys.stdout.write(out.decode().replace("\r", ""))' "$@"; }
+COLUMNS=50 _tty notif-ls env > "$_t/tty"
+_check "tty: a long message wraps under the title, ~ for \$HOME" \
+  'test "$(sed 1d "$_t/tty" | grep -c "^ \{24\}[^ ]")" -eq 2 \
+    && grep -q "^  0m  env      envy     Trust — until you run: dev$" \
+      "$_t/tty" \
+    && grep -qx " \{24\}~/projects/far/away/x" "$_t/tty" \
+    && ! grep -q "$HOME" "$_t/tty" \
+    && test -z "$(LC_ALL=en_US.UTF-8 gawk "length > 50" "$_t/tty")"'
+_check "pipe: --view one line per row, cut at the width" \
+  'test "$(COLUMNS=50 notif-ls --view env | grep -c "envy")" -eq 1'
+
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" -eq 0

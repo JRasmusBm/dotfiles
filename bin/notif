@@ -44,6 +44,8 @@ set -e
 #   notif seen-ref <ref> [old]  drop the rows tagged <ref>
 #                       (NOTIFY_REF), wherever a jump re-keyed them;
 #                       `old`: all but the newest
+#   notif seen-row <row>  drop that exact inbox line (`nld clear` of a
+#                       row with no NOTIFY_REF)
 #   notif arrive <key>  drop its non-sticky rows (focus hooks)
 #   notif go <pane> <ctx> <path> [sid]  jump like the picker does;
 #                       a `prio:` guess row opens its popup
@@ -187,10 +189,12 @@ _notif_drop() {
   _f="$(_inbox)"
   test -n "$_d_key" || return 0
   test -f "$_f" || return 0
+  export _d_key
   _d_match="$_KEY"'
     function hit() {
       if (m == "path") return $5 == k || index($5, k "/") == 1
       if (m == "ref") return $10 == k
+      if (m == "row") return $0 == ENVIRON["_d_key"]
       if (m == "refold") return $10 == k && NR != last
       return key() == k && (m != "arrive" || $7 != "sticky") \
         && (m != "stalled" || $8 == "stalled")
@@ -622,6 +626,7 @@ case "${1:-}" in
   seen-ref) shift
     test "${2:-}" = old && _notif_drop "${1:-}" refold \
       || _notif_drop "${1:-}" ref ;;
+  seen-row) shift; _notif_drop "${1:-}" row ;;
   arrive) shift; _notif_drop "${1:-}" arrive ;;
   go) shift; _notif_jump "${1:-}" "${2:-}" "${3:-}" "${4:-}" ;;
   clear) _notif_clear ;;
