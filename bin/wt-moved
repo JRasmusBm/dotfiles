@@ -1,25 +1,22 @@
 #!/usr/bin/env python3
-"""wt moved — how my work moved on a day, or per day/week over a
-range: my Linear tickets outside $WT_MOVED_SKIP teams (default RAS)
-that started (startedAt), were cancelled (canceledAt) or shipped
-(completedAt) then. One ticket counts in each movement it made. Days
+"""wt moved — how my work moved per day or week: my Linear tickets
+outside $WT_MOVED_SKIP teams (default RAS) that started (startedAt),
+were cancelled (canceledAt) or shipped (completedAt) then. One ticket counts in each movement it made. Days
 are local.
 
-  wt moved [DAY] [FILTER...] [--by topic] [--tsv]   one day (default
-        today): its row of the table below
-  wt moved [DAY] --days N | --weeks N [FILTER...] [--by topic] [--tsv]
-  wt moved FROM..TO [FILTER...] [--by topic] [--tsv]
-        history: one row per day (per ISO week, from its Monday, with
-        --weeks) ending at DAY, newest first, zero rows kept; --by
-        topic puts each row's topics under it, most moves first
-        (`other`: in none), each count in its movement's column:
+  wt moved [DAY] [--days N | --weeks N] [FILTER...] [--totals] [--tsv]
+  wt moved FROM..TO [FILTER...] [--totals] [--tsv]
+        one row per day (default --days 7; per ISO week, from its
+        Monday, with --weeks) ending at DAY (default today), newest
+        first, zero rows kept; each row's topics under it, most moves
+        first (`other`: in none), each count in its movement's column:
           day         started  cancelled  shipped
           2026-12-14        5          1       29
             Threads         2          0       21
             other           2          1        3
-        --tsv: [bucket] movement dim value count (dim total, value
-        all; topic rows with --by topic), one row per nonzero count;
-        the bucket column only in history
+        --totals (--total): the day rows only
+        --tsv: bucket movement dim value count (dim total, value all;
+        topic rows unless --totals), one row per nonzero count
   DAY: today, yesterday, -N (N days ago) or YYYY-MM-DD
   FILTER: topic:NAME (t:NAME) or a bare NAME: exact, prefix or word
         initials, as `wt ls`; several widen; -FILTER excludes
@@ -178,25 +175,22 @@ def main(argv):
     if {"--help", "-h", "help"} & set(argv):
         print(__doc__, file=sys.stderr)
         return 0
-    by, tsv, view, n, weeks = False, False, False, None, False
+    by, tsv, view, n, weeks = True, False, False, 7, False
     args, i = [], 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--by", "--days", "--weeks"):
+        if a in ("--days", "--weeks"):
             v = argv[i + 1] if i + 1 < len(argv) else ""
             i += 2
-            if a == "--by":
-                if v != "topic":
-                    print("wt moved: --by takes topic", file=sys.stderr)
-                    return 2
-                by = True
-            elif not v.isdigit() or int(v) < 1:
+            if not v.isdigit() or int(v) < 1:
                 print(f"wt moved: {a} takes a count", file=sys.stderr)
                 return 2
             else:
                 n, weeks = int(v), a == "--weeks"
             continue
-        if a in ("--tsv", "--view"):
+        if a in ("--totals", "--total"):
+            by = False
+        elif a in ("--tsv", "--view"):
             tsv, view = tsv or a == "--tsv", view or a == "--view"
         elif a.startswith("--"):
             print(__doc__, file=sys.stderr)
@@ -209,15 +203,13 @@ def main(argv):
     if ".." in when:
         lo, hi = (day(x, today) for x in when.split("..", 1))
         lo, hi = min(lo, hi), max(lo, hi)
-        hist = True
     else:
         hi = day(when, today)
-        hist = n is not None
         if weeks:
             lo = bucket_of(hi, True) - dt.timedelta(weeks=n - 1)
             hi = bucket_of(hi, True) + dt.timedelta(days=6)
         else:
-            lo = hi - dt.timedelta(days=(n or 1) - 1)
+            lo = hi - dt.timedelta(days=n - 1)
     inc, exc = lf.split(args)
     for f in inc + exc:
         d, sep, _ = f.partition(":")
@@ -255,7 +247,7 @@ def main(argv):
     ts = [(b, tally(by_b.get(b, {}), by)) for b in buckets]
     if tsv:
         for b, t in ts:
-            rows(t, f"{b}\t" if hist else "")
+            rows(t, f"{b}\t")
         return 0
     w = max([10] + [len(v) + 2 for _, t in ts for m, _ in MOVES
                     for v, _ in t[m][1]])
