@@ -152,5 +152,19 @@ _check "tm: piped, every unit of the row, a Done one too" \
     && test "$(echo wt1:r/gone | notif-ls --tsv | cut -f13)" \
     = "Slack: J in #s"'
 
+# A reply whose worktree is gone: no unit, its own ref.
+printf '%s\t%s\tWatch: Bo\tCSV?\t%s\t\t\tstray\t\tstray:watch:w1\n' \
+  "$(_a 5)" "stray:old-slug" "$_r" >> "$LOCAL_CONFIG/notifications"
+_check "stray: its session the ctx, no unit; piped prints no stray ref" \
+  'test "$(_col 8 class:stray)" = "stray:old-slug " \
+    && test "$(_col 9 class:stray)" = "- " \
+    && ! notif-ls | grep -q "^stray:" \
+    && test -z "$(notif-ls class:stray)"'
+_check "--rows: each kept row's own ref, rows without one skipped" \
+  'test "$(notif-ls --rows class:stray)" = "stray:watch:w1" \
+    && test "$(notif-ls --rows | tr "\n" " ")" \
+      = "stray:watch:w1 slack:C1:1.2 " \
+    && test -z "$(notif-ls --rows fail)"'
+
 echo "$_pass passed, $_fail failed"
 test "$_fail" -eq 0

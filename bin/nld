@@ -1,41 +1,44 @@
 #!/usr/bin/env python3
-# wd-help: replies whose worktree is gone: ticket+agent, resume, drop
-"""wd stray [add|ls|show|new|resume|drop] [-n] [REF...]
+"""nld [add|ls|show|new|resume|drop] [-n] [REF...]  (notif do)
 
-A stray is a reply in a watched thread whose worktree is gone: a
-`stray` inbox row (`nls class:stray`) and its payload in
-$LOCAL_CONFIG/strays/. Its ref is `stray:<source ref>`.
+Acts on inbox rows by their ref (`nls --rows`). A stray is a reply
+in a watched thread whose worktree is gone: a `stray` inbox row
+(`nls class:stray`) and its payload in $LOCAL_CONFIG/strays/. Its
+ref is `stray:<source ref>`.
 
-  wd stray            pick strays (fzf --multi, preview the payload):
-                      enter new, ctrl-r resume, ctrl-x drop; no tty:
-                      this help
-  wd stray add        one JSON object on stdin: ref, title, text
-                      (required); url, who, ticket (the old one),
-                      slug (its worktree), repo (its main checkout),
-                      thread ([{who, text}]). Same ref again: its text
-                      joins the replies and the row is replaced
-  wd stray ls         ref TAB one-line summary, one per stray
-  wd stray show REF   its payload, readable
-  wd stray new        a Linear ticket per stray, in the old ticket's
-                      team (else $STRAY_TEAM), related to it, the
-                      replies, thread and link its description; then
-                      `wt feat` in its repo (payload repo, else
-                      ~/.private/bin/wt-start-repo, else the cwd's)
-                      and In Progress, as `wd start`; then dropped.
-                      A retry reuses the ticket, and the worktree a
-                      failed `wt feat` left
-  wd stray resume     `wt resume` its old worktree, tell its agent the
-                      replies and a short thread (wt-tell key
-                      wd-stray:<day>:<ref>); dropped
-  wd stray drop       its row and payload gone
+  nld            pick strays (fzf --multi, preview the payload):
+                 enter new, ctrl-r resume, ctrl-x drop; no tty: this
+                 help
+  nld add        one JSON object on stdin: ref, title, text
+                 (required); url, who, ticket (the old one), slug
+                 (its worktree), repo (its main checkout), thread
+                 ([{who, text}]). Same ref again: its text joins the
+                 replies and the row is replaced
+  nld ls         ref TAB one-line summary, one per stray
+  nld show REF   its payload, readable
+  nld new        a Linear ticket per stray, in the old ticket's team
+                 (else $STRAY_TEAM), related to it, the replies,
+                 thread and link its description; then `wt feat` in
+                 its repo (payload repo, else
+                 ~/.private/bin/wt-start-repo, else the cwd's) and
+                 In Progress, as `wd start`; then dropped. A retry
+                 reuses the ticket, and the worktree a failed `wt
+                 feat` left
+  nld resume     `wt resume` its old worktree, tell its agent the
+                 replies and a short thread (wt-tell key
+                 nld:<day>:<ref>); dropped
+  nld drop       any row's ref: its rows gone (`notif seen-ref`), a
+                 stray's payload too
 
-  nls class:stray | wd stray drop
-  wd stray ls | grep alice | wd stray new -n
+  nls --rows class:stray | nld new
+  nls --rows fyi age:>1d | nld drop
+  nld ls | grep alice | nld new -n
 
-Refs from args, else a piped stdin (first TAB field). One that fails
-is its stderr line and exit 1, the others still go. -n: print what
-each would run, change nothing. A reply added while new or resume
-ran keeps its stray (a stderr line): run it again to pass it on.
+Refs from args, else a piped stdin (first TAB field). new and resume
+take strays only. One that fails is its stderr line and exit 1, the
+others still go. -n: print what each would run, change nothing. A
+reply added while new or resume ran keeps its stray (a stderr line):
+run it again to pass it on.
 """
 
 import importlib.util
@@ -67,7 +70,7 @@ def module(name):
 
 
 def say(msg):
-    print("wd stray: " + msg, file=sys.stderr)
+    print("nld: " + msg, file=sys.stderr)
 
 
 def run(args, **kw):
@@ -348,7 +351,7 @@ def do_resume(s, dry):
     path = os.path.join(s["repo"], ".worktrees", s["slug"])
     msg = (f"Replies in a thread of this work"
            + (f" ({s['ticket']})" if s.get("ticket") else "")
-           + ", after its worktree was gone (`wd stray resume`):\n"
+           + ", after its worktree was gone (`nld resume`):\n"
            + told(s)
            + "\nPick it up as the flow skill says; draft any answer "
            "for Rasmus to send, never post it yourself.")
@@ -363,8 +366,8 @@ def do_resume(s, dry):
         if p.returncode or not os.path.isdir(path):
             say(f"{ref}: wt resume {s['slug']} failed: {last_err(p)}")
             return False
-    p = run(["wt-tell", path, f"wd-stray:{date.today()}:{s['ref']}", "",
-             msg], env=dict(os.environ, CLAUDE_MSG_FROM="wd stray (jrb)"))
+    p = run(["wt-tell", path, f"nld:{date.today()}:{s['ref']}", "",
+             msg], env=dict(os.environ, CLAUDE_MSG_FROM="nld (jrb)"))
     if p.returncode:
         say(f"{ref}: not told ({last_err(p)})")
         return False
@@ -399,12 +402,25 @@ def act(name, refs, dry):
     rc = 0
     for r in refs:
         s = load(r[6:] if r.startswith("stray:") else r)
-        if not s:
-            say(f"{r}: no such stray (wd stray ls)")
-            rc = 1
-        elif not ACTS[name](s, dry):
-            rc = 1
+        if s:
+            ok = ACTS[name](s, dry)
+        elif name == "drop":
+            ok = drop_row(r, dry)
+        else:
+            say(f"{r}: no such stray (nld ls)")
+            ok = False
+        rc = rc or (0 if ok else 1)
     return rc
+
+
+def drop_row(ref, dry):
+    if dry:
+        print(f"would drop {ref}")
+        return True
+    p = run(["notif", "seen-ref", ref])
+    if p.returncode:
+        say(f"{ref}: not dropped: {last_err(p)}")
+    return p.returncode == 0
 
 
 def pick():
@@ -452,7 +468,7 @@ def main(argv):
         print(show(s))
         return 0
     if cmd not in ACTS:
-        say(f"no {cmd} (wd stray --help)")
+        say(f"no {cmd} (nld --help)")
         return 2
     dry = any(a in ("-n", "--dry-run") for a in rest)
     refs = [a for a in rest if a not in ("-n", "--dry-run")]

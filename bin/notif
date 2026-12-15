@@ -48,7 +48,7 @@ set -e
 #   notif go <pane> <ctx> <path> [sid]  jump like the picker does;
 #                       a `prio:` guess row opens its popup
 #                       (`prio guess`), which clears it once settled;
-#                       a `stray:` row (key, else ctx) `wd stray`
+#                       a `stray:` row (key, else ctx) `nld`
 #   notif count         status-bar badge
 #   notif clear         empty the inbox
 
@@ -332,8 +332,8 @@ _notif_jump() {
       return 0
       ;;
     stray:*)
-      tmux display-popup -E -w 90% -h 80% "wd stray" 2>/dev/null \
-        || tmux new-window "wd stray" 2>/dev/null || return 2
+      tmux display-popup -E -w 90% -h 80% "nld" 2>/dev/null \
+        || tmux new-window "nld" 2>/dev/null || return 2
       return 0
       ;;
   esac
