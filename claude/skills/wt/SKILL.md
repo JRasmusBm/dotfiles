@@ -113,8 +113,9 @@ session: never `kill-server` it, and a test's tmux gets its own
   reads SHIPPING <date>: it ships then).
 - My next step needs real focus (manual setup, a direction check):
   `wt fx "<what I must do>"`.
-- Park: `wt rt` team review, `wt rd` owner review (done, waits on
-  my ship word), `wt sh` shipping (the word given), `wt rp` prod
+- Park: `wt rt` team review, `wt rd` owner review (done, on the
+  repo's head for me to try, waits on my ship word; refused off
+  head: `wt parent`), `wt sh` shipping (the word given), `wt rp` prod
   review, `wt ra` to announce, `wt ip` back in progress.
 - PR merged: you get told; run what `jrb-hook merged-hint` says.
   A deploy or rollout tell that says it is handled already: one line

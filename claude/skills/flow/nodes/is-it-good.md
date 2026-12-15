@@ -43,6 +43,9 @@ Before asking Rasmus "is it good?", consider the following.
   direction is fine), holistically and relative to the problem?
   Then I can decide to ship. Shipping is when CI and the review
   bots come in, and I can ask for more reviews (the PR ready, the
-  row parked for my ship word: `wt rd`). From there: shipping node.
+  row parked for my ship word: `wt rd`). I try it on the repo's
+  head, so it's there first: a unit is head's child by default,
+  `wt parent` if not; `wt rd` refuses one off head. From there:
+  shipping node.
 - Not confident: is the design the problem? Back to the drawing board
   may be cheaper than more testing.
