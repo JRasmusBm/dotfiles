@@ -6,7 +6,7 @@ description: "How Rasmus would think whenever deciding what to do
   telling people or agents, waiting or ending a turn, learning
   something. Most of all when the prompt already says what to do (a
   tell, a brief, a wait's deadline): give that moment to a subagent,
-  which reads only its node and its private half."
+  which reads only its node (`flow <node>`)."
 ---
 
 # Flow
@@ -83,29 +83,29 @@ current now, before I act, hand off or wait?
 
 ## Nodes
 
-Each node can have a private half at `~/.private/jrb/flow/nodes/`
-under the same name: the work specifics (tools, repos, teams) that
-can't be public. Read it with the node when it exists.
+Read a node with `flow <node>` (`flow shipping`), never by opening
+its file: it prints the node, then its private half when one exists
+(the work specifics, tools, repos and teams, that can't be public).
 
-- Asked for a change, or found one → `nodes/asked-for-a-change.md`
-- Writing a ticket → `nodes/drafting-a-ticket.md`
-- Picking up a ticket → `nodes/picking-up.md`
+- Asked for a change, or found one → `flow asked-for-a-change`
+- Writing a ticket → `flow drafting-a-ticket`
+- Picking up a ticket → `flow picking-up`
 - Starting new work or a follow-up, briefing an agent →
-  `nodes/starting-new-work.md`
+  `flow starting-new-work`
 - One branch for many small fixes, shown to a designer → the
   `head-branch` skill
 - Handing off, or another agent should know something →
-  `nodes/telling-another-agent.md`
+  `flow telling-another-agent`
 - Writing the code, or briefing who writes it →
-  `nodes/building.md`
-- Built, checking it works → `nodes/does-it-work.md`
+  `flow building`
+- Built, checking it works → `flow does-it-work`
 - Showing Rasmus a page (an artifact: what I tested, a decision,
-  a report) → `nodes/artifacts.md`
-- Tested, deciding whether to ship → `nodes/is-it-good.md`
+  a report) → `flow artifacts`
+- Tested, deciding whether to ship → `flow is-it-good`
 - Shipping: CI, review bots, a gate; rolling forward or stopping →
-  `nodes/shipping.md`
-- Merged or deployed, checking it works in prod → `nodes/live.md`
-- Infra to apply by hand → `nodes/applying-infra.md`
-- Asked to draft an announcement (`wd tm`) → `nodes/announce.md`
-- About to end a turn or wait → `nodes/waiting.md`
-- Learned something worth remembering → `nodes/learned-something.md`
+  `flow shipping`
+- Merged or deployed, checking it works in prod → `flow live`
+- Infra to apply by hand → `flow applying-infra`
+- Asked to draft an announcement (`wd tm`) → `flow announce`
+- About to end a turn or wait → `flow waiting`
+- Learned something worth remembering → `flow learned-something`

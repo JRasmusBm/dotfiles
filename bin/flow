@@ -1,0 +1,59 @@
+#!/bin/sh
+#
+# flow [NODE | :] — print a flow skill node, then its private half.
+#
+#   flow            list the nodes; "+ private" marks a private half
+#   flow :          fuzzy-pick a node, then print it
+#   flow shipping   the public node, then the private layer's node
+#
+# Public nodes: the flow skill's nodes/. Private halves: the overlay's
+# jrb/flow/nodes/ under ~/.private, skipped silently when absent.
+# FLOW_NODES / FLOW_PRIVATE_NODES override both (tests).
+
+set -eu
+
+_pub="${FLOW_NODES:-$HOME/.claude/skills/flow/nodes}"
+_priv="${FLOW_PRIVATE_NODES:-$HOME/.private/jrb/flow/nodes}"
+
+_names() {
+  for _d in "$_pub" "$_priv"; do
+    [ -d "$_d" ] && ls "$_d"
+  done | sed -n 's/\.md$//p' | sort -u
+}
+
+_list() {
+  _names | while read -r _n; do
+    _m=''
+    [ -f "$_priv/$_n.md" ] && _m='  + private'
+    [ -f "$_pub/$_n.md" ] || _m='  private only'
+    printf '%s%s\n' "$_n" "$_m"
+  done
+}
+
+_show() {
+  _n="${1%.md}"
+  _found=''
+  if [ -f "$_pub/$_n.md" ]; then
+    cat "$_pub/$_n.md"
+    _found=1
+  fi
+  if [ -f "$_priv/$_n.md" ]; then
+    [ -n "$_found" ] && printf '\n---\n\n## Private half\n\n'
+    cat "$_priv/$_n.md"
+    _found=1
+  fi
+  if [ -z "$_found" ]; then
+    echo "flow: no node '$_n' (flow lists them)" >&2
+    exit 1
+  fi
+}
+
+case "${1:-}" in
+  '') _list ;;
+  :)
+    _n="$(_list | fzf --prompt 'flow> ' | cut -d' ' -f1)"
+    [ -n "$_n" ] && _show "$_n"
+    ;;
+  -h|--help) sed -n '3,11s/^# \{0,1\}//p' "$0" ;;
+  *) _show "$1" ;;
+esac

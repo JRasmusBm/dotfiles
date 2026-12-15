@@ -38,7 +38,7 @@ generic rule in dotfiles and drop or neutralise the example (`ABC-123`,
   (`--settings` merges permissions, hooks, MCP servers and
   `autoMode`).
 - Flow nodes: overlay `jrb/flow/nodes/<node>.md`, the private half
-  of the dotfiles node with the same name.
+  of the dotfiles node with the same name; `flow <node>` prints both.
 - Skills: overlay `jrb/skills/<name>`, symlinked into
   `claude/skills/` and git-excluded by `jrb/link`.
 - Global agent rules for work repos: the overlay's root `CLAUDE.md`
