@@ -105,7 +105,7 @@ _check "tokens: the pool and today's burn, from tok-pace's caches" \
     && printf "%s\n" "$_out" | grep -qx "         8M today: main 3M, agents 5M: builder 5M"'
 
 _check "every line fits 80 columns" \
-  'test "$(_load | awk "length > 80" | wc -l)" -eq 0'
+  'test "$(_load | LC_ALL=en_US.UTF-8 gawk "length > 80" | wc -l)" -eq 0'
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" = 0
