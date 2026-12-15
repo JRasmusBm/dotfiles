@@ -11,9 +11,12 @@
 # card, -a), tells it once and queues its note; autoland skips it
 # until its tip moves, then lands it; a tip already past head's is
 # only pulled off, then lands; `unbroken` clears it. A number no live
-# child has is a symptom word. Under a second on a head of 150
-# commits. Temp repo, HOME and LOCAL_CONFIG; dev, tmux and wt-tell
-# faked.
+# child has is a symptom word. When a later commit on head leans on
+# it: reverts stacked, else its error's file reverted, else head as is
+# with a brief, still recorded and told. Its fix lands on top of its
+# reverts; restack keeps a needed revert and squashes a free
+# commit+revert pair. Under a second on a head of 150 commits. Temp
+# repo, HOME and LOCAL_CONFIG; dev, tmux and wt-tell faked.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -183,7 +186,7 @@ _was="$(git -C "$_h" rev-parse HEAD)"
 br
 check 'plain: it pulls the one clear suspect off head' \
   'grep -q "^blamed ABC-3" "$_t/out" &&
-   grep -q "^ABC-3: pulled 1 commits of ABC-3 off head" "$_t/out" &&
+   grep -q "^ABC-3: pulled 1 commits off head" "$_t/out" &&
    ! git -C "$_h" log --format=%s "$_base"..HEAD | grep -q ABC-3 &&
    test ! -f "$_h/src/post.ts" &&
    test "$(git -C "$_h" rev-list --count "$_base"..HEAD)" = 150'
@@ -199,8 +202,11 @@ check 'told once: heads broken (jrb), key heads-broken:<day>:<tip>:<head>' \
    grep -q "ABC-2.*own branch, off origin/main" "$FAKE/tell" &&
    grep -q "^ABC-3: sent" "$_t/out"'
 _dim() { printf 'r1\n' | WT_REF_ROWS="$_t/rows3" head-status dim; }
+_dim11() { printf 'r1\n' | WT_REF_ROWS="$_t/rows11" head-status dim; }
 awk -F'\t' -v p="$(wt abc-3-use)" 'BEGIN { OFS = "\t"
   print "r1", "", "", "", "", "", "", "", "", "", "", p }' > "$_t/rows3"
+awk -F'\t' -v p="$(wt abc-11-pay)" 'BEGIN { OFS = "\t"
+  print "r1", "", "", "", "", "", "", "", "", "", "", p }' > "$_t/rows11"
 check 'the land dim: state broken' \
   '_dim | grep -q "\"state\": \"broken\""'
 (cd "$_h" && head-status --view -a) > "$_t/ov" 2> /dev/null
@@ -290,5 +296,117 @@ br -n 404 on settings
 check 'a number no live child has: a symptom word' \
   '! grep -q "no live child" "$_t/err" &&
    grep -q "^Symptom: 404 on settings" "$_h/.jrb/broken-brief.txt"'
+
+# Head's copy of a later child's commit can depend on the blamed one
+# (a rerere-resolved landing): ABC-12's tweak and untweak of pay.ts,
+# ABC-14's edit of other.ts, both committed on head by hand.
+new abc-11-pay
+put abc-11-pay src/pay.ts 'export const a = 1;
+export const P = FooSchema;
+export const c = 3;' 'feat(pay): pay with the schema (ABC-11)'
+new abc-12-tw
+put abc-12-tw src/tw.ts 'export const tw = 1;' 'feat(tw): tw (ABC-12)'
+new abc-13-ot
+mkdir -p "$(wt abc-13-ot)/src"
+printf 'export const P2 = FooSchema;\n' > "$(wt abc-13-ot)/src/pay2.ts"
+printf 'o1 line one\no2 line two\no3 line three\n' \
+  > "$(wt abc-13-ot)/src/other.ts"
+git -C "$(wt abc-13-ot)" add -A
+git -C "$(wt abc-13-ot)" commit -qm 'feat(pay2): pay2 and other (ABC-13)'
+new abc-14-ed
+put abc-14-ed src/ed.ts 'export const ed = 1;' 'feat(ed): ed (ABC-14)'
+new abc-15-st
+put abc-15-st src/st.ts 'export const st = FooSchema;' \
+  'feat(st): st (ABC-15)'
+new abc-16-dep
+put abc-16-dep src/dep.ts 'export const dep = 1;' 'feat(dep): dep (ABC-16)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+hand() {  # file, content, subject: a commit on head itself
+  printf '%s\n' "$2" > "$_h/$1"
+  git -C "$_h" add "$1"
+  git -C "$_h" commit -qm "$3"
+}
+hand src/pay.ts 'export const a = 1;
+export const P = FooSchema;
+export const c = 4;' 'fix(tw): tweak pay (ABC-12)'
+hand src/pay.ts 'export const a = 1;
+export const P = FooSchema;
+export const c = 3;' 'fix(tw): untweak pay (ABC-12)'
+hand src/other.ts 'o1 line one
+o2 line two
+o3 line THREE' 'fix(ed): shout three (ABC-14)'
+hand src/st.ts 'export const st = FooSchema; // dep' 'fix(dep): note (ABC-16)'
+
+logs <<EOF2
+ReferenceError: FooSchema is not defined
+    at <anonymous> ($_h/src/pay.ts:2:6)
+EOF2
+: > "$FAKE/tell"
+_t11="$(git -C "$(wt abc-11-pay)" rev-parse HEAD)"
+br 11
+check 'a later commit needs it: reverts of its commits stacked on head' \
+  'grep -q "^ABC-11: stacked reverts of its 1 commits on head.*without ABC-11" \
+     "$_t/out" && test ! -f "$_h/src/pay.ts" &&
+   git -C "$_h" log -1 --format=%s | grep -qx \
+     "Revert \"feat(pay): pay with the schema (ABC-11)\" (ABC-11)" &&
+   test "$(git -C "$_h" log --format=%s "$_base"..HEAD | grep -c ABC-12)" = 3'
+check 'recorded broken, told it reverts sit on head' \
+  'jq -e ".[\"abc-11-pay\"] | .broken and (.off | test(\"stacked reverts\"))" \
+     "$_j" > /dev/null &&
+   grep -q "Code stacked reverts of your 1 commits on head" "$FAKE/tell"'
+
+logs <<EOF2
+ReferenceError: FooSchema is not defined
+    at <anonymous> ($_h/src/pay2.ts:1:6)
+EOF2
+br 13
+check 'even its revert conflicts: only the error'"'"'s file reverted' \
+  'grep -q "^ABC-13: reverted its changes to src/pay2.ts on head" \
+     "$_t/out" && test ! -f "$_h/src/pay2.ts" &&
+   test "$(tail -1 "$_h/src/other.ts")" = "o3 line THREE" &&
+   git -C "$_h" log -1 --format=%s | grep -q "in src/pay2.ts (ABC-13)$"'
+
+: > "$FAKE/devls"
+: > "$FAKE/tell"
+_was="$(git -C "$_h" rev-parse HEAD)"
+br 15 'st breaks'
+check 'nothing applies: head as is, still recorded broken, told, a brief' \
+  'test "$(git -C "$_h" rev-parse HEAD)" = "$_was" &&
+   grep -q "^ABC-15: head left as is: without ABC-15" "$_t/out" &&
+   jq -e ".[\"abc-15-st\"] | .broken and .off == \"\"" "$_j" > /dev/null &&
+   grep -q "could not take your commits off head" "$FAKE/tell" &&
+   grep -q "^ABC-15: sent" "$_t/out" &&
+   test "$(tail -1 "$_t/out")" = "$_h/.jrb/broken-brief.txt" &&
+   grep -q "could not take it off" "$_h/.jrb/broken-brief.txt" &&
+   test "$(awk "length > 80" "$_h/.jrb/broken-brief.txt" | wc -l)" -eq 0'
+
+put abc-11-pay src/pay.ts 'export const a = 1;
+export const c = 3;' 'fix(pay): no schema (ABC-11)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+check 'its fix lands on top, the later child stays put' \
+  'test "$(cat "$_h/src/pay.ts")" = "export const a = 1;
+export const c = 3;" &&
+   test "$(git -C "$_h" log --format=%s "$_base"..HEAD | grep -c ABC-12)" = 3 &&
+   git -C "$_h" log -1 --format=%s | grep -qx "fix(pay): no schema (ABC-11)" &&
+   _dim11 | grep -q "\"state\": \"on\""'
+
+new abc-17-fr
+put abc-17-fr src/fr.ts 'export const fr = 1;' 'feat(fr): fr (ABC-17)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+git -C "$_h" revert --no-edit HEAD > /dev/null
+git -C "$_h" commit -q --amend -m 'Revert "feat(fr): fr (ABC-17)" (ABC-17)'
+git -C "$_r" rm -q src/gone.ts
+git -C "$_r" commit -qm 'chore: drop the old helper (ABC-4) (#4)'
+git -C "$_r" update-ref refs/remotes/origin/main main
+_tree="$(git -C "$_h" rev-parse HEAD^{tree})"
+(cd "$_h" && head-status restack) 2> /dev/null
+_s="$(git -C "$_h" log --format=%s origin/main..HEAD)"
+check 'restack: a needed revert replays, kept; a free pair goes, same tree' \
+  'test "$(git -C "$_h" rev-parse HEAD^{tree})" = "$_tree" &&
+   printf "%s\n" "$_s" | grep -qx \
+     "Revert \"feat(pay): pay with the schema (ABC-11)\" (ABC-11)" &&
+   printf "%s\n" "$_s" | grep -q "in src/pay2.ts (ABC-13)$" &&
+   ! printf "%s\n" "$_s" | grep -q "ABC-17" &&
+   ! printf "%s\n" "$_s" | grep -q "drop the old helper"'
 
 exit $_fail
