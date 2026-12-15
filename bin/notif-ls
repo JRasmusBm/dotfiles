@@ -252,6 +252,20 @@ def cell(e, c):
     return v or "-"
 
 
+def width(sel):
+    """The session column's width for these rows."""
+    return min(30, max([len(e["session"]) for e in sel] + [7]))
+
+
+def view(e, w):
+    """A row's view line as (head: age, class, session; what: title —
+    message), $HOME as ~."""
+    what = e["title"] + (" — " + e["message"] if e["message"] else "")
+    what = what.replace(HOME, "~") if HOME != "/" else what
+    return (f"{ago(e):>4}  {e['class']:<7}  "
+            f"{e['session'][:w]:<{w}}  ", what)
+
+
 def show(sel, tsv):
     if tsv:
         for e in sel:
@@ -259,18 +273,14 @@ def show(sel, tsv):
         return
     cols = shutil.get_terminal_size((80, 24)).columns
     tty = sys.stdout.isatty()
-    w = min(30, max([len(e["session"]) for e in sel] + [7]))
+    w = width(sel)
     for st in STATES:
         group = [e for e in sel if e["state"] == st]
         if not group:
             continue
         print(f"# {st.upper()} ({len(group)})")
         for e in group:
-            what = e["title"] + (" — " + e["message"] if e["message"]
-                                 else "")
-            what = what.replace(HOME, "~") if HOME != "/" else what
-            head = f"{ago(e):>4}  {e['class']:<7}  " \
-                   f"{e['session'][:w]:<{w}}  "
+            head, what = view(e, w)
             if not tty:
                 print((head + what)[:cols])
                 continue

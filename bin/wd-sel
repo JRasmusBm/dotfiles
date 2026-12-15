@@ -18,7 +18,7 @@ set -u
 case "${1:-}" in
   -h|--help) sed -n '4,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
 esac
-_wd="$(dirname "$(realpath "$0")")/wd"
+_bin="$(dirname "$(realpath "$0")")"
 _t="$(mktemp -d "${TMPDIR:-/tmp}/wd-sel.XXXX")"
 trap 'rm -rf "$_t"' EXIT
 
@@ -29,24 +29,16 @@ else
 fi
 sed -i '' '/^[[:space:]]*$/d' "$_t/refs"
 test -s "$_t/refs" || { echo "wd sel: no refs" >&2; exit 1; }
-test -r /dev/tty || { echo "wd sel: fzf needs a terminal" >&2; exit 1; }
 
 # One line per ref: ref, then the row's columns (--tsv: status session
 # repo branch agent idle board head pr why path); fzf hides the ref.
 # One `wt ref` for all: each call scans every unit.
 wt ref --keyed < "$_t/refs" \
-  | fzf --multi --reverse --delimiter "$(printf '\t')" \
+  | "$_bin/sel-fzf" "wd sel" "wd $*" \
       --with-nth 2,3,4,8,7,10,11 --tabstop 2 \
-      --marker '● ' \
-      --header "space/TAB mark · ctrl-a all · ctrl-d none · enter: wd $*" \
-      --bind 'space:toggle+down,ctrl-a:select-all,ctrl-d:deselect-all' \
       --preview 'p={-1}; wt-preview "${p%/.worktrees/*}" "${p##*/}"' \
-      --preview-window=right,50%,wrap \
-      > "$_t/picked" || true
-# fzf reads keys from /dev/tty; its list comes from the pipe above.
-
-test -s "$_t/picked" || exit 130
+  > "$_t/picked" || exit $?
 cut -f1 "$_t/picked" > "$_t/sel"
 test $# -gt 0 || { cat "$_t/sel"; exit 0; }
 # A pipe, not a file: subcommands read refs from a piped stdin.
-cat "$_t/sel" | "$_wd" "$@"
+cat "$_t/sel" | "$_bin/wd" "$@"
