@@ -108,7 +108,7 @@ tickets), a session (glob), `all`, or `dim:value`
 for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
 children), `pr:merged` (open, closed, `none`: no PR, or a number:
-`pr:625`), `linear:done` (a state by prefix: `linear:in-r`,
+`pr:625`), `linear:done` (a state like a board: `linear:in-r`, `l:b`,
 `linear:none`: no ticket, `linear:?`: not cached yet),
 `slot:busy` (run-slot's view per session: busy, starting, parked, queued, idle, closed; `load` explains them),
 `name:ghost` (its title, as head-status names a child: its
@@ -959,13 +959,13 @@ def keyed(dim, v, u, units, _c={}):
 
 
 def names(dim, units):
-    return {norm(u["board"] if u["board"] != "-" else "none")
-            if dim == "board" else norm(topic_of(u))
+    return {norm(topic_of(u)) if dim == "topic"
+            else norm(u[dim] if u[dim] != "-" else "none")
             for u in units.values()}
 
 
 def named(dim, v, units, loose=False):
-    """dim's names (board or topic) v picks."""
+    """dim's names (board, topic or linear) v picks."""
     return lf.named("wt ls", dim, v, lambda: names(dim, units), loose)
 
 
@@ -1129,7 +1129,7 @@ def test(u, units, f):
             ok = keyed(d, v, u, units)
         elif d == "linear":
             ok = norm(u["linear"] if u["linear"] != "-" else "none") \
-                .startswith(v)
+                in named("linear", v, units, loose=True)
         elif d == "pr":
             n, _, st = u["pr"].partition(":")
             ok = (st or "none").startswith(v) or v.lstrip("#") \
