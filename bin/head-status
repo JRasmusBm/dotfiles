@@ -91,10 +91,23 @@ head.
                                  without it; else reverts of its
                                  commits stacked on head, newest first,
                                  each `Revert "<subj>" (<TICKET>)`;
-                                 else its changes to the errors' files
-                                 reverted alone (head moved, pushed and
-                                 its stack restarted, as a restack
-                                 does). Whether or not one applied,
+                                 else the lines it added that the
+                                 errors point at (a frame's file:line,
+                                 a use of a missing name) reverted,
+                                 `Revert "<subj>" in <file>:<lines>
+                                 (<TICKET>)`; else its own diff to the
+                                 errors' files reverse-applied (a file
+                                 whose reverse conflicts stays as is).
+                                 A way that removes a declaration
+                                 something still uses is skipped. Head
+                                 moved, pushed and its stack restarted,
+                                 as a restack does; with a stack
+                                 running, its logs once up are read:
+                                 new errors at its lines revert those
+                                 next (up to 4 rounds), others move
+                                 head back (HEAD_STATUS_UP_WAIT, 90s;
+                                 HEAD_STATUS_UP_QUIET, 5s of quiet
+                                 logs). Whether or not one applied,
                                  record it broken in .landed-<head>.json
                                  (WHY, head's tip, its tip, what was
                                  done or what conflicted) and tell its
@@ -161,11 +174,11 @@ head.
                                  pings on the owning child's row and
                                  tells its agent; the next minute's
                                  restack replays its rerere resolution.
-                                 A commit and its head revert go
-                                 together when head replayed without
-                                 them is clean with the same tree;
-                                 else both stay (a later commit leans
-                                 on them).
+                                 A commit and its head reverts
+                                 (partial ones too) go together when
+                                 head replayed without them is clean
+                                 with the same tree; else all stay (a
+                                 later commit leans on them).
 
 Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
@@ -246,12 +259,15 @@ NOW = time.time()
 PRS_AGE = 180  # seconds a sync's PR list stands in for gh
 M, H, D = 60, 3600, 86400
 SAME = 0.4
+UP_WAIT = float(os.environ.get('HEAD_STATUS_UP_WAIT') or 90)
+UP_QUIET = float(os.environ.get('HEAD_STATUS_UP_QUIET') or 5)
+ROUNDS = 4
 TICKET = re.compile(r'\b[A-Z][A-Z0-9]*-[0-9]+\b')
 SCOPE = re.compile(r'^(?:\[[^\]]*\]\s*)?[a-z]+\(([^)]+)\)')
 # A pre-push hook's fix commit (`style: prettier (pre-push)`): part of
 # the head commit before it, never a commit of its own.
 HOOK_FIX = re.compile(r'\(pre-push\)\s*$')
-REVERT = re.compile(r'Revert "(.*)"(?: in .*)? \(([A-Z][A-Z0-9]*-\d+)\)$')
+REVERT = re.compile(r'Revert "(.*)"( in .*)? \(([A-Z][A-Z0-9]*-\d+)\)$')
 GROUPS = ['WAITING ON YOU', 'SHIPPING', 'IN PROGRESS',
           'PROD REVIEW', 'TO ANNOUNCE', 'BLOCKED', 'SNOOZED',
           'PAUSED']
@@ -334,8 +350,10 @@ def fold_tickets(commits):
 
 def pairs(commits):
     """(commit, its head revert) pairs in commits, oldest first: the
-    revert's subject (revert's, a whole or a files-only one) quotes the
-    nearest earlier commit's not paired yet."""
+    revert's subject (a whole revert, or a partial one: ` in <files>`
+    or ` in <file>:<lines>`) quotes the nearest earlier commit's not
+    wholly reverted yet. A commit can pair with several partial
+    reverts and then a whole one."""
     out, used = [], set()
     for j, r in enumerate(commits):
         m = REVERT.match(r['subj'])
@@ -343,9 +361,18 @@ def pairs(commits):
                         if c['subj'] == m.group(1)
                         and c['sha'] not in used), None)
         if c:
-            used.add(c['sha'])
+            if not m.group(2):
+                used.add(c['sha'])
             out.append((c, r))
     return out
+
+
+def undo_groups(commits):
+    """pairs grouped: (commit, [its head reverts]), oldest first."""
+    by = {}
+    for c, r in pairs(commits):
+        by.setdefault(c['sha'], (c, []))[1].append(r)
+    return list(by.values())
 
 
 def tnum(t):
@@ -1291,12 +1318,12 @@ def rerere_tree(hpath, tip, c, op='cherry-pick'):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def revert(hpath, tip, commits, t, only=(), pre=None):
+def revert(hpath, tip, commits, t, only=()):
     """`git revert` of commits, newest first, onto tip in memory
     (merge-tree), one commit each naming t, with rerere as replay has.
-    only: those paths alone, one whose revert conflicts set as it is
-    at pre. (new tip, None), or (None, the commit whose revert
-    conflicts)."""
+    only: those paths alone, each the commit's own diff reverse-applied;
+    one whose reverse conflicts stays as tip has it. (new tip, None),
+    or (None, the commit whose revert conflicts)."""
     for c in reversed(commits):
         p = subprocess.run(['git', '-C', hpath, 'merge-tree', '--write-tree',
                             '--name-only', f'--merge-base={c["sha"]}', tip,
@@ -1304,8 +1331,8 @@ def revert(hpath, tip, commits, t, only=(), pre=None):
         tree, _, rest = p.stdout.partition('\n')
         bad = rest.split('\n\n', 1)[0].split() if p.returncode else []
         if only:
-            tree = graft(hpath, tip, [(f, pre if f in bad else tree)
-                                      for f in only])
+            tree = graft(hpath, tip, [(f, tree) for f in only
+                                      if f not in bad])
         elif bad:
             c['files'] = bad
             tree = rerere_tree(hpath, tip, c, 'revert')
@@ -1313,7 +1340,8 @@ def revert(hpath, tip, commits, t, only=(), pre=None):
                 return None, c
         if tree == tree_of(hpath, tip):
             continue
-        what = f' in {", ".join(only)}' if only else ''
+        what = f' in {", ".join(f for f in only if f not in bad)}' \
+            if only else ''
         tip = sh('git', '-C', hpath, 'commit-tree', tree, '-p', tip,
                  stdin=f'Revert "{c["subj"]}"{what} ({t})\n\nThis reverts '
                  f'commit {c["sha"]}{what}.\n').strip()
@@ -1322,7 +1350,8 @@ def revert(hpath, tip, commits, t, only=(), pre=None):
 
 def graft(hpath, tip, picks):
     """tip's tree with each (path, tree-ish) in picks set as that
-    tree-ish has it (removed where it has none)."""
+    tree-ish has it (removed where it has none); a (mode, 'blob', sha)
+    tuple in place of the tree-ish sets that blob."""
     fd, idx = tempfile.mkstemp(prefix='head-graft-')
     os.close(fd)
     env = dict(os.environ, GIT_INDEX_FILE=idx)
@@ -1330,7 +1359,8 @@ def graft(hpath, tip, picks):
         subprocess.run(['git', '-C', hpath, 'read-tree', tip], env=env,
                        check=True)
         for f, src in picks:
-            ls = sh('git', '-C', hpath, 'ls-tree', src, '--', f).split()
+            ls = (list(src) if isinstance(src, tuple) else
+                  sh('git', '-C', hpath, 'ls-tree', src, '--', f).split())
             subprocess.run(['git', '-C', hpath, 'update-index', *(
                 ['--add', '--cacheinfo', f'{ls[0]},{ls[2]},{f}'] if ls
                 else ['--force-remove', f])], env=env, check=True)
@@ -1339,6 +1369,198 @@ def graft(hpath, tip, picks):
                               check=True).stdout.strip()
     finally:
         os.unlink(idx)
+
+
+DECL = re.compile(r'^(\s*)(export\s+(?:default\s+)?)?(?:declare\s+)?'
+                  r'(?:async\s+)?(?:const|let|var|function\*?|class|type|'
+                  r'interface|enum|def)\s+([A-Za-z_$][\w$]*)')
+EXPORTS = re.compile(r'^\s*export\s*(?:type\s*)?\{([^}]*)\}')
+
+
+def decls(text):
+    """[(name, exported)] a line declares: an export, a top-level Python
+    def or class (importable), else local to its file."""
+    m = DECL.match(text)
+    if m:
+        py = not m.group(1) and re.match(r'(?:def|class)\s', text)
+        return [(m.group(3), bool(m.group(2) or py))]
+    m = EXPORTS.match(text)
+    return [(re.split(r'\s+as\s+', x.strip())[-1], True)
+            for x in m.group(1).split(',') if x.strip()] if m else []
+
+
+def grep_words(hpath, rev, names, paths=()):
+    """{name: [(file, line, text)]}: rev's lines (in paths, when given)
+    using each name as a word."""
+    out = {}
+    if not names:
+        return out
+    word = re.compile(r'[A-Za-z_$][\w$]*')
+    for ln in sh('git', '-C', hpath, 'grep', '-n', '-w', '-I', '-F',
+                 *[a for x in sorted(names) for a in ('-e', x)], rev,
+                 '--', *paths).splitlines():
+        parts = ln.split(':', 3)
+        if len(parts) < 4 or not parts[2].isdigit():
+            continue
+        _, f, n, text = parts
+        for x in set(word.findall(text)) & set(names):
+            out.setdefault(x, []).append((f, int(n), text))
+    return out
+
+
+def imports(x):
+    return re.compile(rf'\bimport\b[^;]*?(?<![\w$]){re.escape(x)}(?![\w$])'
+                      rf'[^;]*?\bfrom\b|(?<![\w$]){re.escape(x)}(?![\w$])'
+                      r'[^;\n]*=\s*require\(|\bfrom\s+[\w.]+\s+import\b'
+                      rf'[^\n]*\b{re.escape(x)}\b', re.S)
+
+
+def dangling(hpath, old, new):
+    """What old declares that new no longer does but still uses:
+    [(name, file:line)]. An export counts where a file imports it, a
+    local declaration in its own file."""
+    gone, back, src = {}, set(), None
+    for ln in sh('git', '-C', hpath, 'diff', '--no-color', '--no-renames',
+                 '-U0', old, new).splitlines():
+        if ln.startswith('--- '):
+            src = ln[6:] if ln.startswith('--- a/') else None
+        elif ln.startswith('+++ '):
+            continue
+        elif ln[:1] == '-' and src:
+            for x, ex in decls(ln[1:]):
+                gone.setdefault(x, (src, ex))
+        elif ln[:1] == '+':
+            back |= {x for x, _ in decls(ln[1:])}
+    gone = {x: v for x, v in gone.items() if x not in back}
+    hits = grep_words(hpath, new, gone)
+    files = sorted({f for x, hs in hits.items() if gone[x][1]
+                    for f, _, _ in hs if f != gone[x][0]})
+    text = cat_files(hpath, new, files)
+    out = []
+    for x, hs in hits.items():
+        f0, ex = gone[x]
+        d = defines(x)
+        if any(d.search(t) for _, _, t in hs):
+            continue
+        at = next((f'{f}:{n}' for f, n, _ in hs
+                   if f == f0 or ex and imports(x).search(text.get(f, ''))),
+                  None)
+        if at:
+            out.append((x, at))
+    return sorted(out)
+
+
+def cat_files(hpath, rev, files):
+    """{file: its text at rev}, from one `git cat-file --batch`."""
+    if not files:
+        return {}
+    p = subprocess.run(['git', '-C', hpath, 'cat-file', '--batch'],
+                       input=''.join(f'{rev}:{f}\n' for f in files).encode(),
+                       capture_output=True)
+    out, buf = {}, p.stdout
+    for f in files:
+        head, _, buf = buf.partition(b'\n')
+        bits = head.split()
+        if len(bits) < 3 or bits[1] == b'missing':
+            continue
+        n = int(bits[2])
+        out[f] = buf[:n].decode('utf-8', 'replace')
+        buf = buf[n + 1:]
+    return out
+
+
+def blame_lines(hpath, rev, f):
+    """{line at rev: (the commit that wrote it, its line there)}."""
+    out = {}
+    for ln in sh('git', '-C', hpath, 'blame', '--porcelain', rev, '--',
+                 f).splitlines():
+        m = re.match(r'([0-9a-f]{40}) (\d+) (\d+)', ln)
+        if m:
+            out[int(m.group(3))] = (m.group(1), int(m.group(2)))
+    return out
+
+
+def own_hunks(hpath, c, f):
+    """c's -U0 hunks in f: [(new start, new count, removed lines)]."""
+    out = []
+    for ln in sh('git', '-C', hpath, 'show', '--no-color', '--format=',
+                 '-U0', '--no-ext-diff', c, '--', f).splitlines():
+        m = HUNK.match(ln)
+        if m:
+            out.append((int(m.group(3)), int(m.group(4) or 1), []))
+        elif out and ln[:1] == '-' and not ln.startswith('---'):
+            out[-1][2].append(ln[1:] + '\n')
+    return out
+
+
+def line_revert(hpath, old, mine, t, spots, names):
+    """Reverts of only the lines mine (t's commits) added that the errors
+    point at: each spot (file, line) blame gives to one of mine, and
+    each line of mine using a missing name (names: what the errors name
+    or head removed a definition of) that nothing else uses, defines or
+    imports. Each line reverse-applied (a hunk of mine wholly picked
+    gets its old lines back, else its picked lines go), one commit per
+    commit of mine, newest first, `Revert "<subj>" in <file>:<lines>
+    (<t>)`. (new tip, ['file:line', ...]); (old, []) when none."""
+    by = {c['sha']: c for c in mine}
+    want = {}
+    for f, n in spots:
+        want.setdefault(f, set()).add(n)
+    theirs = sorted(set(sh('git', '-C', hpath, 'show', '--format=',
+                           '--name-only', *by).split()))
+    occ = grep_words(hpath, old, names, theirs) if theirs else {}
+    occ = grep_words(hpath, old, set(occ))
+    files = sorted(set(want) | {f for hs in occ.values() for f, _, _ in hs})
+    blame = dict(zip(files, [blame_lines(hpath, old, f) for f in files]))
+    for x, hs in occ.items():
+        d, im = defines(x), re.compile(r'\b(?:import|require|from)\b')
+        if all(blame[f].get(n, ('',))[0] in by and not d.search(text)
+               and not im.search(text) for f, n, text in hs):
+            for f, n, _ in hs:
+                want.setdefault(f, set()).add(n)
+    picked = {}
+    for f, ns in want.items():
+        for n in ns:
+            sha, orig = blame.get(f, {}).get(n, ('', 0))
+            if sha in by:
+                picked.setdefault(sha, {}).setdefault(f, {})[n] = orig
+    if not picked:
+        return old, []
+    text = cat_files(hpath, old, sorted({f for v in picked.values()
+                                         for f in v}))
+    edits, tip, done = {}, old, []
+    for c in reversed(mine):
+        if c['sha'] not in picked:
+            continue
+        for f, lines in picked[c['sha']].items():
+            origs = set(lines.values())
+            for ns, nc, minus in own_hunks(hpath, c['sha'], f):
+                mine_here = [n for n, o in lines.items()
+                             if ns <= o < ns + nc]
+                whole = nc and all(o in origs for o in range(ns, ns + nc))
+                for i, n in enumerate(sorted(mine_here)):
+                    edits.setdefault(f, {})[n] = minus if whole and not i \
+                        else []
+            for n in lines:
+                edits.setdefault(f, {}).setdefault(n, [])
+        picks = []
+        for f in picked[c['sha']]:
+            body = text[f].splitlines(keepends=True)
+            out = ''.join(r for i, ln in enumerate(body, 1)
+                          for r in edits[f].get(i, [ln]))
+            blob = sh('git', '-C', hpath, 'hash-object', '-w', '--stdin',
+                      stdin=out).strip()
+            mode = sh('git', '-C', hpath, 'ls-tree', old, '--', f).split()[0]
+            picks.append((f, (mode, 'blob', blob)))
+        at = ', '.join(f'{f}:{",".join(map(str, sorted(ls)))}'
+                       for f, ls in sorted(picked[c['sha']].items()))
+        tip = sh('git', '-C', hpath, 'commit-tree', graft(hpath, tip, picks),
+                 '-p', tip, stdin=f'Revert "{c["subj"]}" in {at} ({t})\n\n'
+                 f'This reverts the lines at {at} of commit {c["sha"]}.\n'
+                 ).strip()
+        done += [f'{f}:{n}' for f, ls in sorted(picked[c['sha']].items())
+                 for n in sorted(ls)]
+    return tip, done
 
 
 def ping(root, slug, key, what):
@@ -1766,13 +1988,15 @@ def restack():
         while bad and bad['ticket'] in merged:
             keep = [c for c in keep if c['sha'] != bad['sha']]
             new, bad = replay(hpath, onto, keep, rerere=True)
-        squashed = []
-        for c, r in [] if bad else pairs(keep):
-            trial = [x for x in keep if x['sha'] not in (c['sha'], r['sha'])]
+        squashed, groups = [], 0
+        for c, rs in [] if bad else undo_groups(keep):
+            out = {c['sha']} | {r['sha'] for r in rs}
+            trial = [x for x in keep if x['sha'] not in out]
             tnew, tbad = replay(hpath, onto, trial)
             if not tbad and tree_of(hpath, tnew) == tree_of(hpath, new):
                 keep, new = trial, tnew
-                squashed += [c, r]
+                squashed += [c, *rs]
+                groups += 1
         if bad:
             why = f'waits on {bad["ticket"]} (conflict in {bad["short"]})'
             slug = owner(root, repo, kids, bad)
@@ -1801,8 +2025,8 @@ def restack():
             write(mark, f'restacked {old[:9]} → {new[:9]}, '
                   f'{len(commits) - len(keep)} commits dropped'
                   f'{f", {n} hook fixes folded" if n else ""}'
-                  + (f', {len(squashed) // 2} reverted pairs squashed'
-                     if squashed else '') + f'{note}')
+                  + (f', {groups} reverted pairs squashed'
+                     if groups else '') + f'{note}')
 
 
 def busy(hpath):
@@ -1834,10 +2058,11 @@ def head_lock(repo, head, wait):
         yield True
 
 
-def move_head(hpath, branch, old, new, why):
+def move_head(hpath, branch, old, new, why, wait=False):
     """Move head old → new (compare-and-swap), reset its worktree, push
-    with lease if it has an upstream, restart a running stack. Returns
-    a note of what followed, or None when head moved meanwhile."""
+    with lease if it has an upstream, restart a running stack (wait:
+    until `dev restart` returns, at most UP_WAIT seconds). Returns a
+    note of what followed, or None when head moved meanwhile."""
     if subprocess.run(['git', '-C', hpath, 'update-ref', '-m', why,
                        f'refs/heads/{branch}', new, old]).returncode:
         return None
@@ -1851,9 +2076,16 @@ def move_head(hpath, branch, old, new, why):
         gd = sh('git', '-C', hpath, 'rev-parse',
                 '--absolute-git-dir').strip()
         with open(os.path.join(gd, 'head-restack-dev.log'), 'w') as log:
-            subprocess.Popen(['dev', 'restart'], cwd=hpath,
-                             env=dict(os.environ, DEV_SESSION=s),
-                             stdout=log, stderr=log, start_new_session=True)
+            p = subprocess.Popen(['dev', 'restart'], cwd=hpath,
+                                 env=dict(os.environ, DEV_SESSION=s),
+                                 stdout=log, stderr=log,
+                                 stdin=subprocess.DEVNULL,
+                                 start_new_session=True)
+            if wait:
+                try:
+                    p.wait(UP_WAIT)
+                except subprocess.TimeoutExpired:
+                    pass
         note += f', restarting {s}\'s stack'
     return note
 
@@ -2448,13 +2680,15 @@ def broken_msg(head, base, why, clash, tip, off=None, stuck=''):
             'tip moving retries the landing within a minute.')
 
 
-def take_off(hpath, old, base, t, files):
-    """Head without t's commits, the first way that applies: the rest
-    replayed without them; reverts of them stacked on head; them
+def take_off(hpath, old, base, t, files, spots=(), names=()):
+    """Head without t's commits, the first way that applies and leaves
+    nothing using a name it removes (dangling): the rest replayed
+    without them; reverts of them stacked on head; the lines of theirs
+    the errors point at reverted (line_revert: spots, names); them
     reverted in `files` (the errors' files they touch) alone. (new tip,
-    off: what was done, '' when none applied, stuck: what conflicted,
-    onto: head before t's first commit, rest: head's other commits
-    after it); off None when head has no commit of t's."""
+    off: what was done, '' when none applied, stuck: what failed, onto:
+    head before t's first commit, rest: head's other commits after it);
+    off None when head has no commit of t's."""
     hc = log_of(hpath, f'{base}..{old}')
     first = next((i for i, c in enumerate(hc) if c['ticket'] == t), None)
     if first is None:
@@ -2463,39 +2697,66 @@ def take_off(hpath, old, base, t, files):
               f'{hc[first]["sha"]}^').strip()
     mine = [c for c in hc[first:] if c['ticket'] == t]
     rest = [c for c in hc[first:] if c['ticket'] != t]
+    stuck = []
+
+    def clean(new, how):
+        d = dangling(hpath, old, new)
+        if d:
+            stuck.append(f'{how} would leave ' + ', '.join(
+                f'{x} used at {at}' for x, at in d[:3]))
+        return not d
+
     new, bad = replay(hpath, onto, rest, rerere=True)
-    if not bad:
-        return (new, f'pulled {len(mine)} commits off head', '',
-                onto, rest)
-    stuck = [f'without {t}, {bad["short"]} "{cut(bad["subj"], 60)}" '
-             f'conflicts in {" ".join(bad.get("files") or [])}']
+    if not bad and clean(new, f'without {t}'):
+        return new, f'pulled {len(mine)} commits off head', '', onto, rest
+    if bad:
+        stuck.append(f'without {t}, {bad["short"]} "{cut(bad["subj"], 60)}" '
+                     f'conflicts in {" ".join(bad.get("files") or [])}')
     new, bad = revert(hpath, old, mine, t)
-    if not bad:
+    if not bad and clean(new, 'its reverts'):
         return (new, f'stacked reverts of its {len(mine)} commits on head',
-                stuck[0], onto, rest)
-    stuck.append(f'reverting {bad["short"]} conflicts in '
-                 f'{" ".join(bad.get("files") or [])}')
+                '; '.join(stuck), onto, rest)
+    if bad:
+        stuck.append(f'reverting {bad["short"]} conflicts in '
+                     f'{" ".join(bad.get("files") or [])}')
+    new, at = line_revert(hpath, old, mine, t, spots, names)
+    if at and clean(new, f'reverting its lines at {", ".join(at)}'):
+        return (new, f'reverted its lines at {", ".join(at)} on head',
+                '; '.join(stuck), onto, rest)
+    if not at:
+        stuck.append(f'no line the errors point at is one {t} added')
     touched = set(sh('git', '-C', hpath, 'show', '--format=', '--name-only',
                      *[c['sha'] for c in mine]).split()) if files else set()
     ev = [f for f in files if f in touched]
     if ev:
-        new, _ = revert(hpath, old, mine, t, ev, onto)
-        if new != old:
-            return (new, f'reverted its changes to {", ".join(ev)} on head',
+        new, _ = revert(hpath, old, mine, t, ev)
+        did = ', '.join(sh('git', '-C', hpath, 'diff', '--name-only', old,
+                           new).split())
+        if new != old and clean(new, f'reverting its changes to {did}'):
+            return (new, f'reverted its changes to {did} on head',
                     '; '.join(stuck), onto, rest)
-    stuck.append(f'no file the errors name ({", ".join(files)}) is one '
-                 f'{t} touches' if files else 'no error names a file')
+        if new == old:
+            stuck.append(f'reverting its changes to {", ".join(ev)} '
+                         'conflicts')
+    else:
+        stuck.append(f'no file the errors name ({", ".join(files)}) is one '
+                     f'{t} touches' if files else 'no error names a file')
     return None, '', '; '.join(stuck), onto, rest
 
 
-def pull_off(st, t, why, clash='', commit='', files=()):
+def pull_off(st, t, why, clash='', commit='', files=(), spots=(),
+             names=(), errs=()):
     """Take the child's commits off head now (take_off): head moved
     (compare-and-swap), reset, pushed with lease and its stack
-    restarted (move_head); record the tip that was on head broken and
-    tell the child, unless its tip has moved past it since (that newer
-    tip lands at the next autoland). When no way applies head stays as
-    is, and a brief for an agent says why. None on head: nothing
-    done."""
+    restarted (move_head); with a stack running, wait for it to come up
+    (stack_errors) and, while it logs errors errs (the ones before)
+    lacks, revert the next lines of the child's they point at
+    (line_revert) and restart, up to ROUNDS times; errors still new
+    then: move head back (compare-and-swap). Record the tip that was on head
+    broken and tell the child, unless its tip has moved past it since
+    (that newer tip lands at the next autoland). When no way applies,
+    or head went back, head stays as is and a brief for an agent says
+    why. None on head: nothing done."""
     hpath, head, base = st['hpath'], st['head'], st['base']
     branch, slug = st['branch'], st['chs'][t]['slug']
     if not branch:
@@ -2506,21 +2767,60 @@ def pull_off(st, t, why, clash='', commit='', files=()):
                  'it is clean')
     path = st['chs'][t]['path']
     cur = child_tip(path)
+    fresh = []
     with head_lock(st['repo'], head, 120) as got:
         if not got:
             sys.exit('heads broken: another head-status run holds head\'s '
                      'lock; run it again')
         old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
-        new, off, stuck, onto, rest = take_off(hpath, old, base, t, files)
+        new, off, stuck, onto, rest = take_off(hpath, old, base, t, files,
+                                               spots, names)
         if off is None:
             sys.exit(f'heads broken: {t} has no commits on head; nothing '
                      'to pull off')
         done = off
         if new:
-            note = move_head(hpath, branch, old, new, 'head-status broken')
+            t0 = time.time()
+            note = move_head(hpath, branch, old, new, 'head-status broken',
+                             wait=True)
             if note is None:
                 sys.exit('heads broken: head moved meanwhile; run it again')
             done = f'{off}{note}' + (f' ({stuck})' if stuck else '')
+            was, at, top = {err_key(e) for e in errs}, [], new
+            for _ in range(ROUNDS if dev_session(hpath) else 0):
+                fresh = [e for e in stack_errors(hpath, t0)
+                         if err_key(e) not in was]
+                if not fresh:
+                    break
+                mine = [c for c in log_of(hpath, f'{base}..{top}')
+                        if c['ticket'] == t and not REVERT.match(c['subj'])]
+                nxt, more = line_revert(
+                    hpath, top, mine, t,
+                    [(e['file'], e['line']) for e in fresh if e['file']],
+                    {e['name'] for e in fresh if e['name']})
+                if not more or dangling(hpath, top, nxt):
+                    break
+                t0 = time.time()
+                if move_head(hpath, branch, top, nxt, 'head-status broken',
+                             wait=True) is None:
+                    break
+                top, at = nxt, at + more
+                fresh = []
+            if at and not fresh:
+                new = top
+                done += f'; then its lines at {", ".join(at)} as the ' \
+                    'restarted stack pointed at them'
+            if fresh:
+                back = move_head(hpath, branch, top, old,
+                                 'head-status broken: back')
+                stuck = '; '.join(x for x in (stuck, (
+                    f'{off} broke the restarted stack ('
+                    + '; '.join(e['msg'] for e in fresh[:2]) + ')')) if x)
+                done = (f'head moved back{back}: {stuck}' if back is not None
+                        else f'{done}; the restarted stack logs new errors '
+                        'and head moved meanwhile: not moved back')
+                if back is not None:
+                    new, off = None, ''
         elif not off:
             done = f'head left as is: {stuck}'
         rec = landings(st['repo'], head)
@@ -2543,7 +2843,37 @@ def pull_off(st, t, why, clash='', commit='', files=()):
                     stuck)
     if not new and not off:
         print()
-        stuck_brief(st, t, why, stuck, old, onto, rest)
+        stuck_brief(st, t, why, stuck, old, onto, rest, fresh)
+
+
+def err_key(e):
+    """An error, the same across a restart (lines shift)."""
+    return (e['name'], e['module'], e['file']) \
+        if e['name'] or e['module'] or e['file'] \
+        else re.sub(r'\d+', '', e['msg'])
+
+
+def stack_errors(hpath, t0):
+    """The errors head's restarted stack logs once up: every log written
+    since t0, one with output, then all quiet for UP_QUIET seconds; at
+    most UP_WAIT seconds after t0."""
+    end, last, still = t0 + UP_WAIT, None, time.time()
+    while time.time() < end:
+        logs = stack_logs(hpath)
+        try:
+            sz = [(os.path.getsize(f), os.path.getmtime(f))
+                  for _, _, f in logs]
+        except OSError:
+            sz = None
+        up = bool(sz) and all(m >= t0 - 1 for _, m in sz) and \
+            any(n for n, _ in sz)
+        if sz != last:
+            last, still = sz, time.time()
+        elif up and time.time() - still >= UP_QUIET:
+            break
+        time.sleep(min(1, UP_QUIET))
+    return dedupe([e for tag, cwd, log in stack_logs(hpath)
+                   for e in log_errors(tail(log), hpath, cwd, tag)])
 
 
 def tell_broken(st, t, path, why, clash, tip, old, off, stuck):
@@ -2580,18 +2910,26 @@ def emit(st, out):
     print(fn)
 
 
-def stuck_brief(st, t, why, stuck, old, onto, rest):
-    """A paste-ready brief for an agent when no way took t off head."""
+def stuck_brief(st, t, why, stuck, old, onto, rest, fresh=()):
+    """A paste-ready brief for an agent when no way took t off head;
+    fresh: the errors the stack logged with it off (head moved back)."""
     out = []
     say(out, f'Head {st["head"]} is broken by {t}, and `heads broken` '
         'could not take it off head, so head still runs broken.')
     say(out, f'Worktree {st["hpath"]}, tip {old[:11]}, base {st["base"]}.')
     say(out, f'Why: {why}')
     say(out)
-    say(out, 'Tried, each conflicting:')
+    say(out, 'Tried, each failing:')
     for x in stuck.split('; '):
         say(out, x, '  ')
     say(out)
+    if fresh:
+        say(out, 'New errors in the restarted stack with it off (head '
+            'moved back):')
+        for e in fresh[:5]:
+            say(out, e['msg'] + (f' at {e["file"]}:{e["line"]}'
+                                 if e['file'] else ''), '  ')
+        say(out)
     say(out, f"{t}'s agent was told to fix it on its own branch; head "
         'stays broken until that lands.')
     say(out)
@@ -2676,6 +3014,11 @@ def broken(args):
                                        last)])
     ranked, moves = suspects(st, errs, text if not sel else '')
     files = list(dict.fromkeys(f for e in errs for f in e['files']))
+    spots = list(dict.fromkeys((e['file'], e['line']) for e in errs
+                               if e['file']))
+    names = {e['name'] for e in errs if e['name']} | {
+        x for c in st['commits'] for ln in c['minus'] for x, _ in decls(ln)}
+    more = dict(files=files, spots=spots, names=names, errs=errs)
     if sel:
         t = pick(st, sel)
         s = next((x for x in ranked if x['ticket'] == t), None)
@@ -2686,7 +3029,7 @@ def broken(args):
             print(f'would pull {t} off head: {why}')
             return
         pull_off(st, t, why, s['clash'] if s else '',
-                 s['commit'] if s else '', files)
+                 s['commit'] if s else '', **more)
         return
     for s in ranked[:8]:
         print(cut(f'{s["ticket"]} {s["score"]:g} {s["commit"]} '
@@ -2695,7 +3038,7 @@ def broken(args):
     if top and not dry:
         print(f'blamed {top["ticket"]}: {top["why"]}')
         pull_off(st, top['ticket'], top['why'], top['clash'], top['commit'],
-                 files)
+                 **more)
         return
     if top:
         print(f'would pull {top["ticket"]} off head: heads broken '
