@@ -187,9 +187,7 @@ head.
                                  copy built on the orphan) takes that
                                  ticket's commits from the child's
                                  branch instead (built off base) and
-                                 replays again. A restack that has not
-                                 moved head off a tip for 30 min pings
-                                 head's row once.
+                                 replays again.
   head-status check [OLD [NEW]]  the load gate by hand: NEW (default
                                  head) against OLD (default its
                                  merge-base with base); prints the
@@ -210,11 +208,11 @@ then lands the pass's children again one at a time, keeping each that
 loads; one that breaks head is left out as `noload` (its card, `wls
 land.state:noload`, a note to its agent at its next turn), retried
 when its tip or head moves. A restack that does not load leaves head
-alone: each ticket with a kept commit touching an error's file is
-told, its child's row pinged and agent told, a ticket with no live
-child (and errors no commit touches) pinged on head's row, once per
-tip. A check that fails or runs past 30 min holds head and pings
-head's row once a day.
+alone: the agent of each live child whose ticket has a kept commit
+touching an error's file is told, once per tip. A held restack (a
+conflict, a result that does not load, a check that fails or runs
+past 30 min) pings nobody: the overview's HEAD HELD line says why,
+naming any ticket with no live child, whose commits are head's own.
 
 Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
@@ -238,8 +236,11 @@ PROD REVIEW or TO ANNOUNCE): ticket, PR, time since it moved, its
 board/PR state, what it does. -a adds the other children with a
 landing on head, the reason in brackets: working, moved (its tip
 moved since it landed), broken (pulled off, `heads broken`),
-conflict, live. Then, when there are any: IN BASE, STILL ON HEAD (commits base has, with the restack's state); HOOK
-FIXES ON HEAD; NOT PUSHED while origin's head is behind head's tip.
+conflict, live. Then, when there are any: HEAD HELD (the restack
+holds head: a conflict, a result that does not load, a failing
+check); IN BASE, STILL ON HEAD (commits base has, with the restack's
+state); HOOK FIXES ON HEAD; NOT PUSHED while origin's head is behind
+head's tip.
 
 Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.head (the repo's
 one head) and <repo>.children (its children, one slug each), the
@@ -1061,6 +1062,9 @@ def overview(st, every=False):
     why = mark[2] if mark[0] in ('conflict', 'noload', 'held') \
         and mark[1:2] == [st['tip']] \
         else st['mark'] if mark[0] == 'skipped' else 'within a minute'
+    if mark[0] in ('conflict', 'noload', 'held') and \
+            mark[1:2] == [st['tip']]:
+        print(cut(f'HEAD HELD: code restack {why}'))
     if st['inbase']:
         print(cut(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
                   f'restack: {why}'))
@@ -1822,7 +1826,7 @@ def land(root, repo, head, base, kids):
                 tip, moved = sift(repo, head, base, hpath, old, moved, rec,
                                   was, {s: t for t, s in live.items()})
         except GateDown as e:
-            gate_down(root, repo, head, str(e))
+            gate_down(head, str(e))
             for slug in moved:
                 rec[slug] = was.get(slug, {})
             tip, moved = old, []
@@ -2073,22 +2077,21 @@ def restack():
                            resolve_msg(head, base, bad,
                                        'head-status restack'))
             write(mark, f'conflict {old} {why}')
-            stuck(root, repo, head, old, why)
             return
         ok, errs = gate(repo, head, hpath, old, new)
         if ok is None:
-            gate_down(root, repo, head, errs[0])
+            gate_down(head, errs[0])
             write(mark, f'held {old} load check failed: {cut(errs[0], 80)}')
-            stuck(root, repo, head, old, 'its load check fails')
             return
         if not ok:
-            ts = blame_noload(root, repo, head, base, kids, hpath, old,
-                              keep, errs) if not read(mark).startswith(
-                                  f'noload {old} ') else []
-            write(mark, f'noload {old} result does not load: '
-                  f'{cut(errs[0], 80)}' + (f' ({" ".join(ts)} told)'
-                                          if ts else ''))
-            stuck(root, repo, head, old, 'its result does not load')
+            if not read(mark).startswith(f'noload {old} '):
+                told, lone = blame_noload(root, repo, head, base, kids,
+                                          hpath, old, keep, errs)
+                write(mark, f'noload {old} result does not load: '
+                      f'{cut(errs[0], 80)}'
+                      + (f'; {" ".join(told)} told' if told else '')
+                      + (f'; head\'s own, no live child: {", ".join(lone)}'
+                         if lone else ''))
             return
         dropped = [c for c in commits if c['sha'] in orph
                    or c['ticket'] in swapped] + squashed
@@ -2138,23 +2141,6 @@ def take_branches(root, hpath, base, onto, keep, bad, owner_of):
         swapped.append(t)
         new, bad = replay(hpath, onto, keep, rerere=True)
     return keep, new, bad, swapped
-
-
-def stuck(root, repo, head, old, why):
-    """A restack that has not moved head off old for 30 minutes pings
-    head's row once: nothing else would say head is no longer kept."""
-    fn = cache_path(repo, f'.restack-{head}.stuck')
-    was = read(fn).split()
-    if was[:1] != [old]:
-        write(fn, f'{old} {int(NOW)}')
-        return
-    if len(was) > 2 or NOW - int(was[1]) < 1800:
-        return
-    write(fn, f'{old} {was[1]} pinged')
-    ping(root, head, f'restack:{head}:stuck:{old[:11]}',
-         f'head {head} restack stuck {ago(NOW - int(was[1]))}: {why} '
-         '(head-status for the mark)')
-
 
 
 def busy(hpath):
@@ -2302,15 +2288,9 @@ def gate_files(errs):
                    for m in [re.match(r'([^\s(:]+)', ln)] if m})
 
 
-def gate_down(root, repo, head, why):
-    """The check failed: head holds; one ping a day on head's row."""
+def gate_down(head, why):
+    """The check failed: head holds, logged; never a ping."""
     print(f'head-status gate {head}: {why}; head held', file=sys.stderr)
-    day = time.strftime('%F')
-    mk = cache_path(repo, f'.gate-{head}/down')
-    if read(mk) != day:
-        write(mk, day)
-        ping(root, head, f'gate:{head}:down:{day}',
-             f'head {head} held: its load check fails ({cut(why, 120)})')
 
 
 def sift(repo, head, base, hpath, old, moved, rec, was, tickets):
@@ -2352,10 +2332,11 @@ def noload_msg(head, base, repo, errs, what):
 
 
 def blame_noload(root, repo, head, base, kids, hpath, old, keep, errs):
-    """A restack whose result does not load: each ticket with a kept
-    commit touching an error's file is told, its live child's row
-    pinged and its agent told; one with no live child, and errors no
-    kept commit touches, ping head's row (Rasmus)."""
+    """A restack whose result does not load: the agent of each live
+    child whose ticket has a kept commit touching an error's file is
+    told; never a ping. A ticket with no live child has no agent: its
+    commits are head's own, named in the mark for the overview's HEAD
+    HELD line. (told, ownerless)"""
     files = set(gate_files(errs))
     touched = {}
     for blk in sh('git', '-C', hpath, 'log', '--no-walk=unsorted',
@@ -2368,24 +2349,19 @@ def blame_noload(root, repo, head, base, kids, hpath, old, keep, errs):
         if touched.get(c['sha'], set()) & files:
             hit.setdefault(c['ticket'] or '', []).append(c['short'])
     key = f'restack:{head}:noload:{old[:11]}'
-    for t, shas in hit.items():
-        what = (f'head {head} restack does not load: {cut(errs[0], 100)} '
-                f'(your {" ".join(shas)})')
+    told, lone = [], []
+    for t, shas in sorted(hit.items()):
         slug = t and owner(root, repo, kids, {'ticket': t})
-        if slug:
-            flag_child(root, slug, key, what,
-                       noload_msg(head, base, repo, errs,
-                                  f'head-status restack (your commits '
-                                  f'{" ".join(shas)} touch the errors\' '
-                                  'files)'))
-        else:
-            ping(root, head, f'{key}:{t or "noticket"}',
-                 f'{what}: {t or "no ticket"} has no live child: fix or '
-                 'drop it on head')
-    if not hit:
-        ping(root, head, key, f'head {head} restack does not load and no '
-             f'head commit touches the errors: {cut(errs[0], 120)}')
-    return sorted(hit)
+        if not slug:
+            lone.append(f'{t or "no ticket"} ({" ".join(shas)})')
+            continue
+        tell_child(root, slug, key,
+                   noload_msg(head, base, repo, errs,
+                              f'head-status restack (your commits '
+                              f'{" ".join(shas)} touch the errors\' '
+                              'files)'))
+        told.append(t)
+    return told, lone
 
 
 def check(args):

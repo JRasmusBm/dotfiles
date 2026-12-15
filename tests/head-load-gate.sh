@@ -6,11 +6,11 @@
 # Autoland keeps each child that loads and leaves one that breaks head
 # off it as noload (land dim, a note for its agent, no recheck until
 # its tip or head moves); `head-status check` names the errors and the
-# commits touching their files; a check that fails holds head and
-# pings head's row; a restack whose result does not load (an orphan
-# drop a later commit needs) holds head and tells the commit's child
-# once; one whose orphan drop conflicts in a child's commit takes that
-# child's branch instead; a restack stuck 30 min pings head's row.
+# commits touching their files; a check that fails holds head; a
+# restack whose result does not load (an orphan drop a later commit
+# needs) holds head, tells the commit's child once and shows HEAD HELD
+# in the overview; one whose orphan drop conflicts in a child's commit
+# takes that child's branch instead. Nothing pings (notify).
 # Temp repo, HOME and LOCAL_CONFIG; notify, wt-tell and gh faked; the
 # hook a trusted fake: a file `NEEDS:<path>` errors when <path> is
 # missing.
@@ -140,10 +140,8 @@ child abc-4-gamma c.txt gamma2 'feat(gamma): c again (ABC-4)'
 _was="$(tip)"
 land
 land
-check 'a check that fails holds head, pings head once' \
-  'test "$(tip)" = "$_was" &&
-   test "$(grep -c "|gate:abc-1-head:down:.*held: its load check fails" \
-     "$FAKE/notify")" = 1'
+check 'a check that fails holds head, pings nobody' \
+  'test "$(tip)" = "$_was" && ! test -s "$FAKE/notify"'
 rm "$FAKE/down"
 land
 check 'back up, the child lands' \
@@ -161,21 +159,16 @@ restack
 restack
 check 'a restack whose drop breaks head holds head' \
   'test "$(tip)" = "$_was" && test -f "$_h/x.txt"'
-check "the needing commit's child is pinged and told, once" \
-  'test "$(grep -c \
-     "^fail|restack:abc-1-head:noload:.*|abc-2-alpha|.*does not load" \
-     "$FAKE/notify")" = 1 &&
+check "the needing commit's child is told once, nobody pinged" \
+  '! test -s "$FAKE/notify" &&
    test "$(grep -c "^$_r/.worktrees/abc-2-alpha|restack:abc-1-head:noload" \
      "$FAKE/tell")" = 1'
 (cd "$_h" && head-status --view -a) > "$_t/ov" 2>/dev/null
 _m="$XDG_CACHE_HOME/head-status/app/.restack-abc-1-head"
-check 'its mark says why' 'grep -q "^noload $_was result does not load" "$_m"'
-_s="$XDG_CACHE_HOME/head-status/app/.restack-abc-1-head.stuck"
-printf '%s %s\n' "$_was" "$(($(date +%s) - 3600))" > "$_s"
-restack
-restack
-check "stuck 30 min, head's row is pinged once" \
-  'test "$(grep -c "|restack:abc-1-head:stuck:.*stuck 1h" "$FAKE/notify")" = 1'
+check 'its mark says why, naming who was told' \
+  'grep -q "^noload $_was result does not load.*; ABC-2 told" "$_m"'
+check 'the overview says head is held, and why' \
+  'grep -q "^HEAD HELD: code restack result does not load" "$_t/ov"'
 
 # An orphan head's copy of a child's commit builds on: its drop
 # conflicts; the child's own branch (off base) replaces head's copy.
