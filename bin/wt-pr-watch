@@ -38,10 +38,11 @@
 #     at the ceiling) ends that w8 once read.
 # Conflicts with dev get no tell: a rebase goes stale as dev moves and
 # each force-push reruns CI, so the agent rebases only when it ships.
-# A row under # SHIPPING or # PROD REVIEW gets the ship queue's
-# latest verdict on its PR (`jrb-hook verdict`: open, or among my last
-# 50 merged). Accepted under SHIPPING: `wt merged`, it leaves for PROD
-# REVIEW, Needs live verification, the moment the queue has it, not
+# A row under # SHIPPING, # DEPLOYING or # PROD REVIEW gets the ship
+# queue's latest verdict on its PR (`jrb-hook verdict`: open, or among
+# my last 50 merged). Accepted under SHIPPING: `wt merged`, it leaves
+# for DEPLOYING, Needs live verification, the moment the queue has it
+# (PROD REVIEW once the deploy lands: `wt deployed`), not
 # only once it merged. Its `wt w8 --on merge|deploy:#N` left with
 # nothing to wait on ends with a tell of why, whichever came first:
 # turned down (rejected, failed, cancelled: the fix is the agent's),
@@ -351,9 +352,10 @@ on."
       done
   done
 
-# A row under # SHIPPING or # PROD REVIEW and the ship queue's latest
-# verdict on its PR (open, or merged lately): accepted under SHIPPING
-# is on its way to production, `wt merged` moves it to PROD REVIEW,
+# A row under # SHIPPING, # DEPLOYING or # PROD REVIEW and the ship
+# queue's latest verdict on its PR (open, or merged lately): accepted
+# under SHIPPING is on its way to production, `wt merged` moves it to
+# DEPLOYING (PROD REVIEW once live: `wt deployed`),
 # Needs live verification, its merge wait swapped for a deploy wait.
 # A merge or deploy wait the verdict leaves nothing to wait on ends,
 # told why, whichever came first: turned down (rejected, failed,
@@ -366,7 +368,8 @@ _shiprows="$(git worktree list --porcelain | awk '
     _sec="$(awk -v b="$_branch" -v s="$(basename "$_wt")" \
       '/^# / { h = substr($0, 3); next } $0 == b || $0 == s {
         print h; exit }' "$_board" 2>/dev/null)"
-    test "$_sec" = SHIPPING || test "$_sec" = 'PROD REVIEW' \
+    { test "$_sec" = SHIPPING || test "$_sec" = DEPLOYING \
+      || test "$_sec" = 'PROD REVIEW'; } \
       && printf '%s\t%s\t%s\n' "$_wt" "$_branch" "$_sec"
   done)"
 test -n "$_shiprows" || exit 0

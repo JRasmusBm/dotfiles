@@ -100,8 +100,10 @@ session: never `kill-server` it, and a test's tmux gets its own
   55m; `merge`/`deploy` have no ceiling: `wt merged` ends a merge,
   `wt w8 done` a deploy; a merge wait, the one once the ship word is
   given, parks the row under SHIPPING until the ship queue accepts
-  the PR: then wt-pr-watch runs `wt merged`, which moves it to PROD
-  REVIEW, Needs live verification, waiting on the deploy; turned
+  the PR: then wt-pr-watch runs `wt merged`, which moves it to
+  DEPLOYING, Needs live verification, waiting on the deploy; once
+  live (wt-eta's live step, or `wt w8 done` on that wait) `wt
+  deployed` moves it to PROD REVIEW, ready to verify; turned
   down, its tell of the queue's reason ends the wait, the fix yours;
   SHIPPING means not yet accepted), `wt w8 <estimate> "<what>"`
   (55m at most: past the hour-long prompt cache a wake costs ~2x;

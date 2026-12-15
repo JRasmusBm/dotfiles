@@ -26,6 +26,9 @@ cat > "$FAKE/jrb-hook" <<'EOF'
 test "$2" = ship-steps && cat "$FAKE/steps.$3" 2>/dev/null
 EOF
 chmod +x "$FAKE/jrb-hook"
+# wt deployed: logged, a live step moves the row on.
+printf '#!/bin/sh\necho "$*" >> "$FAKE/wt.calls"\n' > "$FAKE/wt"
+chmod +x "$FAKE/wt"
 export PATH="$FAKE:$PATH"
 _log="$_b/r.eta"
 _now=$(date +%s)
@@ -53,6 +56,8 @@ check 'past ships: each step logged once' \
 _sync
 check 'a second sync logs nothing new' \
   '[ "$(grep -c "	step	" "$_log")" = 10 ]'
+check 'a ship going live runs wt deployed once each' \
+  '[ "$(sort "$FAKE/wt.calls" | tr "\n" "|")" = "deployed old1|deployed old2|" ]'
 check 'a live ship reads live HH:MM' \
   '[ "$(_label old1)" = "live $(date -r $((_t0 + 6000)) +%H:%M)" ]'
 

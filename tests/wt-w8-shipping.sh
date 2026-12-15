@@ -4,7 +4,9 @@
 # `wt w8 --on merge:#N` parks the row under # SHIPPING (added right
 # after # OWNER REVIEW, ticket Ready to deploy), again when the wait
 # is already armed, and `wt merged` (merged, or accepted by the ship
-# queue) ends the wait and moves the row on.
+# queue) ends the wait and moves the row on: accepted, to # DEPLOYING
+# until the deploy lands (`wt deployed`, or `wt w8 done` on the deploy
+# wait), then # PROD REVIEW.
 # Other waits leave the row where it is. Temp repo and LOCAL_CONFIG;
 # tmux, Linear, gh and the other neighbours are logging fakes.
 
@@ -88,13 +90,32 @@ wt_ z w8 --on deploy:#9
 wt_ z w8 done
 check 'deploy wait ends on w8 done' 'test -z "$(waits z)"'
 
-echo '# accepted by the ship queue: PROD REVIEW, waits on the deploy'
+echo '# accepted by the ship queue: DEPLOYING, waits on the deploy'
 touch "$FAKE/ship"
 wt_ x merged
-check 'row under PROD REVIEW' 'insec "PROD REVIEW" fix/jrb/x'
+check 'row under DEPLOYING' 'insec DEPLOYING fix/jrb/x'
+check 'DEPLOYING between SHIPPING and PROD REVIEW' \
+  'heads | grep -q "# SHIPPING|# DEPLOYING|# PROD REVIEW|"'
 check 'merge wait ended, deploy wait on' 'test "$(waits x)" = "deploy:#7"'
 check 'ticket Needs live verification' \
   'grep -q "^lin state Needs live verification ABC-1" "$FAKE/calls"'
+wt_ x merged
+check 'merged again: stays under DEPLOYING' 'insec DEPLOYING fix/jrb/x'
+
+echo '# the deploy lands (wt-eta): PROD REVIEW, the wait stays'
+(cd "$_r" && wt deployed x) 2>>"$_t/err"
+check 'row under PROD REVIEW' 'insec "PROD REVIEW" fix/jrb/x'
+check 'deploy wait kept for the tell' 'test "$(waits x)" = "deploy:#7"'
+(cd "$_r" && wt deployed z) 2>>"$_t/err"
+check 'deployed elsewhere: a no-op' 'insec "IN PROGRESS" fix/jrb/z'
+
+echo '# w8 done on the deploy wait: DEPLOYING to PROD REVIEW'
+gsed -i '/^fix\/jrb\/x$/d' "$_of"
+gsed -i 's/^# DEPLOYING$/&\nfix\/jrb\/x/' "$_of"
+check 'row back under DEPLOYING' 'insec DEPLOYING fix/jrb/x'
+wt_ x w8 done
+check 'row under PROD REVIEW' 'insec "PROD REVIEW" fix/jrb/x'
+check 'wait ended' 'test -z "$(waits x)"'
 
 echo '# merged, nothing deploys it: SHIPPING'
 rm "$FAKE/ship"

@@ -458,4 +458,17 @@ _run
 check 'accepted under PROD REVIEW: no wt merged again' \
   'test ! -s "$FAKE/wt.log"'
 
+echo '# DEPLOYING (accepted, deploy running): cancelled ends its wait too'
+_row DEPLOYING
+_wait deploy:#7 5000
+printf 'cancelled\tq:r5\t5100\tcancelled by a person\n' > "$FAKE/verdict"
+_run
+check 'DEPLOYING: the w8 tell ends the deploy wait' \
+  'test "$(told w8:b:5000)" = 1'
+echo accepted > "$FAKE/verdict"
+: > "$FAKE/wt.log"
+_run
+check 'accepted under DEPLOYING: no wt merged again' \
+  'test ! -s "$FAKE/wt.log"'
+
 exit "$_fail"

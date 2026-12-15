@@ -156,14 +156,17 @@ def append(repo, rows):
 
 def record(repo, units, found, now):
     """Log rows for new steps of found {slug: (pr, steps)}, then each
-    unit's re-estimate where it reached a new step."""
-    rows, moved = [], []
+    unit's re-estimate where it reached a new step. Returns the slugs
+    that just went live."""
+    rows, moved, live = [], [], []
     for slug, (pr, steps) in found.items():
         u = units.setdefault(slug, {"pr": pr, "steps": {}, "est": []})
         new = {s: t for s, t in steps.items() if s not in u["steps"]}
         for s in sorted(new, key=STEPS.index):
             rows.append((new[s], slug, pr, "step", s, ""))
         u["steps"].update(new)
+        if "live" in new:
+            live.append(slug)
         if new and "live" not in u["steps"]:
             moved.append(slug)
     med = medians(units)
@@ -173,6 +176,7 @@ def record(repo, units, found, now):
         if eta:
             rows.append((int(now), slug, u["pr"], "est", last(u), eta))
     append(repo, rows)
+    return live
 
 
 def sync(root, now=None):
@@ -188,7 +192,10 @@ def sync(root, now=None):
         if kind == "merge" and start:
             steps.setdefault("word", start)
         found[slug] = (pr, steps)
-    record(repo, units, found, now)
+    # Live: its row leaves # DEPLOYING for # PROD REVIEW, to verify.
+    for slug in record(repo, units, found, now):
+        subprocess.run(["wt", "deployed", slug], cwd=root,
+                       capture_output=True, timeout=30)
 
 
 def backfill(root):
