@@ -70,7 +70,9 @@ ticket number):
   idle     Claude up past that age, a keep reason holding it (run-slot
            close -n -v's): `idle 2h: wt w8 until …`, `asked me`, a
            tell on its way, a timer, the keep list, focused, a prompt
-           typed, background work; or mid-turn but only waiting
+           typed, background work (a subagent or background shell
+           still running: `background work (1 subagent)`, never text
+           an old turn left on the screen); or mid-turn but only waiting
            (`parked`: run-slot gives it no slot); wc: a why line counts
            the reasons
   dormant  no Claude running: its session up with none in it, saved

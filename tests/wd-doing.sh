@@ -39,12 +39,12 @@ chmod +x "$FAKE/bin/"*
 _r="$_t/r"
 _p1="$_r/.worktrees/x-1"
 : > "$FAKE/units"
-_unit() {  # slug status path
-  printf 'ref-%s\t%s\t%s\tr\tfix/%s\t-\t5m\tIN PROGRESS\t-\t-\t-\t%s\n' \
-    "$1" "$2" "$1" "$1" "$3" >> "$FAKE/units"
+_unit() {  # slug status path [hold]
+  printf 'ref-%s\t%s\t%s\tr\tfix/%s\t-\t5m\tIN PROGRESS\t-\t-\t-\t%s\t-\t%s\n' \
+    "$1" "$2" "$1" "$1" "$3" "${4:--}" >> "$FAKE/units"
 }
 _unit x-1 working "$_p1"
-_unit x-2 idle "$_r/.worktrees/x-2"
+_unit x-2 idle "$_r/.worktrees/x-2" "prompt not empty"
 _unit x-3 dormant "$_r/.worktrees/x-3"
 _unit r idle "$_r"
 
@@ -86,6 +86,17 @@ cat > "$_d/s1/subagents/agent-old.jsonl" <<'X'
 {"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}
 X
 printf '{"description":"Old one"}' > "$_d/s1/subagents/agent-old.meta.json"
+cat > "$_d/s1/subagents/agent-back.jsonl" <<'X'
+{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"h1","name":"SubagentHandback","input":{"message":"r"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"h1","content":"Report delivered to your caller"}]}}
+X
+printf '{"description":"Handed back"}' > "$_d/s1/subagents/agent-back.meta.json"
+_d2="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$_r/.worktrees/x-2" | sed 's/[^A-Za-z0-9]/-/g')"
+mkdir -p "$_d2"
+_at="$(date -u -r $(($(date +%s) - 43200)) +%Y-%m-%dT%H:%M:%S)"
+printf '%s\n' "{\"type\":\"assistant\",\"timestamp\":\"$_at.000Z\",$(
+  )\"message\":{\"content\":[{\"type\":\"text\",$(
+  )\"text\":\"Status: CI running\"}]}}" > "$_d2/s2.jsonl"
 cat > "$LOCAL_CONFIG/pool/state.json" <<X
 {"holders":[{"kind":"stack","owner":"x-1","units":4,"since":$(date +%s)}],
 "queue":[{"kind":"heavy","owner":"other","at":$(date +%s)},
@@ -113,6 +124,12 @@ _check "a pool lease held" \
   '_one x-1 | grep -Eqx "pool: holds a stack slot \\(4u, [0-9]*s\\)"'
 _check "a heavy job queued in the pool, with its place" \
   '_one x-2 | grep -Eqx "pool: heavy job queued, #2 of 2 \\([0-9]*s\\)"'
+_check "a subagent that handed its report back is not running" \
+  '! _one x-1 | grep -q "Handed back"'
+_check "an idle agent: run-slot's keep reason" \
+  '_one x-2 | grep -qx "agent: idle 30m up (0%, 292M): kept: prompt not empty"'
+_check "said: how long ago, so an old status reads stale" \
+  '_run ref-x-2 | grep -q "said      12h00m ago: CI running"'
 _check "an idle agent alone, with nothing else, reads idle" \
   '_one x-3 | grep -qx "idle: nothing running"'
 _check "the block view: Status: line as said, under 80 columns" \

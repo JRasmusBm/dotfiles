@@ -46,7 +46,8 @@
         others stay. NAMEs (tmux sessions; `wd park`): close their
         chats now, past the rule's age, ask, wt w8 and quiet; never
         one working, with a prompt typed, focused, with background
-        work, a tell on its way, a wakeup or cron, or on the keep
+        work (a subagent or a background shell still running, per
+        claude-live), a tell on its way, a wakeup or cron, or on the keep
         list; each NAME gets a close or keep line (`NAME %PANE` when
         it runs more than one chat). Each chat is checked again right
         before its /exit; closing does not wait for it to exit
@@ -118,6 +119,13 @@ import signal
 import subprocess
 import sys
 import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+_ld = SourceFileLoader('claude_live', os.path.join(
+    os.path.dirname(os.path.realpath(__file__)), 'claude-live'))
+live = module_from_spec(spec_from_loader(_ld.name, _ld))
+_ld.exec_module(live)
 
 CONF = os.environ.get('LOCAL_CONFIG') or os.path.expanduser(
     '~/.config/jrasmusbm')
@@ -547,11 +555,6 @@ def pump(skip=()):
 
 # --- closing stalled sessions -------------------------------------
 
-BG = re.compile(r'Waiting for \d+ background agent|'
-                r'\d+ (background )?shells? (still )?running|'
-                r'· \d+ shells? ·')
-
-
 def transcript(sid, cwd=''):
     if cwd:
         p = os.path.join(CLAUDE, 'projects', re.sub(r'[^A-Za-z0-9]', '-', cwd),
@@ -862,40 +865,27 @@ class Snap:
         self.ids = tell_ids()
         self.keep = keep_names()
         self.waits = wait_rows()
+        self._ps = None
+
+    @property
+    def ps(self):
+        if self._ps is None:
+            self._ps = procs()
+        return self._ps
 
 
-SEP = '\x01'
-
-
-def probe(panes, screens=True):
-    """A function giving {pane: (prompt free, last 40 lines)}: one
-    claude-pane-idle and one capture of every pane, started at once."""
+def probe(panes):
+    """A function giving {pane: prompt free}: one claude-pane-idle for
+    every pane, started at once."""
     if not panes:
         return lambda: {}
     idle = subprocess.Popen(['claude-pane-idle', *panes],
                             stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True)
-    cap = None
-    if screens:
-        cmd = []
-        for p in panes:
-            cmd += ['capture-pane', '-p', '-t', p, '-S', '-40', ';',
-                    'display-message', '-p', SEP, ';']
-        cap = subprocess.Popen([*TMUX, *cmd], stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, text=True)
-
-    def screens_of():
-        out, _ = cap.communicate()
-        if not cap.returncode:
-            return out.split(SEP + '\n')
-        return [subprocess.run([*TMUX, 'capture-pane', '-p', '-t', p,
-                                '-S', '-40'], capture_output=True,
-                               text=True).stdout for p in panes]
 
     def done():
         free = set(idle.communicate()[0].split())
-        scr = screens_of() if cap else [''] * len(panes)
-        return {p: (p in free, c) for p, c in zip(panes, scr)}
+        return {p: p in free for p in panes}
     return done
 
 
@@ -914,7 +904,9 @@ def candidate(s, snap, forced=False, pane_ok=None):
     its process started CLOSE_MIN minutes ago (a revived chat counts
     from its restart, not its last turn days ago), not asking me
     within ASK_MIN, not
-    focused, an empty prompt, no background work, no tell on its way,
+    focused, an empty prompt, no background work (claude-live: a
+    subagent or background shell still running, never a pane's old
+    text), no tell on its way,
     no open `wt w8`, no wakeup or cron still to fire and not on the
     keep list. Inside the age it sets s['until'], when the age ends.
     forced (a park) skips the age, ask and w8 checks: a
@@ -950,11 +942,13 @@ def candidate(s, snap, forced=False, pane_ok=None):
         return 'focused'
     if pane_ok is None:
         return None
-    free, screen = pane_ok
-    if not free:
+    if not pane_ok:
         return 'prompt not empty'
-    if BG.search(screen):
-        return 'background work'
+    bg = live.background(transcript(s.get('sessionId', ''),
+                                    s.get('cwd', '')) or '',
+                         s.get('pid'), snap.ps)
+    if bg:
+        return f'background work ({bg})'
     name = (s.get('tmux') or '').split(':')[0]
     t = told(name, snap.ids)
     if t:
@@ -1066,13 +1060,13 @@ def close(dry, verbose, names=()):
         room = Room()
         with Lock():
             ids = tell_ids()
-            now = probe([pane_of(s) for s in pick], screens=False)()
+            now = probe([pane_of(s) for s in pick])()
             go = []
             for s in pick:
                 st = status_of(s['pid'])
                 why = (st != 'idle' and (st or 'no status')
                        or told(s['_name'], ids) and 'tell on its way'
-                       or not now[pane_of(s)][0] and 'prompt not empty')
+                       or not now[pane_of(s)] and 'prompt not empty')
                 if why:
                     out.append(f'keep\t{label(s)}\t{why}')
                 else:

@@ -294,6 +294,31 @@ _open old; _wait '_up old'
 _wait 'claude-pane-idle "$(tmux display-message -p -t =old:cli "#{pane_id}")"'
 _check "control: an old idle chat is still a close candidate" \
   'run-slot close -n | grep -q "^close	old	"'
+
+# --- background work: a subagent still running, per its transcript
+_sub="$CLAUDE_CONFIG_DIR/projects/p/sold/subagents"
+mkdir -p "$_sub"
+cat > "$_sub/agent-done.jsonl" <<'X'
+{"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"h1","name":"SubagentHandback","input":{"message":"r"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"h1","content":"Report delivered to your caller"}]}}
+X
+_check "background: a subagent that handed its report back holds nothing" \
+  'run-slot close -n | grep -q "^close	old	"'
+cat > "$_sub/agent-run.jsonl" <<'X'
+{"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"u1","name":"Edit","input":{"file_path":"/a"}}]}}
+X
+_check "background: a subagent mid tool call keeps it" \
+  'run-slot close -n -v | grep -q "^keep	old	background work (1 subagent)"'
+touch -t "$(date -v-2H +%Y%m%d%H%M)" "$_sub/agent-run.jsonl"
+cat > "$_sub/agent-cut.jsonl" <<'X'
+{"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"git fetch"}}]}}
+X
+touch -t "$(date -v-5M +%Y%m%d%H%M)" "$_sub/agent-cut.jsonl"
+_check "background: one cut off mid Bash (no shell left) holds nothing" \
+  'run-slot close -n | grep -q "^close	old	"'
+_check "background: one silent for 2 hours no longer does" \
+  'run-slot close -n | grep -q "^close	old	"'
+rm -r "$CLAUDE_CONFIG_DIR/projects/p/sold"
 _transcript sold 'Should I delete those 2 rows? I recommend yes.'
 _check "asks: an ask 64 hours old no longer keeps it open (RAS-164)" \
   'run-slot close -n | grep -q "^close	old	"'
@@ -550,6 +575,22 @@ _check "parked: a CI watch behind | tee and grep" \
   '_parked "gh pr checks 1 --watch" "tee x.log" "/usr/bin/grep -v ok"'
 _check "working: a shell running only tail -f" '! _parked "tail -f log"'
 _check "working: a build behind | tail" '! _parked "yarn build" "tail -5"'
+
+# --- background shells: a Bash tool shell still under an idle Claude
+_shells() {
+  python3 - "$_bin/claude-live" <<'X'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader('cl', sys.argv[1])
+cl = importlib.util.module_from_spec(importlib.util.spec_from_loader('cl', l))
+l.exec_module(cl)
+ps = {1: (0, 'claude'), 2: (1, 'node mcp.js'),
+      3: (1, '/bin/zsh -c source shell-snapshots/s.sh && eval x'),
+      4: (3, 'sleep 600')}
+print(cl.background('', 1, ps), cl.background('', 2, ps))
+X
+}
+_check "background: a tool shell under Claude counts, an MCP server not" \
+  'test "$(_shells)" = "1 shell None"'
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" = 0
