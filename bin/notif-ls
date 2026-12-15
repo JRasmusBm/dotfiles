@@ -21,7 +21,7 @@ A row is one inbox line (the badge and the picker count panes, which
 collapse a pane's rows into one). Rows: `notif`'s header; a line
 that is no row is skipped and a pane `%N@default` is `%N`, as there.
 
-FILTER: a state (pending, recent), a class (env, merge, blocked,
+FILTER: a state (pending, recent), a class (env, blocked,
 slack, fail, check, unset, stalled, step, fyi; any prefix, `unset`
 for none), `sticky`, a repo, a board section (exact, prefix or
 initials), a session (glob), `all`, or `dim:value` for `class:`,
