@@ -4,8 +4,10 @@ A module run-slot (its close rule's `background work`) and wd doing
 load (SourceFileLoader), not a command.
 
 A subagent runs while its transcript moved within the hour and has a
-tool call in flight, or moved within 2 minutes and its last message
-neither ended its turn nor handed its report back (SubagentHandback).
+tool call in flight (a Bash call only while a shell still runs under
+the Claude process: else it was cut off), or moved within 2 minutes
+and its last message neither ended its turn nor handed its report
+back (SubagentHandback).
 A background shell is a Bash tool call's shell (shell-snapshots/)
 still under the Claude process. Text an old turn left on the pane
 (`Waiting for 1 background agent`, a footer's `← 1 agent`: a finished
@@ -77,9 +79,10 @@ def calls(f):
     return pend, bash, last, ended
 
 
-def subagents(f, now=None):
+def subagents(f, now=None, shell=True):
     """[(description, pending tool calls, {Bash command: description})]
-    of the subagents still running beside transcript F."""
+    of the subagents still running beside transcript F; shell: a Bash
+    tool shell runs under its Claude."""
     now = now or time.time()
     out = []
     for g in glob.glob(os.path.join(f[:-6], "subagents", "agent-*.jsonl")):
@@ -90,6 +93,8 @@ def subagents(f, now=None):
         if age > STALE:
             continue
         pend, bash, _, ended = calls(g)
+        if not shell and pend and all(n == "Bash" for n, _ in pend):
+            pend = []
         if not pend and (ended or age > QUIET):
             continue
         try:
@@ -110,6 +115,7 @@ def shells(pid, ps):
 def background(f, pid, ps):
     """What chat F (Claude PID) still runs once its turn ended, e.g.
     `1 subagent, 2 shells`, or None."""
-    n = (len(subagents(f)) if f else 0, len(shells(pid, ps)))
+    sh = len(shells(pid, ps))
+    n = (len(subagents(f, shell=bool(sh))) if f else 0, sh)
     return ", ".join(f"{k} {w}" + "s"[k == 1:] for k, w in
                      zip(n, ("subagent", "shell")) if k) or None

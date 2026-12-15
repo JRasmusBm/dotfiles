@@ -310,6 +310,12 @@ X
 _check "background: a subagent mid tool call keeps it" \
   'run-slot close -n -v | grep -q "^keep	old	background work (1 subagent)"'
 touch -t "$(date -v-2H +%Y%m%d%H%M)" "$_sub/agent-run.jsonl"
+cat > "$_sub/agent-cut.jsonl" <<'X'
+{"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"git fetch"}}]}}
+X
+touch -t "$(date -v-5M +%Y%m%d%H%M)" "$_sub/agent-cut.jsonl"
+_check "background: one cut off mid Bash (no shell left) holds nothing" \
+  'run-slot close -n | grep -q "^close	old	"'
 _check "background: one silent for 2 hours no longer does" \
   'run-slot close -n | grep -q "^close	old	"'
 rm -r "$CLAUDE_CONFIG_DIR/projects/p/sold"

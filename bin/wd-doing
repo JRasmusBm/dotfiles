@@ -364,7 +364,9 @@ def report(u, snap, own):
         st = s.get("status") or "?"
         now = "; ".join(doing(*x) for x in pend[-2:])
         subs = [(d, doing(*p[-1]) if p else "thinking", b)
-                for d, p, b in live.subagents(f, NOW)]
+                for d, p, b in live.subagents(f, NOW, bool(live.shells(
+                    pid, {k: (v["ppid"], v["cmd"])
+                          for k, v in snap.ps.items()})))]
         if not now and st == "busy" and subs:
             now = f"waiting on {len(subs)} subagent" + "s"[len(subs) == 1:]
         elif not now and st == "busy":
