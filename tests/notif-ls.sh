@@ -62,10 +62,21 @@ _a() { echo $((_n - $1)); }
     "$(_a 5)" "$(_a 300)"
 } > "$LOCAL_CONFIG/notifications.recent"
 
-_ls() { notif-ls --view "$@" 2>&1; }
+_ls() { notif-ls --view -a "$@" 2>&1; }
 _col() { _c="$1"; shift; _ls --tsv "$@" | cut -f"$_c" | tr '\n' ' '; }
 
-_check "ls: pending then recent, newest first; a junk line skipped" \
+_check "ls: pending only by default; -a, all or a state filter: recent too" \
+  'test "$(notif-ls --tsv | cut -f13 | tr "\n" " ")" \
+    = "build CI Claude RAS-1 " \
+    && test "$(notif-ls --tsv all | wc -l | tr -d " ")" = 6 \
+    && test "$(notif-ls --tsv --all | wc -l | tr -d " ")" = 6 \
+    && test "$(notif-ls --tsv recent | cut -f13 | tr "\n" " ")" = "PR done " \
+    && test "$(notif-ls --tsv -pending | cut -f13 | tr "\n" " ")" \
+    = "PR done " \
+    && test "$(notif-ls --wc --view | tr -s " " | cut -d" " -f1-2 \
+    | grep -v "^ " | tr "\n" ,)" = "pending 4," \
+    && notif-ls --wc --view -a | grep -q "^recent  2"'
+_check "ls: -a pending then recent, newest first; a junk line skipped" \
   'test "$(_col 3 | cut -c1-2)" = "- " \
     && test "$(_col 13)" = "build CI Claude RAS-1 PR done "'
 _check "ls: a row's unit by its live pane, its ctx; a bare main: none" \
@@ -141,10 +152,10 @@ _same() { test "$(_ids "$@")" = "$(notif-ls "$@" | notif-ls --tsv \
   && test "$(_ids "$@")" = "$(notif-ls --wc "$@" | notif-ls --tsv \
   | cut -f17 | sort | tr '\n' ' ')"; }
 _check "refs: piped, a line per row: its unit once, then its id" \
-  'test "$(notif-ls | cut -f1 | tr "\n" " ")" \
+  'test "$(notif-ls -a | cut -f1 | tr "\n" " ")" \
     = " wt1:r/x-10 wt1:r/x-11    " \
-    && test "$(notif-ls | cut -f2 | tr "\n" " ")" = "$(_col 17)" \
-    && test "$(notif-ls --wc merge | cut -f1)" = "wt1:r/x-11"'
+    && test "$(notif-ls -a | cut -f2 | tr "\n" " ")" = "$(_col 17)" \
+    && test "$(notif-ls --wc -a merge | cut -f1)" = "wt1:r/x-11"'
 _check "refs: nls F | nls and nlc F | nls are nls F" \
   '_same && _same fail && _same r && _same recent && _same "age:>1h" \
     && _same b:none'
@@ -152,21 +163,22 @@ _check "refs: an id names its row, a recent one too" \
   'test "$(notif-ls pending r | notif-ls --tsv recent | wc -l)" -eq 0 \
     && test "$(notif-ls recent | notif-ls --tsv | cut -f13 | tr "\n" " ")" \
     = "PR done "'
-notif-ls > "$_t/ids1"
+notif-ls -a > "$_t/ids1"
 cp "$LOCAL_CONFIG/notifications" "$_t/inbox1"
 printf '%s\tz\tnew\trow\t/\t\t\tfyi\t\n' "$(date +%s)" \
   >> "$LOCAL_CONFIG/notifications"
 _check "refs: ids stay put while rows come" \
   'test "$(notif-ls < "$_t/ids1" | cut -f2)" = "$(cut -f2 "$_t/ids1")" \
-    && test "$(notif-ls | wc -l | tr -d " ")" = 7'
+    && test "$(notif-ls -a | wc -l | tr -d " ")" = 7'
 cp "$_t/inbox1" "$LOCAL_CONFIG/notifications"
-_check "refs piped in: only rows of those units" \
-  'test "$(echo wt1:r/x-10 | notif-ls --tsv | cut -f13 | tr "\n" " ")" \
+_check "refs piped in: only rows of those units, pending ones by default" \
+  'test "$(echo wt1:r/x-10 | notif-ls --tsv | cut -f13)" = CI \
+    && test "$(echo wt1:r/x-10 | notif-ls -a --tsv | cut -f13 | tr "\n" " ")" \
     = "CI done "'
 _check "refs: nlc | wls lists those units" \
   'test "$(notif-ls fail | wt-ls --offline --tsv | cut -f2)" = x-10'
 _check "notif: ls and wc dispatch to notif-ls" \
-  'test "$(notif ls --tsv | wc -l | tr -d " ")" = 6 \
+  'test "$(notif ls -a --tsv | wc -l | tr -d " ")" = 6 \
     && notif wc --view | head -1 | grep -q "^pending 4"'
 
 # A reply to a `wd tmsend` post: its ctx names the doc and its units,
