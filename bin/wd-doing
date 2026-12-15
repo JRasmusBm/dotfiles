@@ -21,15 +21,20 @@ the worktree. Editors, shells, MCP servers and stray sleeps are not
 shown. Kinds:
   agent     each Claude: busy or idle, how long up, what it does now
             (the transcript's in-flight tool call: Bash and its
-            description, editing or reading a file, a subagent)
-  sub       a subagent still running, and its own in-flight call
+            description, editing or reading a file, a subagent); not
+            busy, why it is still open: run-slot's keep reason (`kept:
+            prompt not empty`, `kept: background work (1 subagent)`)
+            or `nothing holds it: parkable` (`wd park` closes it)
+  sub       a subagent still running (claude-live), and its own
+            in-flight call
   tests, typecheck, lint, build, deps, git, ci, gh, wait, bash
             a tool call (Bash) or a pane's job, by what runs in it,
             with its targets (test files, git subcommand) and the
             Bash description; age, CPU and memory of its tree
   dev       the dev stack's processes (servers, caddy, redis)
   pool      a lease held or a heavy job queued in `pool`
-  said      the agent's `Status:` line, else its last paragraph
+  said      how long ago the agent said it, then its `Status:` line,
+            else its last paragraph: a 12h-old "CI running" is stale
 """
 
 import glob
@@ -56,6 +61,7 @@ def _load(name, file):
 
 sb = _load("shibl", "wd-shipblocked")
 bl = _load("blocked", "wd-blocked")
+live = _load("claude_live", "claude-live")
 
 NOW = time.time()
 CONTAINER = re.compile(r"^-?(\S*/)?(zsh|bash|sh|fish)( -[il]+)?$|"
@@ -297,50 +303,6 @@ def eval_of(cmd):
     return re.sub(r"^pool take heavy \$\$ \d+ \|\| exit 75\n", "", s)
 
 
-def tail(f, size=400_000):
-    try:
-        with open(f, "rb") as fh:
-            fh.seek(max(0, os.path.getsize(f) - size))
-            return fh.read().decode(errors="replace").splitlines()
-    except OSError:
-        return []
-
-
-def calls(f):
-    """From a transcript's tail: (pending tool calls [(name, input)],
-    {Bash command: description}, its last tool call's (name, time),
-    whether its last assistant message ended the turn)."""
-    uses, done, bash, last, ended = {}, set(), {}, None, False
-    for ln in tail(f):
-        if '"tool_use"' not in ln and '"tool_result"' not in ln and \
-                '"stop_reason"' not in ln:
-            continue
-        try:
-            e = json.loads(ln)
-        except ValueError:
-            continue
-        msg = e.get("message") or {}
-        c = msg.get("content")
-        if not isinstance(c, list):
-            continue
-        if e.get("type") == "assistant":
-            ended = msg.get("stop_reason") == "end_turn"
-        for b in c:
-            if not isinstance(b, dict):
-                continue
-            if b.get("type") == "tool_use":
-                inp = b.get("input") or {}
-                uses[b.get("id")] = (b.get("name", "?"), inp)
-                last = (b.get("name", "?"), sb.ts(e.get("timestamp")))
-                if b.get("name") == "Bash" and inp.get("command"):
-                    bash[inp["command"]] = inp.get("description") or ""
-            elif b.get("type") == "tool_result":
-                done.add(b.get("tool_use_id"))
-    pend = [v for k, v in uses.items() if k not in done
-            and v[0] != "SubagentHandback"]
-    return pend, bash, last, ended
-
-
 def uncd(cmd):
     """A command's first line, a leading `cd DIR &&` dropped."""
     return re.sub(r"^\s*cd \S+\s*(&&|;)\s*", "", cmd.split("\n")[0])
@@ -365,26 +327,6 @@ def doing(name, inp):
     if name in ("WebFetch", "WebSearch"):
         return f"{name}: {sb.short(inp.get('url') or inp.get('query', ''), 50)}"
     return name.replace("mcp__", "").replace("__", " ")
-
-
-def subagents(f):
-    """[(description, what it does now, its Bash descriptions)] of the
-    subagents still running beside transcript F."""
-    out = []
-    for g in glob.glob(os.path.join(f[:-6], "subagents", "agent-*.jsonl")):
-        try:
-            age = NOW - os.path.getmtime(g)
-        except OSError:
-            continue
-        if age > 3600:
-            continue
-        pend, bash, _, ended = calls(g)
-        if not pend and (ended or age > 120):
-            continue
-        meta = bl.read_json(g[:-6] + ".meta.json")
-        out.append((meta.get("description") or os.path.basename(g)[6:14],
-                    doing(*pend[-1]) if pend else "thinking", bash))
-    return out
 
 
 def res(snap, pids):
@@ -417,11 +359,12 @@ def report(u, snap, own):
         s = snap.claude[pid]
         f = os.path.join(sb.tdir(s.get("cwd") or path),
                          s["sessionId"] + ".jsonl")
-        pend, b, last, _ = calls(f)
+        pend, b, last, _ = live.calls(f)
         bash.update(b)
         st = s.get("status") or "?"
         now = "; ".join(doing(*x) for x in pend[-2:])
-        subs = subagents(f)
+        subs = [(d, doing(*p[-1]) if p else "thinking", b)
+                for d, p, b in live.subagents(f, NOW)]
         if not now and st == "busy" and subs:
             now = f"waiting on {len(subs)} subagent" + "s"[len(subs) == 1:]
         elif not now and st == "busy":
@@ -429,6 +372,8 @@ def report(u, snap, own):
                                 "ago)" if last and last[1] else "")
         cpu, rss = res(snap, [pid])
         what = f"{st} {dur(snap.ps[pid]['age'])} up ({cpu:.0f}%, {mem(rss)})"
+        if st != "busy":
+            now = "; ".join(x for x in (now, held(u)) if x)
         out.append(("agent", what + (f": {now}" if now else "")))
         for d, w, b in subs:
             out.append(("sub", f"\"{d}\": {w}"))
@@ -471,6 +416,18 @@ def report(u, snap, own):
     return out
 
 
+def held(u):
+    """Why run-slot keeps the unit's Claude open (wt ls's hold, its
+    close rule's candidate()), or that nothing does."""
+    h = u.get("hold") or "-"
+    if u["status"] == "idle" and h != "-":
+        return f"kept: {h}"
+    if u["status"] == "warm":
+        return "nothing holds it: parkable" + (
+            f", closes {h}" if h not in ("-", "now") else "")
+    return ""
+
+
 def pool(snap, u):
     st, out = snap.pool, []
     for h in st.get("holders", []):
@@ -503,8 +460,10 @@ def block(u, lines, said):
     for k, w in lines or [("idle", "nothing running")]:
         out += textwrap.wrap(f"{k:<9} {w}", 80, initial_indent="  ",
                              subsequent_indent=" " * 12)
-    if said:
-        out += textwrap.wrap(said, 80, initial_indent=f"  {'said':<9} ",
+    if said[0]:
+        age = f"{dur(NOW - said[1])} ago: " if said[1] else ""
+        out += textwrap.wrap(age + said[0], 80,
+                             initial_indent=f"  {'said':<9} ",
                              subsequent_indent=" " * 12)
     return "\n".join(out)
 
@@ -537,8 +496,9 @@ def main(argv):
         lines = report(u, snap, own)
         if default and not busy(lines):
             continue
-        said = sb.short(bl.last_said(u["path"]), 300) if any(
-            k == "agent" for k, _ in lines) else ""
+        said = bl.last_said(u["path"]) if any(
+            k == "agent" for k, _ in lines) else ("", 0)
+        said = (sb.short(said[0], 300), said[1])
         if tsv:
             print("\t".join([r] + ([f"{k}: {w}" for k, w in lines]
                                    or ["idle: nothing running"])))

@@ -55,8 +55,9 @@ _spec.loader.exec_module(sb)
 
 
 def last_said(path):
-    """The agent's last words: the `Status:` line of its last text
-    message, else that message's last paragraph; '' when none."""
+    """(the agent's last words, when): the `Status:` line of its last
+    text message, else that message's last paragraph; ('', 0) when
+    none."""
     for f in reversed(sb.transcripts(path)):
         try:
             with open(f, "rb") as fh:
@@ -68,14 +69,16 @@ def last_said(path):
             if '"type":"assistant"' not in ln or '"type":"text"' not in ln:
                 continue
             try:
-                txt = sb.text_of(json.loads(ln)).strip()
+                e = json.loads(ln)
             except ValueError:
                 continue
+            txt = sb.text_of(e).strip()
             if not txt:
                 continue
             st = re.findall(r"^\W*Status:\**\s*(.+)$", txt, re.M)
-            return st[-1] if st else txt.split("\n\n")[-1]
-    return ""
+            return (st[-1] if st else txt.split("\n\n")[-1],
+                    sb.ts(e.get("timestamp")))
+    return "", 0
 
 
 def ago(t):
@@ -225,7 +228,7 @@ def waits(u, offline):
         if gh["threads"]:
             out.append(("review", f"{gh['threads']} unresolved threads"))
         out += [("label", x) for x in gh["labels"] if sb.NOMERGE.search(x)]
-    said = sb.short(last_said(u["path"]), 300)
+    said = sb.short(last_said(u["path"])[0], 300)
     if u["status"] == "working":
         out.append(("agent", "working"))
     elif said.rstrip().endswith("?") and not any(o == "jrb" for o, _ in out):

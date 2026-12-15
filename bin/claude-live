@@ -1,0 +1,115 @@
+"""claude-live — what a Claude chat still runs: the subagents running
+beside its transcript and the background shells under its process.
+A module run-slot (its close rule's `background work`) and wd doing
+load (SourceFileLoader), not a command.
+
+A subagent runs while its transcript moved within the hour and has a
+tool call in flight, or moved within 2 minutes and its last message
+neither ended its turn nor handed its report back (SubagentHandback).
+A background shell is a Bash tool call's shell (shell-snapshots/)
+still under the Claude process. Text an old turn left on the pane
+(`Waiting for 1 background agent`, a footer's `← 1 agent`: a finished
+agent still addressable) is not live work and is never read.
+"""
+
+import glob
+import json
+import os
+import time
+from datetime import datetime
+
+SHELL = "shell-snapshots/"
+STALE = 3600
+QUIET = 120
+
+
+def ts(s):
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return 0
+
+
+def lines(f, size=400_000):
+    try:
+        with open(f, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(f) - size))
+            return fh.read().decode(errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def calls(f):
+    """From a transcript's tail: (pending tool calls [(name, input)],
+    {Bash command: description}, its last tool call's (name, time),
+    whether it ended: its last assistant message ended the turn, or
+    it handed its report back)."""
+    uses, done, bash, last, ended = {}, set(), {}, None, False
+    for ln in lines(f):
+        if '"tool_use"' not in ln and '"tool_result"' not in ln and \
+                '"stop_reason"' not in ln:
+            continue
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        msg = e.get("message") or {}
+        c = msg.get("content")
+        if not isinstance(c, list):
+            continue
+        if e.get("type") == "assistant":
+            ended = msg.get("stop_reason") == "end_turn"
+        for b in c:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use":
+                inp = b.get("input") or {}
+                if b.get("name") == "SubagentHandback":
+                    ended = True
+                    continue
+                uses[b.get("id")] = (b.get("name", "?"), inp)
+                last = (b.get("name", "?"), ts(e.get("timestamp")))
+                if b.get("name") == "Bash" and inp.get("command"):
+                    bash[inp["command"]] = inp.get("description") or ""
+            elif b.get("type") == "tool_result":
+                done.add(b.get("tool_use_id"))
+    pend = [v for k, v in uses.items() if k not in done]
+    return pend, bash, last, ended
+
+
+def subagents(f, now=None):
+    """[(description, pending tool calls, {Bash command: description})]
+    of the subagents still running beside transcript F."""
+    now = now or time.time()
+    out = []
+    for g in glob.glob(os.path.join(f[:-6], "subagents", "agent-*.jsonl")):
+        try:
+            age = now - os.path.getmtime(g)
+        except OSError:
+            continue
+        if age > STALE:
+            continue
+        pend, bash, _, ended = calls(g)
+        if not pend and (ended or age > QUIET):
+            continue
+        try:
+            with open(g[:-6] + ".meta.json") as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError):
+            meta = {}
+        out.append((meta.get("description") or os.path.basename(g)[6:14],
+                    pend, bash))
+    return out
+
+
+def shells(pid, ps):
+    """The Bash tool shells under Claude PID; ps: {pid: (ppid, cmd)}."""
+    return [p for p, (pp, cmd) in ps.items() if pp == pid and SHELL in cmd]
+
+
+def background(f, pid, ps):
+    """What chat F (Claude PID) still runs once its turn ended, e.g.
+    `1 subagent, 2 shells`, or None."""
+    n = (len(subagents(f)) if f else 0, len(shells(pid, ps)))
+    return ", ".join(f"{k} {w}" + "s"[k == 1:] for k, w in
+                     zip(n, ("subagent", "shell")) if k) or None

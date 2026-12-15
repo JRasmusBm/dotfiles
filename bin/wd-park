@@ -13,8 +13,9 @@
 # with their session id, so a tell, a `wt w8` deadline or a focus
 # revives them through run-slot's queue. Past the close rule's age
 # and ask; never one working, with a prompt typed, focused, with
-# background work, a tell on its way, a wakeup or cron, or on the
-# keep list. One line per chat: `parked` or `skipped` and why.
+# background work (a subagent or background shell still running),
+# a tell on its way, a wakeup or cron, or on the keep list. One
+# line per chat: `parked` or `skipped` and why.
 # --dry-run: what it would park, closing nothing.
 
 set -u
