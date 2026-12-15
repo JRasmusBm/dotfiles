@@ -1,0 +1,6 @@
+#!/bin/sh
+# wd-help: announcement doc: one post per place, a line per ship
+#
+# wd tmgroup NAME [REF...] — `wd tm`, one post per place: under each
+# topic's heading a line per ship. Usage: `wd tm --help`.
+exec "$(dirname "$0")/wd-tm" --group "$@"

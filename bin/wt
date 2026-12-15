@@ -2855,7 +2855,7 @@ case "${1:-}" in
       END { exit !f }' "$(_waiting_file)" 2>/dev/null; then
       _wt_w8 --on "deploy:#$_m_pr" \
         "PR #$_m_pr deploy to production, then verify it live, then \
-announce (flow announce node)"
+wt ra (Rasmus announces it on demand)"
     fi
     _unblock_dependents "$(basename "$(git rev-parse --show-toplevel)")" \
       merged

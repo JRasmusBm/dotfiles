@@ -9,7 +9,7 @@
 #            once per head sha unless it asks something
 #   blocked  a permission prompt, its last message asks me, or this
 #            turn it ran `ping-me "<what>"` (wants my eyes now) or
-#            parked for my decision (wt ra: send or skip the post;
+#            parked for my decision (wt ra: announce it, wd tm;
 #            wt fx: needs my focus)
 #   fail     its PR has a failing check
 #   (merged) its PR is merged: the agent, not me, is told

@@ -121,8 +121,12 @@ session: never `kill-server` it, and a test's tmux gets its own
   rp`, `wt w8` until it should show, check it live, `wt done`
   (in a repo marked `wt.live`, `wt done` and `wt ra` refuse until
   repo-sync has the merge commit in the main checkout).
-- Finished and announcing: the flow skill's waiting and announce
-  nodes; a customer post waits in `wt ra` for my send. `wt done` /
+- Live and working in a shared repo: `wt ra` and stop, no post, no
+  draft. I announce on demand (`wd tm --help`): `wd tm|tmgroup NAME
+  [REF...]` asks units for drafts (announce node) and builds a doc I
+  edit; `wd tmsend NAME` posts it as me and `wt done`s its units;
+  replies are inbox rows, `nls tm:NAME | wd reply` hands them back.
+  `wt done` /
   `wt cancel` are reversible (`wt resume`): run them yourself, never
   ask. `wt forget` is the only destroy.
 - A Claude isolated worktree (`.claude/worktrees/*`) is not a
