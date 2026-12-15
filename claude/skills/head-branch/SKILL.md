@@ -39,9 +39,9 @@ Code alone moves it; no agent routes, lands or restacks for it.
   of its next turn. Autoland retries it every minute, after the
   pass's other children land. A restack conflict still pings and
   tells the child.
-- Want units on head now: `wls ... | wd head`. A non-child joins the
-  default head; each is then on head, or its agent is told now to get
-  it there. One line per unit.
+- Want units on head now: `wls ... | wd head`. A non-child joins
+  head; each is then on head, or its agent is told now to get it
+  there. One line per unit.
 - A tell to a head is refused (`not sent`). Nothing wakes a head's
   chat but Rasmus.
 - Anything on head that no live child's ticket names disappears at
@@ -49,21 +49,20 @@ Code alone moves it; no agent routes, lands or restacks for it.
 
 ## Opting in (opt-out by default)
 
-- `wt head` in a unit makes it a head; it needs no ticket (`wt add
-  <branch>` first). Its row moves to `# HEAD`. `wt head default`
-  makes it the repo's default head (a lone head is anyway). `wt head
-  off` undoes it, and its children leave too.
-- Every new `wt fix|feat|add` unit joins the default head. One that
-  can't (it holds head's own commits) still starts, with one line
-  saying why.
-- In bulk, from `wls` refs: `wls repo:app -head:h | wd parent h`
-  opts units in, `wd unparent` opts them out, `wd parent --from
-  old new` moves them between heads. Each refusal is one line.
-- One unit: `wt parent [--from old] <head>|off` in its worktree, or
-  `wt child [off] <slug>` in head's. Refused for a branch holding
-  head's own commits: rebase it onto base first.
-- `wt fix|feat` run in a head's worktree, or a child's, starts the
-  new unit as that head's child, off base.
+- One head per repo (`<repo>.head`). `wt head` in a unit makes it
+  the head; it needs no ticket (`wt add <branch>` first) and is
+  refused while another worktree is the head. Its row moves to `#
+  HEAD`. `wt head off` undoes it, and its children leave too.
+- Every new `wt fix|feat|add` unit joins head. One that can't (it
+  holds head's own commits) still starts, with one line saying why.
+- In bulk, from `wls` refs: `wls repo:app -head:head | wd parent`
+  opts units in, `wd unparent` opts them out. Each refusal is one
+  line.
+- One unit: `wt parent [off]` in its worktree, or `wt child [off]
+  <slug>` in head's. Refused for a branch holding head's own
+  commits: rebase it onto base first.
+- `wt fix|feat` run in head's worktree, or a child's, starts the new
+  unit as head's child, off base.
 
 ## What's on head: `head-status`
 

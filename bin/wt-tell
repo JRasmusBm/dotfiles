@@ -13,7 +13,7 @@
 # though not yet told, so the caller stops retrying. A worktree no
 # chat ran in: the chat that made it (<repo>.creators) is told
 # instead (never a head's chat), else a fresh chat starts there with
-# the tell as its prompt. A head (<repo>.heads) is never told: code
+# the tell as its prompt. A head (<repo>.head) is never told: code
 # lands on it, so a tell to one (bar its own w8 keys) prints `not
 # sent` and exits 0. WT_TELL_SID names the chat instead (a main
 # checkout's: there `--continue` opens the wrong one, so without a
@@ -97,8 +97,8 @@ _w8_open() {
 # A head child's landing note autoland queued (head-status note), once
 # per chat: a tell is a turn, the next one it waits for.
 _head_note() {
-  grep -q "^$_slug	" "$LOCAL_CONFIG/worktrees/$_repo.children" \
-    2>/dev/null || return 0
+  cut -f1 "$LOCAL_CONFIG/worktrees/$_repo.children" 2>/dev/null \
+    | grep -qxF "$_slug" || return 0
   _hn="$(head-status note --chat "$1" "$_root" 2>/dev/null)"
   test -z "$_hn" || printf ' Also: %s' "$_hn"
 }
@@ -197,8 +197,8 @@ _send="${WT_QUIET_SEND:-}"
 unset WT_QUIET_SEND
 unset RUN_SLOT_PENDING WT_TELL_FROM
 _is_head() {
-  awk -F '\t' -v s="$1" '$1 == s { f = 1 } END { exit !f }' \
-    "$LOCAL_CONFIG/worktrees/$_repo.heads" 2>/dev/null
+  test -n "$1" && test "$1" = \
+    "$(head -1 "$LOCAL_CONFIG/worktrees/$_repo.head" 2>/dev/null)"
 }
 case "$_key" in w8:*|w8over:*) ;; *)
   if _is_head "$_slug"; then

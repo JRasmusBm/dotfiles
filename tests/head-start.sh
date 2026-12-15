@@ -24,9 +24,8 @@ for s in abc-1-head abc-2-child abc-3-loose abc-4-orphan; do
   git -C "$_r" worktree add -q -b "$s" "$_r/.worktrees/$s"
 done
 mkdir -p "$_t/cfg/worktrees" "$_t/bin"
-echo abc-1-head > "$_t/cfg/worktrees/app.heads"
-printf 'abc-2-child\tabc-1-head\nabc-4-orphan\tabc-0-gone\n' \
-  > "$_t/cfg/worktrees/app.children"
+echo abc-1-head > "$_t/cfg/worktrees/app.head"
+printf 'abc-2-child\nabc-4-orphan\n' > "$_t/cfg/worktrees/app.children"
 printf '#!/bin/sh\necho "live overview from $(pwd -P)"\n' \
   > "$_t/bin/head-status"
 chmod +x "$_t/bin/head-status"
@@ -53,7 +52,8 @@ branch abc-1-head'"'"'s child: run the head-child skill before your next \
 step, its rules are yours."'
 check 'a worktree on no head says nothing' \
   'test -z "$(run "$_r/.worktrees/abc-3-loose")"'
-check 'a child of a head no longer marked says nothing' \
-  'test -z "$(run "$_r/.worktrees/abc-4-orphan")"'
 check 'the main checkout says nothing' 'test -z "$(run "$_r")"'
+rm "$_t/cfg/worktrees/app.head"
+check 'a child in a repo with no head says nothing' \
+  'test -z "$(run "$_r/.worktrees/abc-4-orphan")"'
 exit $_fail

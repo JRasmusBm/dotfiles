@@ -54,14 +54,13 @@ git -C "$_r" update-ref refs/remotes/origin/main main
 git -C "$_r" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 git -C "$_r" worktree add -q -b feat/me/abc-1-head "$_r/.worktrees/abc-1-head"
 _h="$_r/.worktrees/abc-1-head"
-printf 'abc-1-head\n' > "$LOCAL_CONFIG/worktrees/app.heads"
+printf 'abc-1-head\n' > "$LOCAL_CONFIG/worktrees/app.head"
 _base="$(git -C "$_h" rev-parse HEAD)"
 
 child() {  # slug, file, line, subject: a child's commit off $_base
   test -d "$_r/.worktrees/$1" || {
     git -C "$_r" worktree add -q -b "fix/me/$1" "$_r/.worktrees/$1" "$_base"
-    printf '%s\t%s\n' "$1" "${_head:-abc-1-head}" \
-      >> "$LOCAL_CONFIG/worktrees/app.children"; }
+    printf '%s\n' "$1" >> "$LOCAL_CONFIG/worktrees/app.children"; }
   printf '%s\n' "$3" > "$_r/.worktrees/$1/$2"
   git -C "$_r/.worktrees/$1" add "$2"
   git -C "$_r/.worktrees/$1" commit -q -m "$4"
@@ -149,7 +148,7 @@ check 'and its note is gone once it lands' 'test ! -s "$_t/n5"'
 
 git -C "$_r" worktree add -q -b fix/me/abc-9-qa "$_r/.worktrees/abc-9-qa" \
   "$_base"
-printf 'abc-9-qa\tabc-1-head\n' >> "$LOCAL_CONFIG/worktrees/app.children"
+printf 'abc-9-qa\n' >> "$LOCAL_CONFIG/worktrees/app.children"
 printf 'q\n' > "$_r/.worktrees/abc-9-qa/c.txt"
 git -C "$_r/.worktrees/abc-9-qa" add c.txt
 git -C "$_r/.worktrees/abc-9-qa" commit -q -m 'feat(qa): c is q (ABC-9)'
@@ -174,13 +173,13 @@ check 'first run on a head with commits: records tips, moves nothing' \
 child abc-6-eps e.txt 'eps2' 'feat(eps): e again (ABC-6)'
 
 git -C "$_r" worktree add -q -b misc "$_r/.worktrees/misc" "$_base"
-printf 'misc\tabc-1-head\n' >> "$LOCAL_CONFIG/worktrees/app.children"
+printf 'misc\n' >> "$LOCAL_CONFIG/worktrees/app.children"
 land
 land
 check 'a child whose slug names no ticket pings once' \
   'test "$(lines notify)" = 1 && grep -q "|misc|can.t land on abc-1-head: no ticket" \
      "$FAKE/notify"'
-gsed -i '/^misc	/d' "$LOCAL_CONFIG/worktrees/app.children"
+gsed -i '/^misc$/d' "$LOCAL_CONFIG/worktrees/app.children"
 
 echo dirty > "$_h/a.txt"
 child abc-5-delta d.txt 'delta' 'feat(delta): add d (ABC-5)'
@@ -198,8 +197,8 @@ check 'clean again: every moved child lands in one move' \
 # other, flagging a conflict, still computes.
 git -C "$_r" worktree add -q -b feat/me/abc-20-head "$_r/.worktrees/abc-20-head" \
   "$_base"
-printf 'abc-20-head\n' >> "$LOCAL_CONFIG/worktrees/app.heads"
-_head=abc-20-head
+mv "$LOCAL_CONFIG/worktrees/app.children" "$_t/children"
+printf 'abc-20-head\n' > "$LOCAL_CONFIG/worktrees/app.head"
 child abc-21-iota a.txt 'iota' 'feat(iota): rewrite a (ABC-21)'
 child abc-22-kappa a.txt 'kappa' 'feat(kappa): rewrite a too (ABC-22)'
 (cd "$_r/.worktrees/abc-20-head" && RACE="$PWD" head-status autoland) \
@@ -208,7 +207,8 @@ child abc-22-kappa a.txt 'kappa' 'feat(kappa): rewrite a too (ABC-22)'
 check 'a run overlapping one that lands keeps it counted on head' \
   'test "$(cat "$_r/.worktrees/abc-20-head/a.txt")" = iota &&
    head -1 "$_t/ov" | grep -q "1 on head, 1 not$"'
-unset _head
+printf 'abc-1-head\n' > "$LOCAL_CONFIG/worktrees/app.head"
+cp "$_t/children" "$LOCAL_CONFIG/worktrees/app.children"
 
 # Pushes: an origin, and a pre-push hook like a formatter's: it fixes
 # a file marked "unformatted", commits the fix and stops the push.

@@ -6,11 +6,10 @@
 #
 # Refs as args, else a piped stdin (one per line); none: this help.
 # One line per unit:
-#   - not a head's child: `wt parent <default head>` in its worktree
-#     (the repo's `wt head default`, or its only head). Refused (its
-#     branch holds head's own commits): its agent is told to rebase
-#     onto base and join.
-#   - then each head involved runs `head-status autoland` once, so
+#   - not a head's child: `wt parent` in its worktree joins the repo's
+#     head. Refused (its branch holds head's own commits): its agent
+#     is told to rebase onto base and join.
+#   - then each repo's head runs `head-status autoland` once, so
 #     whatever lands cleanly is on head before anyone is told.
 #   - on head: says so. Off it (autoland's conflict, no ticket,
 #     mid-rebase, head mid-change): its agent is told now, a wake
@@ -43,15 +42,6 @@ _wtd="${LOCAL_CONFIG:?}/worktrees"
 printf '%s\n' "$_refs" | wt ref --keyed > "$_t/rows" || _rc=1
 : > "$_t/skip"
 
-_default_head() {  # repo
-  _dh="$(cat "$_wtd/$1.default-head" 2>/dev/null)" || _dh=""
-  if test -n "$_dh" && grep -qxF "$_dh" "$_wtd/$1.heads" 2>/dev/null; then
-    echo "$_dh"
-  elif test "$(grep -c . "$_wtd/$1.heads" 2>/dev/null)" = 1; then
-    grep . "$_wtd/$1.heads"
-  fi
-}
-
 _tell() {  # slug path msg
   _tip="$(git -C "$2" rev-parse --short HEAD 2>/dev/null)"
   _out="$(CLAUDE_MSG_FROM="wd head (jrb)" wt-tell "$2" \
@@ -69,13 +59,13 @@ do
       echo "$_ref" >> "$_t/skip"; continue ;;
   esac
   echo "$_ref" >> "$_t/skip"
-  _dh="$(_default_head "$_repo")"
+  _dh="$(head -1 "$_wtd/$_repo.head" 2>/dev/null)"
   if test -z "$_dh"; then
-    echo "$_slug: no default head in $_repo (\`wt head default\`)"
+    echo "$_slug: $_repo has no head (\`wt head\` in one)"
     _rc=1
     continue
   fi
-  if _out="$(cd "$_path" 2>/dev/null && wt parent "$_dh" </dev/null 2>&1)"
+  if _out="$(cd "$_path" 2>/dev/null && wt parent </dev/null 2>&1)"
   then
     echo "$_slug: joined $_dh"
     printf '%s\n' "$_ref" >> "$_t/joined"
@@ -84,8 +74,8 @@ do
       | head -1)"
     printf '%s: not joined (%s): ' "$_slug" "$_why"
     _tell "$_slug" "$_path" "Rasmus wants your branch on head $_dh now \
-(wd head), but \`wt parent $_dh\` refused: $_why. Rebase onto base \
-keeping only your own commits, then run \`wt parent $_dh\` here: \
+(wd head), but \`wt parent\` refused: $_why. Rebase onto base \
+keeping only your own commits, then run \`wt parent\` here: \
 autoland lands it the minute after."
   fi
 done < "$_t/rows"
@@ -94,7 +84,7 @@ awk -F'\t' 'FILENAME == ARGV[1] { s[$1] = 1; next }
   FILENAME == ARGV[2] { j[$1] = 1; next }
   !s[$1] || j[$1]' "$_t/skip" "$_t/joined" "$_t/rows" > "$_t/live"
 
-# Each head once: what lands cleanly is on head before anyone is told.
+# Each repo's head once: what lands cleanly is on head before anyone is told.
 cut -f1 "$_t/live" | WT_REF_ROWS="$_t/live" head-status dim \
   | while IFS="$(printf '\t')" read -r _r _j; do
     _p="$(awk -F'\t' -v r="$_r" '$1 == r {print $12}' "$_t/live")"

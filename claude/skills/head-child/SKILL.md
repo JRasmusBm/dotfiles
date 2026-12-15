@@ -30,9 +30,10 @@ alone moves it.
 
 ## Joining and leaving
 
-New units join the repo's default head on their own; `wt parent
-<head>` in your worktree joins another, and `wt parent off` leaves. It is refused for a branch holding head's own commits:
-rebase onto base, keeping only yours (it names the command).
+A repo has one head. New units join it on their own; `wt parent`
+in your worktree joins it, and `wt parent off` leaves. Joining is
+refused for a branch holding head's own commits: rebase onto base,
+keeping only yours (it names the command).
 
 ## Who you answer to
 

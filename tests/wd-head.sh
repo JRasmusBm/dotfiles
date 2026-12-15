@@ -1,8 +1,8 @@
 #!/bin/sh
 #
-# tests/wd-head.sh — `wd head` per unit: a non-child joins the default
+# tests/wd-head.sh — `wd head` per unit: a non-child joins the
 # head (`wt parent`), a refusal tells its agent to rebase and join, a
-# head is skipped, each head autolands once before anyone is told, a
+# head is skipped, the head autolands once before anyone is told, a
 # landed child says so, a conflicted one's agent is told now. wt,
 # wt-tell and head-status faked; one temp LOCAL_CONFIG.
 
@@ -18,7 +18,7 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; _fail=1; fi; }
 
 _w="$_t/app/.worktrees"
 for s in h abc-1-new abc-2-on abc-3-bad abc-5-old; do mkdir -p "$_w/$s"; done
-printf 'h\n' > "$LOCAL_CONFIG/worktrees/app.heads"
+printf 'h\n' > "$LOCAL_CONFIG/worktrees/app.head"
 row() { printf '%s\tidle\t%s\tapp\tb\ta\t1h\tIP\t%s\t-\t-\t%s\n' "$1" "$2" "$3" \
   "$_w/$2"; }
 { row r1 abc-1-new -; row r2 abc-2-on child:h; row r3 abc-3-bad child:h
@@ -56,15 +56,15 @@ chmod +x "$FAKE/bin/"*
 
 printf 'r1\nr2\nr3\nr4\nr5\n' | "$_root/bin/wd-head" > "$_t/out" 2>&1
 _rc=$?
-check 'a non-child joins the default head, then lands with it' \
-  'grep -qx "abc-1-new h" "$FAKE/parent" && grep -qx "abc-1-new: joined h" \
+check 'a non-child joins the head, then lands with it' \
+  'grep -qx "abc-1-new " "$FAKE/parent" && grep -qx "abc-1-new: joined h" \
      "$_t/out" && grep -qx "abc-1-new: on h" "$_t/out"'
 check 'a refused join tells its agent to rebase onto base and join' \
   'grep -q "^abc-5-old: not joined (abc-5-old holds head.s own commits): \
 told" "$_t/out" && grep -q "|$_w/abc-5-old|wd-head:.*Rebase onto base" \
      "$FAKE/tell"'
 check 'a head is skipped' 'grep -qx "h: is a head, skipped" "$_t/out"'
-check 'each head autolands once, in its worktree' \
+check 'the head autolands once, in its worktree' \
   'test "$(cat "$FAKE/autoland")" = h'
 check 'a landed child says so, nobody told' \
   'grep -qx "abc-2-on: on h" "$_t/out" && ! grep -q abc-2-on "$FAKE/tell"'

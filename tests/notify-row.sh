@@ -102,7 +102,7 @@ check 'its agent is not told' '! grep -q "^wt-tell" "$FAKE/calls"'
 echo '# a head child: its pings are mine like any unit'
 for b in c h; do git -C "$_t/app" worktree add -q -b "$b" \
   "$_t/app/.worktrees/$b"; done
-printf 'c\th\n' > "$LOCAL_CONFIG/worktrees/app.children"
+printf 'c\n' > "$LOCAL_CONFIG/worktrees/app.children"
 : > "$_inbox"; : > "$FAKE/calls"
 (cd "$_t/app/.worktrees/c" && NOTIFY_CLASS=blocked notify t 'which one?')
 check 'its ask lands in my inbox' 'grep -q "which one?" "$_inbox"'

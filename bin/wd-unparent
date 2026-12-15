@@ -1,13 +1,13 @@
 #!/bin/sh
-# wd-help: take units off their head (opt out): `wt parent off` each
+# wd-help: take units off their repo's head (opt out): `wt parent off` each
 #
 # wd unparent [--dry-run] [REF...]
-#   wls head:main-head -board:ship | wd unparent
+#   wls head:head -board:ship | wd unparent
 #
 # Refs as args, else a piped stdin (one per line); none: this help.
-# Each ref's worktree runs `wt parent off`: it leaves its head and no
-# default head takes it back. One line per unit, a refusal (no head's
-# child) on stderr; exits 1 when any was refused.
+# Each ref's worktree runs `wt parent off`: it leaves head and stays
+# off. One line per unit, a refusal (no head's child) on stderr; exits
+# 1 when any was refused.
 # --dry-run: each ref, its path and the wt command; nothing changes.
 
 set -u

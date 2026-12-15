@@ -1,7 +1,7 @@
 #!/bin/sh
-# SessionStart hook (startup, resume, clear, compact): a session in a
-# head branch's worktree (one listed in $LOCAL_CONFIG/worktrees/
-# <repo>.heads, as `wt head` writes it) learns it is on a head before
+# SessionStart hook (startup, resume, clear, compact): a session in the
+# head branch's worktree (the one $LOCAL_CONFIG/worktrees/<repo>.head
+# names, as `wt head` writes it) learns it is on a head before
 # its first step: load the head-branch skill. It gets the head-status overview with it: the M-w cache
 # head-status-sync writes every minute, with its age, or a live run
 # (8s at most) when there is none. A session in a head's child
@@ -13,11 +13,11 @@ case "$top" in */.worktrees/*) ;; *) exit 0 ;; esac
 slug=$(basename "$top")
 repo=$(basename "${top%/.worktrees/*}")
 conf="${LOCAL_CONFIG:-$HOME/.config/jrasmusbm}"
-if ! grep -qxF "$slug" "$conf/worktrees/$repo.heads" 2>/dev/null; then
-  head=$(awk -F '\t' -v s="$slug" '$1 == s { h = $2 } END { print h }' \
-    "$conf/worktrees/$repo.children" 2>/dev/null)
-  test -n "$head" && grep -qxF "$head" "$conf/worktrees/$repo.heads" \
-    2>/dev/null || exit 0
+head=$(head -1 "$conf/worktrees/$repo.head" 2>/dev/null)
+test -n "$head" || exit 0
+if test "$slug" != "$head"; then
+  cut -f1 "$conf/worktrees/$repo.children" 2>/dev/null \
+    | grep -qxF "$slug" || exit 0
   echo "This worktree is head branch $head's child: run the head-child" \
     "skill before your next step, its rules are yours."
   exit 0

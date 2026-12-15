@@ -60,11 +60,11 @@ git -C "$_r" commit -q --allow-empty -m 'feat(gamma): live (ABC-5) (#12)'
 git -C "$_r" update-ref refs/remotes/origin/main main
 
 _w="$LOCAL_CONFIG/worktrees"
-echo abc-1-head > "$_w/app.heads"
+echo abc-1-head > "$_w/app.head"
 for s in abc-3-ready abc-5-live abc-6-hung abc-7-done abc-8-merged \
   abc-9-announce abc-10-ships abc-20-fresh abc-21-held; do
   mkdir -p "$_r/.worktrees/$s/.jrb"
-  printf '%s\t%s\n' "$s" abc-1-head >> "$_w/app.children"
+  printf '%s\n' "$s" >> "$_w/app.children"
 done
 printf '# ABC-3: the ready one\nWhat: shows a ready thing\nWorkstream: W9\n' \
   > "$_r/.worktrees/abc-3-ready/.jrb/doc.md"
@@ -173,7 +173,7 @@ check '@area and touches:' \
   'grep -q "^## ABC-3" "$_t/at" && grep -q "^## ABC-6" "$_t/at" &&
    test "$(grep -c "^## " "$_t/at")" = 2'
 mkdir -p "$_r/.worktrees/xyz-3-key"
-printf 'xyz-3-key\tabc-1-head\n' >> "$_w/app.children"
+printf 'xyz-3-key\n' >> "$_w/app.children"
 head-status --full abc-5 > "$_t/full" 2>&1
 check '--full prints overview and cards' \
   'grep -q "^SHIPPING" "$_t/full" && grep -q "^## ABC-5" "$_t/full"'
@@ -206,11 +206,6 @@ printf '#!/bin/sh\nprintf "s1\\tbe\\t%%s\\n" "%s"\n' "$_h" \
 printf '#!/bin/sh\necho "$DEV_SESSION $*" >> "$FAKE/dev"\n' \
   > "$FAKE/bin/dev"
 chmod +x "$FAKE/bin/tmux" "$FAKE/bin/dev"
-mkdir "$_r/.worktrees/abc-7-old-head"
-echo abc-7-old-head >> "$_w/app.heads"
-git -C "$_r" worktree add -q -b other "$_r/.worktrees/abc-12-moved-head"
-echo abc-12-moved-head >> "$_w/app.heads"
-printf 'abc-12-moved-head\tfeat/me/abc-12-moved-head\n' >> "$_w/app.registry"
 printf '#!/bin/sh\necho "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"
 echo "said $*"\necho "failed $*" >&2\n' > "$FAKE/bin/jrb-hook"
 chmod +x "$FAKE/bin/jrb-hook"
@@ -230,7 +225,16 @@ WT_SYNC_REPOS="$_r" head-status sync \
   2> "$_t/sync.err"
 _sync=$?
 rm "$FAKE/bin/jrb-hook"
-check 'sync runs the children hook, live heads only' \
+mkdir "$_r/.worktrees/abc-7-old-head"
+git -C "$_r" worktree add -q -b other "$_r/.worktrees/abc-12-moved-head"
+printf 'abc-12-moved-head\tfeat/me/abc-12-moved-head\n' >> "$_w/app.registry"
+for _s in abc-7-old-head abc-12-moved-head; do
+  echo "$_s" > "$_w/app.head"
+  WT_SYNC_REPOS="$_r" head-status sync 2> "$_t/stale.err" \
+    || echo "$_s" >> "$_t/stale.err"
+done
+echo abc-1-head > "$_w/app.head"
+check 'sync runs the children hook for the head' \
   'test "$(cat "$FAKE/hook")" = "$_r children abc-1-head"'
 check 'sync hands the hook each child, its group as a selector last' \
   'grep -qx "ABC-3	W9	$_r/.worktrees/abc-3-ready	the ready one	\
@@ -251,12 +255,14 @@ check 'the hook'"'"'s output and errors go to the sync log, by head' \
      "$_t/sync.err"'
 check 'sync writes --full all to the cache' \
   'cmp -s "$_t/cache/head-status/app/abc-1-head" "$_t/all"'
-check 'a stale head entry: exit 0, quiet, named in its cache' \
+check 'sync: exit 0, quiet but for the hook and restack' \
   'test $_sync = 0 &&
    ! grep -v "^head-status children \|^head-status restack abc-1-head: " \
-     "$_t/sync.err" &&
-   grep -qx "stale head entry: abc-7-old-head has no worktree: drop it from \
-app.heads" "$_t/cache/head-status/app/abc-7-old-head"'
+     "$_t/sync.err"'
+check 'a stale head entry: exit 0, quiet, named in its cache' \
+  'test ! -s "$_t/stale.err" &&
+   grep -qx "stale head entry: abc-7-old-head has no worktree: drop \
+app.head" "$_t/cache/head-status/app/abc-7-old-head"'
 check 'a head entry whose worktree moved branch: says so, not "drop it"' \
   'grep -qx "stale head entry: abc-12-moved-head: worktree is on other, \
 not its head branch feat/me/abc-12-moved-head: \`wt head off\` there if \

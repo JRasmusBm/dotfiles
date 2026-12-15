@@ -130,7 +130,7 @@ def child(slug, st, why='#9 CI failing: fix'):
 os.makedirs(os.path.join(w.CONF, 'worktrees'), exist_ok=True)
 hp = os.path.join(F, '.worktrees', 'h')
 with open(os.path.join(w.CONF, 'worktrees', 'r.children'), 'w') as f:
-    f.write('c\th\n')
+    f.write('c\n')
 c = {}
 told, pinged = run(child('c', c))
 check('child, head gone: plain row for me', told == []
