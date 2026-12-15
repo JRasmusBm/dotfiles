@@ -55,8 +55,9 @@ print(json.dumps({"data": {"issues": {
 X
 chmod +x "$_t/linear"
 
-_check "day: each movement's total; a ticket counts in each it made" \
-  'test "$(_m 2026-12-10)" = "$(printf "started    1\nshipped    2\ncancelled  1")"'
+_check "day: one row, each movement's total; a ticket in each it made" \
+  'test "$(_m 2026-12-10 | tr -s " " | tr "\n" ";")" \
+    = "day started shipped cancelled;2026-12-10 1 2 1;"'
 _check "day: one query, local midnight to midnight, mine, paged" \
   '_b="$(head -1 "$LOCAL_CONFIG/bodies")" \
     && test "$(wc -l < "$LOCAL_CONFIG/bodies")" -eq 2 \
@@ -65,14 +66,16 @@ _check "day: one query, local midnight to midnight, mine, paged" \
     && echo "$_b" | grep -qF "\"team\": {\"key\": {\"nin\": [\"RAS\"]}}" \
     && echo "$_b" | grep -qF "\"canceledAt\": {" \
     && tail -1 "$LOCAL_CONFIG/bodies" | grep -qF "\"a\": \"c1\""'
-_check "day: --by topic indents its topics, other for none" \
-  '_m 2026-12-10 --by topic | grep -qx "  topic  Threads 2" \
-    && _m 2026-12-10 --by topic | grep -qx "  topic  other 1"'
+_check "day: --by topic, a row per topic, counts in movement columns" \
+  'test "$(_m 2026-12-10 --by topic)" = "$(printf "%s\n" \
+    "day         started  shipped  cancelled" \
+    "2026-12-10        1        2          1" \
+    "  Threads         1        2          0" \
+    "  other           0        0          1")"'
 _check "filter: bare prefix, t: and initials widen; -FILTER excludes" \
-  'test "$(_m 2026-12-10 thr | head -2 | tr -s " " | tr "\n" ";")" \
-      = "started 1;shipped 2;" \
-    && _m 2026-12-10 t:tool other | grep -qx "cancelled  1" \
-    && _m 2026-12-10 -other | grep -qx "cancelled  0"'
+  '_m 2026-12-10 thr | tr -s " " | grep -qx "2026-12-10 1 2 0" \
+    && _m 2026-12-10 t:tool other | tr -s " " | grep -qx "2026-12-10 0 0 1" \
+    && _m 2026-12-10 -other | tr -s " " | grep -qx "2026-12-10 1 2 0"'
 _check "filter: a bare name naming no topic, or another dim, is refused" \
   '! wt-moved 2026-12-10 nope >/dev/null 2>&1 \
     && _m 2026-12-10 nope | grep -q "topics: Threads, Tooling, other" \
@@ -93,10 +96,35 @@ _check "history: --weeks N buckets by ISO week from its Monday" \
     = "week started shipped cancelled;2026-12-07 2 2 1;2026-11-30 2 0 0;" \
     && grep -qF "\"gte\": \"2026-11-29T22:00:00.000Z\", \"lt\": \"2026-12-13T22:00:00.000Z\"" \
       "$LOCAL_CONFIG/bodies"'
-_check "history: --by topic per movement under its row; tsv a bucket" \
-  '_m 2026-12-10 --days 2 --by topic | grep -qx "  shipped    Threads 2" \
+_check "history: --by topic rows under each bucket; tsv a bucket" \
+  'test "$(_m 2026-12-10 --days 2 --by topic | tr -s " " | tr "\n" ";")" \
+    = "day started shipped cancelled;2026-12-10 1 2 1; Threads 1 2 0; other 0 0 1;2026-12-09 1 0 0; Tooling 1 0 0;" \
     && wt-moved 2026-12-10 --days 2 --tsv \
       | grep -qx "2026-12-09	started	total	all	1"'
+# _tty CMD...: CMD's output with its stdout a terminal.
+_tty() {
+  python3 -c 'import os, pty, subprocess as s, sys
+m, t = pty.openpty()
+p = s.Popen(sys.argv[1:], stdout=t)
+os.close(t)
+b = b""
+while True:
+    try:
+        c = os.read(m, 4096)
+    except OSError:
+        break
+    if not c:
+        break
+    b += c
+p.wait()
+print(b.decode())' "$@"
+}
+_e="$(printf "\033")"
+_check "color: only on a terminal, never NO_COLOR, --tsv or piped" \
+  '_tty wt-moved 2026-12-10 --by topic | grep -q "$_e\[32m      2" \
+    && ! NO_COLOR=1 _tty wt-moved 2026-12-10 | grep -q "$_e" \
+    && ! _tty wt-moved 2026-12-10 --tsv | grep -q "$_e" \
+    && ! _m 2026-12-10 --by topic | grep -q "$_e"'
 _check "day: yesterday and -N count back from today" \
   ': > "$LOCAL_CONFIG/bodies" && wt-moved yesterday >/dev/null \
     && wt-moved -1 >/dev/null \
