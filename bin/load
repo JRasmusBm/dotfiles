@@ -443,8 +443,9 @@ def act(st, tk=(None, None)):
 
 def screen():
     pp = bg(os.path.join(BIN, 'pool'), 'ls')
+    rp = tp.kick()
     st = State()
-    tk = tp.read()
+    tk = tp.read(rp)
     return '\n'.join([gate(st), *slots(st), *memory(st), *top(st),
                       *queue(st), *pool(pp), *tp.section(*tk),
                       *act(st, tk)])
