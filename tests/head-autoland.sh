@@ -8,7 +8,7 @@
 # note queued for the child's next turn (head-status note, once per
 # chat, gone once it lands), retried after the pass's others land and
 # landed by a resolution rerere recorded, a
-# child whose slug names no ticket pings once, a run overlapping one
+# child whose slug names no ticket tells its agent once, no ping, a run overlapping one
 # that lands keeps the landings recorded. Temp repo, HOME and
 # LOCAL_CONFIG; notify and wt-tell faked; no origin remote until the
 # push checks (a local bare one): a pre-push hook's fix commit is
@@ -176,9 +176,10 @@ git -C "$_r" worktree add -q -b misc "$_r/.worktrees/misc" "$_base"
 printf 'misc\n' >> "$LOCAL_CONFIG/worktrees/app.children"
 land
 land
-check 'a child whose slug names no ticket pings once' \
-  'test "$(lines notify)" = 1 && grep -q "|misc|can.t land on abc-1-head: no ticket" \
-     "$FAKE/notify"'
+check 'a child whose slug names no ticket tells its agent once, no ping' \
+  'test "$(lines notify)" = 0 && test "$(lines tell)" = 1 &&
+   grep -q "/misc|land:abc-1-head:misc:noticket||.*misc names no ticket" \
+     "$FAKE/tell"'
 gsed -i '/^misc$/d' "$LOCAL_CONFIG/worktrees/app.children"
 
 echo dirty > "$_h/a.txt"

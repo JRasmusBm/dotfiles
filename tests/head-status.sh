@@ -263,7 +263,8 @@ chmod +x "$FAKE/bin/tmux" "$FAKE/bin/dev"
 printf '#!/bin/sh\necho "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"
 echo "said $*"\necho "failed $*" >&2\n' > "$FAKE/bin/jrb-hook"
 chmod +x "$FAKE/bin/jrb-hook"
-printf '#!/bin/sh\nprintf "%%s|" "$@" >> "$FAKE/tell"; echo >> "$FAKE/tell"
+printf '#!/bin/sh\ngrep -qF "|$2|" "$FAKE/tell" 2>/dev/null && exit 0
+printf "%%s|" "$@" >> "$FAKE/tell"; echo >> "$FAKE/tell"
 test ! -f "$FAKE/tell-fails"\n' > "$FAKE/bin/wt-tell"
 chmod +x "$FAKE/bin/wt-tell"
 cat > "$FAKE/bin/notify" <<'EOF2'
@@ -371,15 +372,13 @@ git -C "$_h" checkout -q f.txt
 head-status restack
 head-status restack
 head-status --view > "$_t/told" 2>&1
-check 'a conflict leaves head, pings my inbox on the child row, once' \
+check 'a conflict leaves head and pings nobody' \
   'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
    test -z "$(git -C "$_h" status --porcelain -uno)" &&
-   test "$(wc -l < "$FAKE/notify" | tr -d " ")" = 1 &&
-   grep -q "^fail|xyz-3-key|restack:abc-1-head:[0-9a-f]*|$_r/.worktrees/xyz-3-key|xyz-3-key|head abc-1-head restack conflict" \
-     "$FAKE/notify"'
-check 'and tells the child, which owns the fix, once' \
-  'test "$(wc -l < "$FAKE/tell" | tr -d " ")" = 1 &&
-   grep -q "^$_r/.worktrees/xyz-3-key|restack:abc-1-head:[0-9a-f]*|" \
+   test ! -s "$FAKE/notify"'
+check 'it tells the child, which owns the fix, once per commit' \
+  'test "$(grep -c "|restack:" "$FAKE/tell")" = 1 &&
+   grep -q "^$_r/.worktrees/xyz-3-key|restack:abc-1-head:[0-9a-f]*||" \
      "$FAKE/tell" && grep -q "(g.txt).*rerere.enabled=true rebase" \
      "$FAKE/tell" &&
    grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: waits on \
@@ -426,12 +425,11 @@ echo 'const mLine = "merged copy";' > "$_r/m.txt"
 git -C "$_r" add k.txt m.txt
 git -C "$_r" commit -q -m 'feat: k and m (#20)'
 git -C "$_r" update-ref refs/remotes/origin/main main
-_n="$(wc -l < "$FAKE/notify")"
 head-status restack
 check 'a conflict on a merged PR'"'"'s commit: dropped, base kept, no ping' \
   'test "$(git -C "$_h" merge-base HEAD origin/main)" = \
      "$(git -C "$_r" rev-parse main)" &&
    ! subjs | grep -q "ABC-8" &&
    test "$(cat "$_h/m.txt")" = "const mLine = \"merged copy\";" &&
-   test "$(wc -l < "$FAKE/notify")" = "$_n"'
+   test ! -s "$FAKE/notify"'
 exit $_fail
