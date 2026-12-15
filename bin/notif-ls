@@ -2,7 +2,7 @@
 """notif ls / notif wc — the notification inbox as rows, and counts of
 them, the way `wt ls` / `wt wc` show units. Read-only.
 
-  notif ls [FILTER...] [--tsv|--refs|--view]   one line per row,
+  notif ls [FILTER...] [--tsv|--refs|--rows|--view]   one line per row,
         pending (the inbox) then recent (cleared, newest 200), newest
         first in each, grouped on a terminal:
           # PENDING (3)
@@ -39,12 +39,13 @@ Units: a row's unit is the `wt ls` unit of its pane's tmux session
 come from there, a row with none takes its path's repo and board
 `none`. A ctx `tm:NAME REF...` (a reply to a `wd tmsend` post) names
 its units itself, Done ones too: its session is `tm:NAME`. A `stray`
-row (`wd stray`) has no unit: its session is its ctx (`stray:<old
-slug>`) and its ref (`stray:<source ref>`) is what it pipes. Refs piped
-in (`wls ras | nls`): only rows of those units.
-Piped (stdout not a terminal, no --tsv/--view) or --refs: the wt ref
-of each kept row's units, once each, in order, so `nlc fail | wls`
-lists the units with a failure; rows with no unit print none.
+row (`nld`) has no unit: its session is its ctx (`stray:<old slug>`).
+Refs piped in (`wls ras | nls`): only rows of those units.
+Piped (stdout not a terminal, no --tsv/--view/--rows) or --refs: the
+wt ref of each kept row's units, once each, in order, so `nlc fail |
+wls` lists the units with a failure; rows with no unit print none.
+--rows: each kept row's own ref (NOTIFY_REF), rows without one
+skipped, for `nld`: `nls --rows class:stray | nld new`.
 --tsv (ls): state epoch cleared class mode repo board session unit
 ctx pane sid title message path ref (NOTIFY_REF), one row per inbox
 row, `-` empty.
@@ -136,7 +137,7 @@ def place(es):
         if e["class"] == "stray":
             root = wl.main_root(e["path"]) if os.path.isdir(e["path"]) \
                 else None
-            e.update(unit="-", refs=[e["ref"]] if e["ref"] != "-" else [],
+            e.update(unit="-", refs=[],
                      repo=os.path.basename(root) if root else "none",
                      board="none", session=e["ctx"])
             continue
@@ -312,7 +313,7 @@ def main(argv):
         rest.append(a)
         i += 1
     flags = {a for a in rest if a.startswith("--")}
-    known = {"--wc", "--tsv", "--refs", "--view", "--help"}
+    known = {"--wc", "--tsv", "--refs", "--rows", "--view", "--help"}
     if flags - known or "--help" in flags or rest[:1] == ["help"]:
         print(__doc__, file=sys.stderr)
         return 0 if flags <= known else 2
@@ -337,6 +338,11 @@ def main(argv):
     place(es)
     sel = [e for e in es if keep(e, es, inc, xs)
            and (piped is None or piped & set(e["refs"]))]
+    if "--rows" in flags:
+        for e in sel:
+            if e["ref"] != "-":
+                print(e["ref"])
+        return 0
     if "--refs" in flags or ("--tsv" not in flags and "--view" not in flags
                              and not sys.stdout.isatty()):
         for r in dict.fromkeys(r for e in sel for r in e["refs"]):
