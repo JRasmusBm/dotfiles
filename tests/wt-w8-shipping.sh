@@ -6,7 +6,8 @@
 # is already armed, and `wt merged` (merged, or accepted by the ship
 # queue) ends the wait and moves the row on: accepted, to # DEPLOYING
 # until the deploy lands (`wt deployed`, or `wt w8 done` on the deploy
-# wait), then # PROD REVIEW.
+# wait), then # PROD REVIEW. With a repo head, `wt rd` refuses a unit
+# off it.
 # Other waits leave the row where it is. Temp repo and LOCAL_CONFIG;
 # tmux, Linear, gh and the other neighbours are logging fakes.
 
@@ -128,6 +129,19 @@ wt_ z rd
 check 'rd: row under OWNER REVIEW' 'insec "OWNER REVIEW" fix/jrb/z'
 wt_ z sh
 check 'sh: row under SHIPPING' 'insec SHIPPING fix/jrb/z'
+
+echo '# with a head, rd parks only a unit on it'
+echo y > "$LOCAL_CONFIG/worktrees/app.head"
+: > "$_t/err"
+wt_ z rd && _rc=0 || _rc=$?
+check 'off head: refused in one line, row stays' \
+  'test "$_rc" != 0 && insec SHIPPING fix/jrb/z &&
+   test "$(wc -l < "$_t/err")" -eq 1 && grep -q "wt parent" "$_t/err"'
+echo z > "$LOCAL_CONFIG/worktrees/app.children"
+wt_ z rd
+check 'its child: under OWNER REVIEW' 'insec "OWNER REVIEW" fix/jrb/z'
+rm "$LOCAL_CONFIG/worktrees/app.head" "$LOCAL_CONFIG/worktrees/app.children"
+wt_ z sh
 
 echo '# snoozed while SHIPPING: the row stays, the date shows'
 wt_ z sz tomorrow

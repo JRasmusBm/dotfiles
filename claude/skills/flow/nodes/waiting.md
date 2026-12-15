@@ -43,8 +43,9 @@ Then:
   it, don't leave it open.
 - Am I waiting for Rasmus? If so, will he be able to tell from the
   last section in the thread exactly what I need from him so he can
-  unblock me quickly and effectively? A direction or testing check:
-  can he do it in two minutes from a local page (artifacts node)?
+  unblock me quickly and effectively? A direction check: can he do
+  it in two minutes from a local page (artifacts node)? Something
+  to try: on the repo's head (is-it-good node).
 - Does my question stop any work? What would I do next if he never
   answered: is there a reversible path that needs no one (fixing
   rather than declining), that I can start this same turn and let
