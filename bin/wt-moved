@@ -153,9 +153,6 @@ def rows(t, pre=""):
             print(f"{pre}{m}\ttopic\t{v}\t{c}")
 
 
-HUE = ("36", "32", "31")  # started cyan, shipped green, cancelled red
-
-
 def paint(s, sgr):
     """s in SGR code sgr on a terminal (not NO_COLOR), else as is."""
     if not sgr or not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
@@ -164,11 +161,11 @@ def paint(s, sgr):
 
 
 def line(label, cs, w, bold=False):
-    """A table row, padded before painting so columns stay aligned."""
+    """A table row, padded before painting so columns stay aligned:
+    a day/week summary bold throughout, a topic plain with zeros dim."""
     out = [paint(f"{label:<{w}}", "1" if bold else "")]
-    for c, n, h in zip(cs, (7, 7, 9), HUE):
-        out.append(paint(f"{c:>{n}}", (h + ";1" if bold else h) if c
-                         else "2"))
+    for c, n in zip(cs, (7, 7, 9)):
+        out.append(paint(f"{c:>{n}}", "1" if bold else "" if c else "2"))
     print("  ".join(out))
 
 
