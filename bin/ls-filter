@@ -8,7 +8,8 @@ different kinds narrow. Values ignore case, and space, `-` and `_`
 match alike (norm). A name (a board, a topic, a class) is picked by
 the first of: exact, prefix or word initials; for a dim: filter then
 a word's prefix, a substring, its letters in order (pick). Refs piped
-in (stdin a pipe or file): their first TAB field each (piped_refs).
+in (stdin a pipe or file): their first TAB field each (piped_refs);
+emit and picked carry an item id in the second (notif ls rows).
 """
 
 import os
@@ -104,10 +105,52 @@ def matches(filters, test):
     return all(kinds.values())
 
 
-def piped_refs():
-    """The refs piped in on stdin, or None when stdin is no pipe or
-    file."""
+def piped():
+    """The lines piped in (stdin a pipe or file) as (ref, id) pairs,
+    a line's first and second TAB field ('' none); None when stdin is
+    no pipe or file."""
     m = os.fstat(0).st_mode
     if not (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
         return None
-    return {r.split("\t")[0].strip() for r in sys.stdin if r.strip()}
+    out = []
+    for ln in sys.stdin:
+        f = [x.strip() for x in ln.rstrip("\n").split("\t")[:2]] + [""]
+        if f[0] or f[1]:
+            out.append((f[0], f[1]))
+    return out
+
+
+def piped_refs():
+    """The refs piped in on stdin, or None when stdin is no pipe or
+    file."""
+    p = piped()
+    return None if p is None else {r for r, _ in p if r}
+
+
+def picked(items, pipe, key):
+    """The items lines piped in name, all when pipe is None. key(item)
+    is (its id or '', its refs). A line whose second field is an
+    item's id names that item; any other line names the items whose
+    refs hold its first field."""
+    if pipe is None:
+        return items
+    ks = [key(x) for x in items]
+    ids = {i for i, _ in ks if i}
+    named = {i for _, i in pipe if i in ids}
+    refs = {r for r, i in pipe if r and i not in ids}
+    return [x for x, (i, rs) in zip(items, ks)
+            if (i and i in named) or refs.intersection(rs)]
+
+
+def emit(items, key):
+    """Piped output, read back by picked(): per item a line per ref
+    not printed yet, `REF` or with an id `REF<TAB>ID`; an item with an
+    id and no new ref is `<TAB>ID`. Ref readers (a line's first
+    field, blank skipped) get each ref once."""
+    seen = set()
+    for x in items:
+        i, rs = key(x)
+        new = [r for r in dict.fromkeys(rs) if r not in seen]
+        seen.update(new)
+        for r in new or ([""] if i else []):
+            print(r + ("\t" + i if i else ""))

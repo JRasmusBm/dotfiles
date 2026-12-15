@@ -2,9 +2,11 @@
 """notif ls / notif wc — the notification inbox as rows, and counts of
 them, the way `wt ls` / `wt wc` show units. Read-only.
 
-  notif ls [FILTER...] [--tsv|--refs|--rows|--view]   one line per row,
+  notif ls [FILTER...] [--tsv|--refs|--view]   one line per row,
         pending (the inbox) then recent (cleared, newest 200), newest
-        first in each, grouped on a terminal:
+        first in each, grouped on a terminal, $HOME as ~, a long
+        message wrapped under the title (--view in a pipe: cut at
+        the width):
           # PENDING (3)
             12m  fail     x-10       CI red — build failed
   notif wc [FILTER...] [--by DIMS] [--tsv]   counts only: per state
@@ -40,15 +42,19 @@ come from there, a row with none takes its path's repo and board
 `none`. A ctx `tm:NAME REF...` (a reply to a `wd tmsend` post) names
 its units itself, Done ones too: its session is `tm:NAME`. A `stray`
 row (`nld`) has no unit: its session is its ctx (`stray:<old slug>`).
-Refs piped in (`wls ras | nls`): only rows of those units.
-Piped (stdout not a terminal, no --tsv/--view/--rows) or --refs: the
-wt ref of each kept row's units, once each, in order, so `nlc fail |
-wls` lists the units with a failure; rows with no unit print none.
---rows: each kept row's own ref (NOTIFY_REF), rows without one
-skipped, for `nld`: `nls --rows class:stray | nld new`.
+Pipes: `wt ls`'s (`wlc nf | wls` = `wls nf`), through ls-filter's
+emit and picked, for rows not units. Piped (stdout not a terminal,
+no --tsv/--view) or --refs: one line per kept row, `UNIT<TAB>ID`:
+its unit's wt ref, the first time that unit comes, else empty, and
+the row's id (opaque, stable while the row exists, `--tsv` id).
+Read back, an id names its row, so `nlc F | nls`, `nls F | nls` =
+`nls F` and `nls F | nld clear` clears those rows; ref readers take
+the first field, so `nlc fail | wls` lists the units with a failure,
+each once. Refs piped in (`wls ras | nls`): only rows of those
+units.
 --tsv (ls): state epoch cleared class mode repo board session unit
-ctx pane sid title message path ref (NOTIFY_REF), one row per inbox
-row, `-` empty.
+ctx pane sid title message path ref (NOTIFY_REF) id, one row per
+inbox row, `-` empty.
 """
 
 import fnmatch
@@ -58,7 +64,9 @@ import re
 import shutil
 import signal
 import sys
+import textwrap
 import time
+import zlib
 from datetime import datetime
 from importlib.machinery import SourceFileLoader
 
@@ -85,10 +93,11 @@ FILTER_DIMS = ["class", "repo", "board", "state", "mode", "tm", "day",
                "age"]
 COLS = ["state", "epoch", "cleared", "class", "mode", "repo", "board",
         "session", "unit", "ctx", "pane", "sid", "title", "message",
-        "path", "ref"]
+        "path", "ref", "id"]
 AGE = re.compile(r"([<>]?)(\d+(?:\.\d+)?)([smhdw]?)")
 UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, "": 60}
 NOW = time.time()
+HOME = os.path.expanduser("~").rstrip("/") or "/"
 
 
 def read(path, state):
@@ -105,8 +114,11 @@ def read(path, state):
                 cleared, r = r[0], r[1:]
             if not r or not r[0].isdigit() or len(r) < 5:
                 continue
+            raw = "\t".join(r)
             r += [""] * (10 - len(r))
             out.append({
+                "raw": raw, "id": "n1:%s.%08x" % (r[0], zlib.crc32(
+                    raw.encode())),
                 "state": state, "epoch": int(r[0]), "cleared": cleared,
                 "ctx": r[1], "title": r[2], "message": r[3], "path": r[4],
                 "pane": re.sub(r"@default$", "", r[5]),
@@ -155,6 +167,17 @@ def place(es):
         e.update(unit="-", refs=[],
                  repo=os.path.basename(root) if root else "none",
                  board="none", session=ctx or e["ctx"] or "-")
+
+
+def key(e):
+    """A row for lf.picked and lf.emit: its id, its units' refs."""
+    return e["id"], e["refs"]
+
+
+def rows():
+    """Every row, pending then recent, unplaced: what nld resolves ids
+    against."""
+    return read(INBOX, "pending") + read(INBOX + ".recent", "recent")
 
 
 def day(e):
@@ -235,6 +258,7 @@ def show(sel, tsv):
             print("\t".join(cell(e, c) for c in COLS))
         return
     cols = shutil.get_terminal_size((80, 24)).columns
+    tty = sys.stdout.isatty()
     w = min(30, max([len(e["session"]) for e in sel] + [7]))
     for st in STATES:
         group = [e for e in sel if e["state"] == st]
@@ -244,9 +268,16 @@ def show(sel, tsv):
         for e in group:
             what = e["title"] + (" — " + e["message"] if e["message"]
                                  else "")
-            ln = f"{ago(e):>4}  {e['class']:<7}  " \
-                 f"{e['session'][:w]:<{w}}  {what}"
-            print(ln[:cols])
+            what = what.replace(HOME, "~") if HOME != "/" else what
+            head = f"{ago(e):>4}  {e['class']:<7}  " \
+                   f"{e['session'][:w]:<{w}}  "
+            if not tty:
+                print((head + what)[:cols])
+                continue
+            print("\n".join(textwrap.wrap(
+                what, max(cols, len(head) + 20), initial_indent=head,
+                subsequent_indent=" " * len(head),
+                break_on_hyphens=False)) or head.rstrip())
         print()
 
 
@@ -313,7 +344,7 @@ def main(argv):
         rest.append(a)
         i += 1
     flags = {a for a in rest if a.startswith("--")}
-    known = {"--wc", "--tsv", "--refs", "--rows", "--view", "--help"}
+    known = {"--wc", "--tsv", "--refs", "--view", "--help"}
     if flags - known or "--help" in flags or rest[:1] == ["help"]:
         print(__doc__, file=sys.stderr)
         return 0 if flags <= known else 2
@@ -333,20 +364,13 @@ def main(argv):
             print(f"notif ls: {f}: age takes >1h, <30m, 2d (s m h d w)",
                   file=sys.stderr)
             return 2
-    piped = lf.piped_refs()
-    es = read(INBOX, "pending") + read(INBOX + ".recent", "recent")
+    piped = lf.piped()
+    es = rows()
     place(es)
-    sel = [e for e in es if keep(e, es, inc, xs)
-           and (piped is None or piped & set(e["refs"]))]
-    if "--rows" in flags:
-        for e in sel:
-            if e["ref"] != "-":
-                print(e["ref"])
-        return 0
+    sel = [e for e in lf.picked(es, piped, key) if keep(e, es, inc, xs)]
     if "--refs" in flags or ("--tsv" not in flags and "--view" not in flags
                              and not sys.stdout.isatty()):
-        for r in dict.fromkeys(r for e in sel for r in e["refs"]):
-            print(r)
+        lf.emit(sel, key)
         return 0
     if "--wc" in flags:
         counts(sel, "--tsv" in flags, dims)

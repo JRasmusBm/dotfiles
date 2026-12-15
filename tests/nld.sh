@@ -100,9 +100,9 @@ _check "nls class:stray: its rows, session the ctx; nlc counts them" \
   'test "$(notif-ls pending class:stray --tsv | wc -l)" -eq 3 \
     && notif-ls --view class:stray | grep -q "stray    stray:abc-3-fix" \
     && notif-ls --wc --tsv | grep -qx "pending	class	stray	3"'
-_check "nls --rows: a stray row's ref; piped plain: none" \
-  'notif-ls --rows class:stray | grep -qx "stray:watch:w1" \
-    && test -z "$(notif-ls class:stray)"'
+_check "nls piped: a stray row's id, no unit ref" \
+  'test "$(notif-ls pending class:stray | wc -l | tr -d " ")" = 3 \
+    && test -z "$(notif-ls class:stray | cut -f1 | tr -d "\n")"'
 _check "ls: ref and a one-line summary each" \
   'test "$(nld ls | wc -l)" -eq 3 \
     && nld ls | grep -q \
@@ -157,27 +157,38 @@ nld resume stray:watch:w2 > "$_t/out" 2>&1
 _check "resume: no old worktree is its error" \
   'grep -q "no old worktree" "$_t/out"'
 
-nld drop stray:watch:w2 > "$_t/out" 2>&1
-_check "drop: row and payload gone" \
+notif-ls pending class:stray | nld clear > "$_t/out" 2>&1
+_check "clear, piped from nls: row and payload gone" \
   'test ! -e "$LOCAL_CONFIG/strays/watch_w2.json" \
     && ! grep -q "	stray	" "$_inbox" && test -z "$(nld ls)"'
 _check "wd no longer lists it" '! wd | grep -q "^  stray "'
 
 NOTIFY_CLASS=check NOTIFY_REF=chk:r1 notify "FYI" "read me" 2>/dev/null
 NOTIFY_CLASS=check NOTIFY_REF=chk:r2 notify "FYI 2" "and me" 2>/dev/null
-notif-ls --rows class:check | nld new > "$_t/out" 2>&1
+notify "plain" "no ref" 2>/dev/null
+notif-ls class:check | nld new > "$_t/out" 2>&1
 _rc=$?
-_check "new on a non-stray row: its stderr line each, exit 1, kept" \
-  'test "$_rc" -eq 1 && grep -q "^nld: chk:r1: no such stray" "$_t/out" \
-    && grep -q "^nld: chk:r2: no such stray" "$_t/out" \
+_check "new on piped non-stray rows: skipped, kept" \
+  'test "$_rc" -eq 0 && test ! -s "$_t/out" \
     && test "$(grep -c "	check	" "$_inbox")" -eq 2'
-nld drop -n chk:r1 > "$_t/out" 2>&1
-_check "drop -n on any row: says so, keeps it" \
-  'grep -qx "would drop chk:r1" "$_t/out" \
+nld new chk:r1 > "$_t/out" 2>&1
+_rc=$?
+_check "new on a non-stray ref: its stderr line, exit 1" \
+  'test "$_rc" -eq 1 && grep -q "^nld: chk:r1: no such stray" "$_t/out"'
+nld clear -n chk:r1 > "$_t/out" 2>&1
+_check "clear -n on a ref: says so, keeps it" \
+  'grep -qx "would clear chk:r1" "$_t/out" \
     && test "$(grep -c "	check	" "$_inbox")" -eq 2'
-notif-ls --rows class:check | nld drop > "$_t/out" 2>&1
-_check "drop on any row's ref: its rows gone" \
-  '! grep -q "	check	" "$_inbox"'
+notif-ls class:check "age:<1h" | head -1 | nld clear -n > "$_t/out" 2>&1
+_check "clear -n piped: names the row, keeps it" \
+  'test "$(wc -l < "$_t/out" | tr -d " ")" = 1 \
+    && grep -q "^would clear FYI" "$_t/out" \
+    && test "$(grep -c "	check	" "$_inbox")" -eq 2'
+notif-ls class:check unset | nld clear > "$_t/out" 2>&1
+_check "clear piped: exactly those rows, any class, ref or none" \
+  '! grep -q "	check	" "$_inbox" && ! grep -q "	plain	" "$_inbox" \
+    && test "$(notif-ls --tsv recent class:check | wc -l | tr -d " ")" = 2'
+nld clear stray:watch:w2 > "$_t/out" 2>&1
 
 mkdir -p "$_t/nobin"
 printf '#!/bin/sh\nexit 1\n' > "$_t/nobin/notify"
@@ -206,7 +217,7 @@ _check "resume: a reply landing meanwhile keeps the stray and its row" \
 ls "$LOCAL_CONFIG/strays" > "$_t/out"
 _check "no temp or lock files left in the payload dir" \
   '! grep -qv "\.json$" "$_t/out"'
-nld drop stray:watch:w3 2>/dev/null
+nld clear stray:watch:w3 2>/dev/null
 
 _add '{"ref":"watch:w5","title":"Watch: Ed","text":"Retry me","who":"Ed",
 "ticket":"XYZ-1","repo":"'"$_t/r"'"}'

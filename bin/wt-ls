@@ -1064,6 +1064,11 @@ def ref(u):
     return f"wt1:{u['repo']}/{u['session']}"
 
 
+def key(u):
+    """A unit for lf.picked and lf.emit: no id, its ref."""
+    return "", [ref(u)]
+
+
 def unref(r):
     """(repo, session) a ref names, or None."""
     v, sep, rest = r.partition(":")
@@ -1082,7 +1087,7 @@ def resolve(refs, offline, field, keyed, todo=False):
         print("wt ref: --field takes " + ",".join(COLS), file=sys.stderr)
         return 2
     if not refs and not sys.stdin.isatty():
-        refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
+        refs = [r for r, _ in lf.piped() or [] if r]
     if not refs:
         print("wt ref [--field COL] [--keyed] REF... (refs from "
               "`wt ls --refs`)",
@@ -1548,7 +1553,7 @@ def main(argv):
         print("wt ls: one action at a time; wc takes none",
               file=sys.stderr)
         return 2
-    piped = None if "--resolve" in flags else lf.piped_refs()
+    piped = None if "--resolve" in flags else lf.piped()
     if actions and not filters and piped is None:
         print("wt ls: an action needs a filter (`all` for every unit)",
               file=sys.stderr)
@@ -1569,10 +1574,10 @@ def main(argv):
               file=sys.stderr)
         return 2
     units = collect("--offline" in flags)
-    sel = sorted((u for u in units.values()
+    sel = sorted((u for u in lf.picked(list(units.values()), piped, key)
                   if matches(u, units, filters)
-                  and not any(o and matches(u, units, o) for o, _ in xs)
-                  and (piped is None or ref(u) in piped)), key=sort_key)
+                  and not any(o and matches(u, units, o) for o, _ in xs)),
+                 key=sort_key)
     rc = 0
     if ext:
         sel, rc = ext_filter(sel, ext)
@@ -1599,8 +1604,7 @@ def main(argv):
         return stall(sel)
     if "--refs" in flags or ("--tsv" not in flags and "--view" not in flags
                              and not sys.stdout.isatty()):
-        for u in sel:
-            print(ref(u))
+        lf.emit(sel, key)
         return rc
     banner("--tsv" in flags)
     if "--wc" in flags:

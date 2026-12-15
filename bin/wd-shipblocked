@@ -862,7 +862,8 @@ def main(argv):
     banner(tsv)
     m = os.fstat(0).st_mode
     if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
-        refs = [r.split("\t")[0].strip() for r in sys.stdin if r.strip()]
+        refs = [r.split("\t")[0].strip() for r in sys.stdin
+                if r.split("\t")[0].strip()]
     if not refs:
         _, out, _ = run(["wt", "ls", "board:SHIPPING", "--refs"])
         refs = out.split()

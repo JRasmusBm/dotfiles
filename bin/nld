@@ -1,14 +1,26 @@
 #!/usr/bin/env python3
-"""nld [add|ls|show|new|resume|drop] [-n] [REF...]  (notif do)
+"""nld [clear|new|resume|add|ls|show] [-n] [REF...]  (notif do)
 
-Acts on inbox rows by their ref (`nls --rows`). A stray is a reply
-in a watched thread whose worktree is gone: a `stray` inbox row
-(`nls class:stray`) and its payload in $LOCAL_CONFIG/strays/. Its
-ref is `stray:<source ref>`.
+Acts on inbox rows `nls F` pipes in (the selection), or on refs. A
+stray is a reply in a watched thread whose worktree is gone: a
+`stray` inbox row (`nls class:stray`) and its payload in
+$LOCAL_CONFIG/strays/. Its ref is `stray:<source ref>`.
 
-  nld            pick strays (fzf --multi, preview the payload):
-                 enter new, ctrl-r resume, ctrl-x drop; no tty: this
-                 help
+  nld            this help
+  nld clear      clear each row, any class, as a reply or a visit
+                 would (to recent); a ref: its rows (`notif
+                 seen-ref`); a stray's payload too
+  nld new        a Linear ticket per stray, in the old ticket's team
+                 (else $STRAY_TEAM), related to it, the replies,
+                 thread and link its description; then `wt feat` in
+                 its repo (payload repo, else
+                 ~/.private/bin/wt-start-repo, else the cwd's) and
+                 In Progress, as `wd start`; then cleared. A retry
+                 reuses the ticket, and the worktree a failed `wt
+                 feat` left
+  nld resume     `wt resume` its old worktree, tell its agent the
+                 replies and a short thread (wt-tell key
+                 nld:<day>:<ref>); cleared
   nld add        one JSON object on stdin: ref, title, text
                  (required); url, who, ticket (the old one), slug
                  (its worktree), repo (its main checkout), thread
@@ -16,36 +28,24 @@ ref is `stray:<source ref>`.
                  replies and the row is replaced
   nld ls         ref TAB one-line summary, one per stray
   nld show REF   its payload, readable
-  nld new        a Linear ticket per stray, in the old ticket's team
-                 (else $STRAY_TEAM), related to it, the replies,
-                 thread and link its description; then `wt feat` in
-                 its repo (payload repo, else
-                 ~/.private/bin/wt-start-repo, else the cwd's) and
-                 In Progress, as `wd start`; then dropped. A retry
-                 reuses the ticket, and the worktree a failed `wt
-                 feat` left
-  nld resume     `wt resume` its old worktree, tell its agent the
-                 replies and a short thread (wt-tell key
-                 nld:<day>:<ref>); dropped
-  nld drop       any row's ref: its rows gone (`notif seen-ref`), a
-                 stray's payload too
 
-  nls --rows class:stray | nld new
-  nls --rows fyi age:>1d | nld drop
+  nls fyi age:>1d | nld clear
+  nls class:stray | nld new
   nld ls | grep alice | nld new -n
 
-Refs from args, else a piped stdin (first TAB field). new and resume
-take strays only. One that fails is its stderr line and exit 1, the
-others still go. -n: print what each would run, change nothing. A
-reply added while new or resume ran keeps its stray (a stderr line):
-run it again to pass it on.
+Refs from args, else a piped stdin: a line whose second TAB field is
+a row's id (`nls` piped) is that row, any other its first field, a
+ref. new and resume take strays only, skipping other piped rows.
+One that fails is its stderr line and exit 1, the others still go.
+-n: print what each would run, change nothing. A reply added while
+new or resume ran keeps its stray (a stderr line): run it again to
+pass it on.
 """
 
 import importlib.util
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import tempfile
@@ -289,7 +289,7 @@ def do_new(s, dry):
             return False
         print(f"would create a {teams_of(s)[0]} ticket "
               f"'{clip((s.get('who') or '?') + ': ' + first(s['text']), 80)}'"
-              f", then wt feat it in {given or 'its repo'}; drop {ref}")
+              f", then wt feat it in {given or 'its repo'}; clear {ref}")
         return True
     try:
         tk, url = ticket_of(s, module("prio").gql)
@@ -323,7 +323,7 @@ def do_new(s, dry):
     if run(["lin", "state", "In Progress", tk]).returncode:
         say(f"{ref}: {tk} started, Linear not moved (lin state)")
     print(f"started {tk} in {os.path.basename(root)}")
-    return do_drop(s, False)
+    return do_clear(s, False)
 
 
 THREAD_MAX = 2000
@@ -372,13 +372,13 @@ def do_resume(s, dry):
         say(f"{ref}: not told ({last_err(p)})")
         return False
     print(f"told {s['slug']}")
-    return do_drop(s, False)
+    return do_clear(s, False)
 
 
-def do_drop(s, dry):
+def do_clear(s, dry):
     ref = "stray:" + s["ref"]
     if dry:
-        print(f"would drop {ref}")
+        print(f"would clear {ref}")
         return True
     with locked(s["ref"]):
         cur = load(s["ref"])
@@ -395,17 +395,39 @@ def do_drop(s, dry):
     return True
 
 
-ACTS = {"new": do_new, "resume": do_resume, "drop": do_drop}
+ACTS = {"new": do_new, "resume": do_resume, "clear": do_clear}
+
+
+def targets(name, pairs):
+    """What piped lines or args name: a stray's ref, else a row to
+    clear; rows only new or resume can't take are skipped."""
+    by_id = {e["id"]: e for e in module("notif-ls").rows()}
+    out = {}
+    for r, i in pairs:
+        e = by_id.get(i)
+        if not e:
+            if r:
+                out[r] = r
+            elif i:
+                say(f"{i}: no such row")
+        elif e["class"] == "stray" and e["ref"] != "-":
+            out[e["ref"]] = e["ref"]
+        elif name == "clear" and e["state"] == "pending":
+            out[i] = e
+    return list(out.values())
 
 
 def act(name, refs, dry):
     rc = 0
     for r in refs:
+        if isinstance(r, dict):
+            rc = rc or (0 if clear_line(r, dry) else 1)
+            continue
         s = load(r[6:] if r.startswith("stray:") else r)
         if s:
             ok = ACTS[name](s, dry)
-        elif name == "drop":
-            ok = drop_row(r, dry)
+        elif name == "clear":
+            ok = clear_row(r, dry)
         else:
             say(f"{r}: no such stray (nld ls)")
             ok = False
@@ -413,34 +435,25 @@ def act(name, refs, dry):
     return rc
 
 
-def drop_row(ref, dry):
+def clear_row(ref, dry):
     if dry:
-        print(f"would drop {ref}")
+        print(f"would clear {ref}")
         return True
     p = run(["notif", "seen-ref", ref])
     if p.returncode:
-        say(f"{ref}: not dropped: {last_err(p)}")
+        say(f"{ref}: not cleared: {last_err(p)}")
     return p.returncode == 0
 
 
-def pick():
-    ss = strays()
-    if not ss:
-        say("no strays")
-        return 0
-    lines = "".join(f"stray:{s['ref']}\t{summary(s)}\n" for s in ss)
-    p = subprocess.run(
-        ["fzf", "--multi", "--delimiter", "\t", "--with-nth", "2",
-         "--expect", "ctrl-r,ctrl-x",
-         "--header", "enter: new · ctrl-r: resume · ctrl-x: drop",
-         "--preview", f"{os.path.realpath(__file__)} show {{1}}",
-         "--preview-window", "wrap"],
-        input=lines, stdout=subprocess.PIPE, text=True)
-    out = p.stdout.splitlines()
-    if p.returncode or len(out) < 2:
-        return 0
-    name = {"ctrl-r": "resume", "ctrl-x": "drop"}.get(out[0], "new")
-    return act(name, [ln.split("\t")[0] for ln in out[1:]], False)
+def clear_line(e, dry):
+    what = e["title"] + (" — " + e["message"] if e["message"] else "")
+    if dry:
+        print(f"would clear {what}")
+        return True
+    p = run(["notif", "seen-row", e["raw"]])
+    if p.returncode:
+        say(f"{what}: not cleared: {last_err(p)}")
+    return p.returncode == 0
 
 
 def main(argv):
@@ -448,8 +461,6 @@ def main(argv):
         print(__doc__.strip())
         return 0
     if not argv:
-        if sys.stdin.isatty() and sys.stdout.isatty():
-            return pick()
         print(__doc__.strip())
         return 0
     cmd, rest = argv[0], argv[1:]
@@ -471,15 +482,13 @@ def main(argv):
         say(f"no {cmd} (nld --help)")
         return 2
     dry = any(a in ("-n", "--dry-run") for a in rest)
-    refs = [a for a in rest if a not in ("-n", "--dry-run")]
-    m = os.fstat(0).st_mode
-    if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
-        refs = [ln.split("\t")[0].strip() for ln in sys.stdin
-                if ln.strip()]
-    if not refs:
+    pairs = [(a, "") for a in rest if a not in ("-n", "--dry-run")]
+    if not pairs:
+        pairs = module("ls-filter").piped() or []
+    if not pairs:
         print(__doc__.strip())
         return 0
-    return act(cmd, refs, dry)
+    return act(cmd, targets(cmd, pairs), dry)
 
 
 if __name__ == "__main__":

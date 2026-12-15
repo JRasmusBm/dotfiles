@@ -281,7 +281,7 @@ def main(argv):
     m = os.fstat(0).st_mode
     if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
         refs = [ln.split("\t")[0].strip() for ln in sys.stdin
-                if ln.strip()]
+                if ln.split("\t")[0].strip()]
     if refs:
         units, bad = sb.resolve(refs)
     else:  # their rows straight from `wt ls`: one collect, not two
