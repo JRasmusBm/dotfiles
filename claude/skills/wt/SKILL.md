@@ -138,6 +138,12 @@ session: never `kill-server` it, and a test's tmux gets its own
   rows, merged branch), one line each (`-n`: list, change
   nothing). Commit and push, or cherry-pick into your branch, what
   you keep; uncommitted or unpushed work stays.
+- A worktree whose dev stack runs with `dev up --tunnel` (a shared
+  pool lease) is never removed: `wt rm`, `wt .`, `wt done`/retire,
+  `wt clean` and `wt ls ... kill|clean` refuse or skip it, saying
+  so. A tunnel exists because I share the stack with colleagues: if
+  it dies, their session breaks. Freeing it is an outward-facing
+  act, never a tidy-up's: only `dev down` in it, on my word.
 - `wt id` prints the slug, to point another agent at you.
 
 ## Start new work

@@ -1448,6 +1448,18 @@ def stop(sel, force):
     return rc
 
 
+def tunneled(s):
+    """s runs a `dev up --tunnel` stack (a shared pool lease). The
+    tunnel exists because jrb shares the stack with colleagues: if it
+    dies, their session breaks. Freeing it is an outward-facing act,
+    never a tidy-up's: only `dev down` in it does."""
+    try:
+        return subprocess.run(["pool", "held", s, "shared"],
+                              capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
 def kill(sel, force):
     me = here_session()
     todo = []
@@ -1456,6 +1468,9 @@ def kill(sel, force):
             continue
         if u["session"] == me:
             say("skip", u, "this pane's own session")
+            continue
+        if tunneled(u["session"]):
+            say("skip", u, "its stack is shared over a tunnel; dev down")
             continue
         if u["status"] == "working" and not force:
             say("skip", u, "agent working; --force to kill it")
@@ -1478,7 +1493,8 @@ def clean(sel):
         why = u["why"]
         if "worktree gone" in why:
             run(["tmux-revive", "forget", u["session"]])
-            if u["up"] and u["session"] != here_session():
+            if (u["up"] and u["session"] != here_session()
+                    and not tunneled(u["session"])):
                 tmux("kill-session", "-t", "=" + u["session"])
             say("forgot", u, "worktree gone")
             continue

@@ -1480,6 +1480,7 @@ _wt_evict_current() {
   # a pane in another session (the main checkout's) must not
   # take that session down.
   _cur_session="$(tmux-session-name-from-path "$_wt_path")"
+  ! _tunnel_kept "$_cur_session" "$(basename "$_wt_path")" || exit 1
   if test -n "${_WT_STATE:-}"; then
     if { test "$_WT_STATE" = Done \
       && ! _live_gate "$_branch" "$_wt_path"; } \
@@ -1575,8 +1576,21 @@ _saved_drop() {
 
 # An ended unit whose worktree had gone already: its saved rows and
 # its session (not the pane's own, never the main checkout's).
+# A session whose dev stack was started with `dev up --tunnel` (its
+# pool lease is shared). The tunnel exists because jrb shares the
+# stack with colleagues: if it dies, their session breaks. Freeing it
+# is an outward-facing act, never a tidy-up's, so no eviction (rm, .,
+# done, cancel, retire, the merged sweep) ends that session; only an
+# explicit `dev down` in it frees the stack.
+_tunnel_kept() {
+  test -n "$1" && pool held "$1" shared 2>/dev/null || return 1
+  echo "wt: not removing $2: its dev stack is shared over a tunnel;" \
+    "run \`dev down\` in it first" >&2
+}
+
 _session_end() {
   test -n "$1" || return 0
+  ! _tunnel_kept "$1" "$1" || return 0
   test "$1" != "$(tmux-session-name-from-path "$(_main_root)")" \
     || return 0
   _saved_drop "$1"
@@ -1647,6 +1661,8 @@ _wt_evict() {
   # Board/Linear key: the branch, else (detached) the dir name; an
   # empty key would match the board's blank slots.
   _key="${_branch:-$_wt_name}"
+  _tunnel_kept "${_session_arg:-$(tmux-session-name-from-path \
+    "$_wt_path")}" "$_wt_name" && return 1
   if test -n "${_WT_STATE:-}" && { { test "$_WT_STATE" = Done \
     && ! _live_gate "$_key" "$_wt_path"; } \
     || ! _linear "$_WT_STATE" "$_key"; }; then
@@ -1747,8 +1763,8 @@ _wt_retire() {
       "$(git -C "$_rt_path" rev-parse HEAD)"; then
       _rt_ahead=0
     fi
-    if test "$_rt_dirty$_rt_ahead" = 00; then
-      _WT_ENDED="$2" _wt_evict "$1" "$_rt_path"
+    if test "$_rt_dirty$_rt_ahead" = 00 \
+      && _WT_ENDED="$2" _wt_evict "$1" "$_rt_path"; then
       return
     fi
     echo "wt: keeping $_rt_path on disk ($_rt_dirty dirty files," \
@@ -2758,12 +2774,12 @@ _wt_clean() {
     fi
     if test "$_force" = true; then
       echo "removing $_b" >&2
-      _wt_evict "$_b" "$_p"
+      _wt_evict "$_b" "$_p" || true
     else
       printf 'Remove merged worktree %s? [y/N] ' "$_b" >&2
       { read _ans </dev/tty || _ans=n; } 2>/dev/null
       case "$_ans" in
-        y|Y) _wt_evict "$_b" "$_p" ;;
+        y|Y) _wt_evict "$_b" "$_p" || true ;;
         *) echo "  skipped $_b" >&2 ;;
       esac
     fi

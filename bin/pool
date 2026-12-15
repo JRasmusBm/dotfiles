@@ -27,7 +27,8 @@ out of swap and a freed slot goes to the next agent at once.
                        down`), so a session's end leaves it up
   pool touch [SESSION]  renew SESSION's lease
   pool held SESSION [KIND]
-                       exit 0 when SESSION holds a lease (of KIND)
+                       exit 0 when SESSION holds a lease (of KIND;
+                       `shared`: a tunneled stack's, see below)
   pool hook browser    PreToolUse hook, chrome-devtools tools: renew
                        or take a browser lease, else block the call
   pool hook bash       PreToolUse hook, Bash: prefix heavy commands
@@ -92,8 +93,9 @@ the tmux server (another socket dir, no tmux on PATH) drops nothing. jrb's own s
 units at once, never queue and never expire: `dev down` or the end of
 the session frees them. A shared stack (`dev up --tunnel`) serves
 someone else, whose traffic renews nothing: it never expires, and a
-Claude session's end (SessionEnd's `pool release`) leaves it up; only
-`dev down` frees it.
+Claude session's end (SessionEnd's `pool release`) leaves it up, the
+reap keeps it even when its session or stack looks gone; only `dev
+down` frees it: its tunnel is how colleagues reach it.
 
 State: $LOCAL_CONFIG/pool/state.json (flock on .lock). History:
 pool/history.tsv, one row per event: epoch event kind owner units
@@ -461,6 +463,12 @@ class Pool:
                                   expired(o, k))
             elif not full:
                 continue
+            elif h.get('shared'):
+                # A tunnel exists because jrb shares the stack with
+                # colleagues: if it dies, their session breaks.
+                # Freeing it is an outward-facing act, never a
+                # tidy-up's: only `dev down` (release --down) does.
+                continue
             elif session_gone(h['owner']):
                 self.drop(h, 'release', 'session gone')
             elif (h['kind'] == 'stack' and t - h['since'] > GRACE
@@ -807,6 +815,8 @@ def cmd_touch(args):
 def cmd_held(o, kind=None):
     with Pool() as p:
         h = p.lease(o)
+    if kind == 'shared':
+        return 0 if h and h.get('shared') else 1
     return 0 if h and (kind is None or h['kind'] == kind) else 1
 
 
@@ -1464,6 +1474,14 @@ def cmd_test():
     check('shared: an idle shared stack does not expire', t3s() == ['s1'])
     run('s1', 'release', '--quiet', **t3)
     check("shared: a session's release leaves it", t3s() == ['s1'])
+    fake('FAKE_PANES', '\n')
+    check('shared: kept when its stack looks gone', t3s() == ['s1'])
+    fake('FAKE_SESSIONS', 'other\n')
+    check('shared: kept when its session looks gone', t3s() == ['s1'])
+    fake('FAKE_SESSIONS', 's1\n')
+    fake('FAKE_PANES', 'be\n')
+    check('shared: held reads it',
+          run('s1', 'held', 's1', 'shared', **t3).returncode == 0)
     run('s1', 'release', '--quiet', '--down', **t3)
     check('shared: release --down (dev down) frees it', t3s() == [])
 
