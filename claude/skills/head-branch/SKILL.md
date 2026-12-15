@@ -37,8 +37,9 @@ Code alone moves it; no agent routes, lands or restacks for it.
   recorded on the child (`wls land.state:conflict`, its card),
   and its agent gets the note, with the rerere commands, at the start
   of its next turn. Autoland retries it every minute, after the
-  pass's other children land. A restack conflict still pings and
-  tells the child.
+  pass's other children land. A restack conflict tells the child's
+  agent once per conflicting commit. head-status never pings Rasmus:
+  a child that needs him asks him itself.
 - Want units on head now: `wls ... | wd head`. A non-child joins
   head; each is then on head, or its agent is told now to get it
   there. One line per unit.

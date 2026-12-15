@@ -61,8 +61,8 @@ head.
                                  its next turn; it retries every
                                  minute and the note goes once it
                                  lands. A child whose slug names no
-                                 ticket can't land: one ping, and a
-                                 note. State: .landed-<head>.json
+                                 ticket can't land: its agent is told
+                                 once, and a note. State: .landed-<head>.json
                                  (child -> its tip landed, or the
                                  conflict). Its first run on a head
                                  with commits of its own records each
@@ -170,9 +170,10 @@ head.
                                  logged. A conflict on a commit whose
                                  ticket's PR merged drops it: base has
                                  the merged change. Another conflict
-                                 leaves head alone,
-                                 pings on the owning child's row and
-                                 tells its agent; the next minute's
+                                 leaves head alone and tells the
+                                 owning child's agent, once per
+                                 conflicting commit (wt-tell key
+                                 restack:<head>:<sha>); the next minute's
                                  restack replays its rerere resolution.
                                  A commit and its head reverts
                                  (partial ones too) go together when
@@ -1573,28 +1574,14 @@ def line_revert(hpath, old, mine, t, spots, names):
     return tip, done
 
 
-def ping(root, slug, key, what):
-    """A fail ping on the child's row in Rasmus's inbox."""
-    path = os.path.join(root, '.worktrees', slug)
-    env = dict(os.environ, NOTIFY_CLASS='fail', NOTIFY_CTX=slug,
-               NOTIFY_REF=key)
-    env.pop('TMUX_PANE', None)
-    try:
-        subprocess.run(['notify', slug, what], cwd=path, env=env,
-                       capture_output=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-
-
-def flag_child(root, slug, key, what, tell):
-    """A restack that a child's commit stops: a ping on its row, and a
-    tell to its agent, which owns the fix."""
-    ping(root, slug, key, what)
+def tell_child(root, slug, key, tell):
+    """Tell the child's agent, which owns the fix, once per key
+    (wt-tell revives a chat that isn't running). Never a ping."""
     path = os.path.join(root, '.worktrees', slug)
     env = dict(os.environ)
     env.pop('TMUX_PANE', None)
     try:
-        subprocess.run(['wt-tell', path, key, what, tell], cwd=path,
+        subprocess.run(['wt-tell', path, key, '', tell], cwd=path,
                        env=env, capture_output=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         pass
@@ -1745,8 +1732,9 @@ def land(root, repo, head, base, kids):
                 not os.path.isdir(os.path.join(root, '.worktrees', slug)):
             continue
         if rec.get(slug, {}).get('why') != 'no ticket':
-            ping(root, slug, f'land:{head}:{slug}:noticket',
-                 f'can\'t land on {head}: no ticket')
+            tell_child(root, slug, f'land:{head}:{slug}:noticket',
+                       note_text(root, repo, slug, head,
+                                 {'state': 'noticket'}))
             rec[slug] = {'why': 'no ticket', 'bad': ''}
     old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
     if not os.path.exists(fn) and sh('git', '-C', hpath, 'rev-list', '-1',
@@ -2010,10 +1998,8 @@ def restack():
         if bad:
             why = f'waits on {bad["ticket"]} (conflict in {bad["short"]})'
             slug = owner(root, repo, kids, bad)
-            if slug and not read(mark).startswith(f'conflict {old} '):
-                flag_child(root, slug, f'restack:{head}:{bad["sha"][:11]}',
-                           f'head {head} restack conflict in '
-                           f'{bad["short"]}',
+            if slug:
+                tell_child(root, slug, f'restack:{head}:{bad["sha"][:11]}',
                            resolve_msg(head, base, bad,
                                        'head-status restack'))
             write(mark, f'conflict {old} {why}')

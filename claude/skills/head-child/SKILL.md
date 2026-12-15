@@ -38,8 +38,9 @@ keeping only yours (it names the command).
 ## Who you answer to
 
 Rasmus, like any unit: your asks, pings and parks go to his inbox
-and board. There is no head to tell, and a tell to a head is
-refused.
+and board. head-status never pings him about you: a conflict or
+break you can't fix is yours to ask him about. There is no head to
+tell, and a tell to a head is refused.
 
 ## Shipping
 
