@@ -73,10 +73,42 @@ head.
                                  next turn); nothing once it landed
   head-status dim                `wt ls`'s land dim (wt-dim-land):
                                  refs on stdin, `ref TAB json` per
-                                 child: head, state (on, conflict,
-                                 noticket, pending), why, sha, subj,
-                                 files, head_tip. `wls
+                                 child: head, state (on, broken,
+                                 conflict, noticket, pending), why, sha,
+                                 subj, files, head_tip (broken: reason,
+                                 clash, commit, child_tip). `wls
                                  land.state:conflict`
+  head-status broken [-n|--dry-run] [<sel>] [WHY|SYMPTOM...]
+                                 head is broken: pull the child that
+                                 breaks it off head now (the rest
+                                 replayed, head moved, pushed and its
+                                 stack restarted, as a restack does),
+                                 record it broken in .landed-<head>.json
+                                 (WHY, head's tip, its tip) and tell its
+                                 agent once (wt-tell, key
+                                 heads-broken:<day>:<tip>; its note
+                                 queues too). Autoland skips it until
+                                 its tip moves, then lands it again.
+                                 <sel>, a ticket or bare number, names
+                                 it. Without one it is found offline,
+                                 from one `git log -p` of head and the
+                                 tails of the logs `dev ls` lists for
+                                 head's stack: the commit that wrote an
+                                 error's file:line, a name or module one
+                                 child uses and another removes (blamed
+                                 on the user, the remover named as the
+                                 clash), files and identifiers the
+                                 errors name, the SYMPTOM's words
+                                 against titles, subjects and paths,
+                                 and landing since the last move before
+                                 the errors. Acted on only when one
+                                 child scores well clear of the rest;
+                                 else the suspects with their `heads
+                                 broken <ticket> "<why>"`, then a brief
+                                 for an agent, also written to head's
+                                 .jrb/broken-brief.txt (its path
+                                 last). -n: say, change nothing
+  head-status unbroken <sel>     clear it: the next autoland lands it
   head-status restack            when head has in-base commits,
                                  orphans, hook fixes or an owed push:
                                  drop the in-base commits and the
@@ -131,8 +163,8 @@ tip landed, its agent not working, not live yet (no merged PR, not
 PROD REVIEW or TO ANNOUNCE): ticket, PR, time since it moved, its
 board/PR state, what it does. -a adds the other children with a
 landing on head, the reason in brackets: working, moved (its tip
-moved since it landed), conflict, live. Then, when there are any: IN BASE,
-STILL ON HEAD (commits base has, with the restack's state); HOOK
+moved since it landed), broken (pulled off, `heads broken`),
+conflict, live. Then, when there are any: IN BASE, STILL ON HEAD (commits base has, with the restack's state); HOOK
 FIXES ON HEAD; NOT PUSHED while origin's head is behind head's tip.
 
 Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.head (the repo's
@@ -174,6 +206,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -860,6 +893,8 @@ def stale_on(c):
     working, its tip moved since it landed, or it is live already."""
     if c['group'] in LIVE or c['pr'] and c['pr']['state'] == 'MERGED':
         return 'live'
+    if c['landed'].get('broken'):
+        return 'broken'
     if c['status'] == 'working':
         return 'working'
     if not c['landed'].get('on'):
@@ -1285,7 +1320,8 @@ def on_head(path, rec):
     cur = child_tip(path)
     if cur and rec.get('tip') == cur:
         return {'on': True, 'tip': cur}
-    return {'on': False, 'was': bool(rec.get('tip')),
+    return {'on': False, 'was': bool(rec.get('tip') or rec.get('broken')),
+            'broken': bool(rec.get('broken')) and rec.get('bad') == cur,
             'why': rec.get('why') if rec.get('bad') == cur else ''}
 
 
@@ -1381,7 +1417,9 @@ def land(root, repo, head, base, kids):
     for t, slug in live.items():
         path = os.path.join(root, '.worktrees', slug)
         cur = child_tip(path)
-        if not cur or rec.get(slug, {}).get('tip') == cur or git_op(path):
+        r = rec.get(slug, {})
+        if not cur or r.get('tip') == cur or git_op(path) or \
+                r.get('broken') and r.get('bad') == cur:
             continue
         todo.append((sh('git', '-C', hpath, 'log', '-1', '--format=%ct',
                         cur).strip(), t, slug, cur))
@@ -1456,6 +1494,10 @@ def land_state(root, repo, slug, head):
         out['state'] = 'on'
     elif rec.get('why') == 'no ticket':
         out.update(state='noticket', why=f'{slug} names no ticket')
+    elif cur and rec.get('bad') == cur and rec.get('broken'):
+        out.update({k: rec[k] for k in ('why', 'reason', 'clash', 'commit',
+                                         'head_tip', 'since') if k in rec},
+                   state='broken', child_tip=cur)
     elif cur and rec.get('bad') == cur:
         out.update({k: rec[k] for k in ('why', 'sha', 'subj', 'files',
                                          'head_tip', 'since') if k in rec},
@@ -1480,6 +1522,10 @@ def note_text(root, repo, slug, head, st):
                 f'commits can\'t land on head {head} (the restack drops a '
                 'commit no live child\'s ticket names). `wt parent off` '
                 'here if it is not head\'s.')
+    if st['state'] == 'broken':
+        return broken_msg(head, base, st.get('reason') or st['why'],
+                          st.get('clash'), st['child_tip']) + \
+            ' (queued for your next turn)'
     if st['state'] != 'conflict' or 'sha' not in st:
         return ''
     bad = {'sha': st['sha'], 'short': st['sha'][:11], 'subj': st['subj'],
@@ -1514,12 +1560,13 @@ def note(args):
         return
     if chat:
         seen = cache_path(at[1], f'.noted-{at[2]}')
-        key = f'{chat} {st.get("sha") or st["state"]}'
+        key = f'{chat} {st.get("sha") or st.get("child_tip") or st["state"]}'
         if key in read(seen).splitlines():
             return
         with open(seen, 'a') as fh:
             fh.write(key + '\n')
-    print(text)
+    if not os.environ.get('HEAD_STATUS_NOTE_SEEN'):
+        print(text)
 
 
 def dim():
@@ -1785,6 +1832,677 @@ def print_refs(st, tickets, have):
     if bad:
         sys.exit(1)
 
+# --- broken -----------------------------------------------------------
+
+ERR = re.compile(r'\b(?:\w*Error\b|error\b|ERROR\b|TS\d{4}\b)')
+FRAME = re.compile(r'((?:/|\b)[\w.@/-]*\.(?:[cm]?[jt]sx?|vue|py))'
+                   r'(?:\((\d+),\d+\)|:(\d+)(?::\d+)?)')
+NAMES = [re.compile(p) for p in (
+    r'\b([A-Za-z_$][\w$]*) is not defined',
+    r"Cannot find name '([\w$]+)'",
+    r"has no exported member(?: named)? '([\w$]+)'",
+    r"Property '([\w$]+)' does not exist", r"'([\w$]+)' is not exported",
+    r"does not provide an export named '([\w$]+)'",
+    r"\b([A-Za-z_$][\w$]*) is not a function",
+    r"Cannot read propert(?:y|ies) of \w+ \(reading '([\w$]+)'\)")]
+MODULE = re.compile(r"(?:Cannot find module|Can't resolve|Failed to resolve "
+                    r"import|Could not resolve)\s+['\"]([^'\"]+)['\"]")
+QUOTED = re.compile(r"['\"`]([A-Za-z_$][\w$]{2,})['\"`]")
+CAMEL = re.compile(r'\b(?:[a-z$_][\w$]*[A-Z]|[A-Z][a-z0-9]+[A-Z])[\w$]*')
+STAMP = re.compile(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?'
+                   r'(?:Z|[+-]\d\d:?\d\d)?')
+HUNK = re.compile(r'@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@')
+STOP = set('the and for with not but are was its has have this that from '
+           'into when what does doesnt dont cant any all now error '
+           'errors broken broke head page shows'.split())
+TAIL = 256 * 1024
+
+
+def scan(hpath, base):
+    """Head's commits base..HEAD from one `git log -p`: per commit its
+    sha, subject, ticket, time, files, per file its old path and -U0
+    hunks, and its added and removed lines."""
+    out = sh('git', '-C', hpath, 'log', '-p', '-M', '--reverse',
+             '--no-merges', '--no-color', '-U0', '--no-ext-diff',
+             '--format=%x01%H%x1f%ct%x1f%s', f'{base}..HEAD')
+    cs = []
+    for rec in out.split('\x01')[1:]:
+        top, _, body = rec.partition('\n')
+        sha, ct, subj = (top.split('\x1f') + ['', ''])[:3]
+        c = {'sha': sha, 'short': sha[:11], 'at': int(ct or 0),
+             'subj': subj, 'ticket': ticket_of(subj), 'files': [],
+             'fd': {}, 'plus': [], 'minus': [], 'gone': [], 'moved': {}}
+        fd, inh = None, False
+        for ln in body.split('\n'):
+            if ln.startswith('diff --git '):
+                m = re.match(r'diff --git a/(.*) b/(.*)$', ln)
+                old, new = m.groups() if m else ('', '')
+                fd, inh = {'src': old, 'hunks': [], 'new': False}, False
+                c['fd'][new] = fd
+                c['files'].append(new)
+            elif fd is None:
+                continue
+            elif not inh and ln.startswith('rename from '):
+                fd['src'] = ln[12:]
+                c['moved'][ln[12:]] = c['files'][-1]
+            elif not inh and ln.startswith('deleted file mode'):
+                c['gone'].append(c['files'][-1])
+            elif not inh and ln.startswith('new file mode'):
+                fd['new'] = True
+            elif ln.startswith('@@'):
+                m = HUNK.match(ln)
+                if m:
+                    a, b, x, y = m.groups()
+                    fd['hunks'].append((int(a), int(b or 1), int(x),
+                                        int(y or 1)))
+                    inh = True
+            elif inh and ln[:1] == '+':
+                c['plus'].append(ln[1:])
+            elif inh and ln[:1] == '-':
+                c['minus'].append(ln[1:])
+        c['ptext'], c['mtext'] = '\n'.join(c['plus']), '\n'.join(c['minus'])
+        cs.append(c)
+    fold_tickets(cs)
+    return cs
+
+
+def blame_at(cs, f, line):
+    """The head commit that wrote f:line (head's -U0 hunks walked back
+    newest first), None when base has it."""
+    for c in reversed(cs):
+        fd = c['fd'].get(f)
+        if not fd:
+            continue
+        shift = 0
+        for os_, oc, ns, nc in fd['hunks']:
+            if nc and ns <= line < ns + nc:
+                return c
+            if (ns + nc <= line) if nc else (ns < line):
+                shift += nc - oc
+        if fd['new']:
+            return None
+        line, f = line - shift, fd['src']
+    return None
+
+
+def cached_prs(root):
+    """The PR list sync keeps in .prs.json, never asking gh."""
+    try:
+        kept = json.load(open(cache_path(os.path.basename(root),
+                                         '.prs.json')))
+        return kept.get('open', []) + list(kept.get('prs', {}).values())
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def light():
+    """What broken needs, offline: head's commits (scan), its live
+    children with titles from their doc header or a kept PR title, the
+    stack's logs (stack_logs) and head's reflog, read side by side."""
+    root, repo, head, base, kids = locate()
+    hpath = os.path.join(root, '.worktrees', head)
+    branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
+    with cf.ThreadPoolExecutor(3) as ex:
+        sf = ex.submit(scan, hpath, base)
+        lf = ex.submit(stack_logs, hpath)
+        rf = ex.submit(sh, 'git', '-C', hpath, 'log', '-g', '-n', '60',
+                       '--date=unix', '--format=%H%x09%gd%x09%gs',
+                       f'refs/heads/{branch}')
+        cs, logs, reflog = sf.result(), lf.result(), rf.result()
+    allprs = cached_prs(root)
+    bytk = name_tickets(cs, allprs)
+    children, _ = live_children(head, kids, board(repo),
+                                side(repo, 'registry'), bytk)
+    bypr = pr_by_ticket(allprs, set(children.values()))
+    chs = {}
+    for t, slug in children.items():
+        path = os.path.join(root, '.worktrees', slug)
+        mine = bytk.get(t, [])
+        chs[t] = {'ticket': t, 'slug': slug, 'path': path,
+                  'header': doc_header(path)[0], 'pr': bypr.get(t),
+                  'commits': mine, 'subj': mine[-1]['subj'] if mine else ''}
+    return {'root': root, 'repo': repo, 'head': head, 'base': base,
+            'hpath': hpath, 'commits': cs, 'chs': chs, 'branch': branch,
+            'logs': logs, 'moves': head_moves(reflog),
+            'tip': cs[-1]['sha'] if cs else sh(
+                'git', '-C', hpath, 'rev-parse', 'HEAD').strip()}
+
+
+def stack_logs(hpath):
+    """[(tag, the dir it runs in, log path)] of head's running stack,
+    from `dev ls`."""
+    out = []
+    for ln in sh('dev', 'ls', cwd=hpath).splitlines()[1:]:
+        f = ln.split()
+        if len(f) >= 5 and (f[-2] + '/').startswith(hpath.rstrip('/') + '/'):
+            out.append((f[1], f[-2], f[-1]))
+    return out
+
+
+def tail(fn):
+    try:
+        with open(fn, 'rb') as fh:
+            fh.seek(0, 2)
+            n = fh.tell()
+            fh.seek(max(0, n - TAIL))
+            text = fh.read().decode('utf-8', 'replace')
+    except OSError:
+        return ''
+    return text.split('\n', 1)[1] if n > TAIL else text
+
+
+def repo_file(p, hpath, cwd):
+    """A frame's path relative to head's worktree (a dist or build path
+    mapped back to its source), None outside it or in node_modules."""
+    if '/node_modules/' in '/' + p:
+        return None
+    top = hpath.rstrip('/') + '/'
+    if os.path.isabs(p):
+        if not p.startswith(top):
+            return None
+        cands = [p[len(top):]]
+    else:
+        cands = [os.path.normpath(os.path.join(os.path.relpath(cwd, hpath),
+                                               p)), os.path.normpath(p)]
+    for cand in cands:
+        if cand.startswith('..'):
+            continue
+        stem = re.sub(r'\.[cm]?jsx?$', '', re.sub(
+            r'(^|/)(dist|build|lib|out)/', r'\1src/', cand))
+        for v in (cand, stem + '.ts', stem + '.tsx', stem + '.js'):
+            if os.path.isfile(os.path.join(hpath, v)):
+                return v
+    return None
+
+
+def log_errors(text, hpath, cwd, src, since=0):
+    """Errors in one log: {msg, file, line, files, name, module, tokens,
+    at, src}: each error line with what it names missing, the first
+    worktree file:line in it or the frames after it (up to the next
+    error line), every worktree file it names, and the identifiers it
+    quotes. One stamped before `since` (head's last move) is skipped."""
+    lines, out, i = text.splitlines(), [], 0
+    while i < len(lines):
+        if not ERR.search(lines[i]):
+            i += 1
+            continue
+        first = lines[i]
+        same = next((m.group(1) for m in (p.search(first) for p in NAMES)
+                     if m), None)
+        j = i + 1
+        while j < len(lines) and j < i + 30 and (
+                not ERR.search(lines[j]) or same and same in lines[j]):
+            j += 1
+        block = lines[i:j]
+        m = STAMP.search(first)
+        at = iso_ts(m.group(0).replace(' ', 'T')) if m else None
+        i = j
+        if at and at < since:
+            continue
+        e = {'msg': ' '.join(first.strip(' \t",\'{[').split())[:160],
+             'src': src, 'file': None, 'line': None, 'files': [],
+             'name': None, 'module': None, 'tokens': set(), 'at': at}
+        for b in block:
+            for p in NAMES:
+                m = p.search(b)
+                if m and not e['name']:
+                    e['name'] = m.group(1)
+            m = MODULE.search(b)
+            if m and not e['module']:
+                e['module'] = m.group(1)
+            for m in FRAME.finditer(b):
+                f = repo_file(m.group(1), hpath, cwd)
+                if f and f not in e['files']:
+                    e['files'].append(f)
+                    if not e['file']:
+                        e['file'] = f
+                        e['line'] = int(m.group(2) or m.group(3))
+            e['tokens'] |= set(QUOTED.findall(b)) | set(CAMEL.findall(b))
+        e['tokens'] -= {e['name'], 'Error', 'ReferenceError', 'TypeError',
+                        'SyntaxError', 'errorStack', 'anonymous'}
+        out.append(e)
+    return out
+
+
+def dedupe(errs):
+    """One error per (name, module, file, line, or its message); one
+    naming a missing name with no file goes when another names it with
+    one."""
+    seen, out = set(), []
+    located = {e['name'] for e in errs if e['file'] and e['name']}
+    for e in errs:
+        k = (e['name'], e['module'], e['file'], e['line']) \
+            if e['name'] or e['module'] or e['file'] else e['msg']
+        if k not in seen and (e['file'] or e['name'] not in located
+                              or not e['name']):
+            seen.add(k)
+            out.append(e)
+    return out
+
+
+def words_of(c):
+    if 'words' not in c:
+        c['words'] = set(re.findall(r'[\w$]+', c['ptext'] + c['mtext']))
+    return c['words']
+
+
+def defines(x):
+    return re.compile(
+        r'\b(?:const|let|var|function\*?|class|type|interface|enum|def|'
+        rf'async function)\s+{re.escape(x)}\b|^\s*{re.escape(x)}\s*[:=(]|'
+        rf'export\s*\{{[^}}]*\b{re.escape(x)}\b', re.M)
+
+
+def removers(cs, x):
+    """Head commits that removed x's definition or export."""
+    d = defines(x)
+    return [c for c in cs if d.search(c['mtext']) and not d.search(
+        c['ptext'])]
+
+
+def users(cs, x):
+    """Head commits that added a use of x (not its definition)."""
+    w, d = re.compile(rf'(?<![\w$]){re.escape(x)}(?![\w$])'), defines(x)
+    return [c for c in cs if any(w.search(ln) and not d.search(ln)
+                                 for ln in c['plus'])]
+
+
+def module_moves(cs, mod):
+    """(head commits deleting or renaming the file `mod` names, head
+    commits adding an import of it)."""
+    tailp = re.sub(r'^[@~.]*/+', '', re.sub(r'\.[cm]?[jt]sx?$', '', mod))
+    tailp = '/'.join(tailp.split('/')[-2:])
+
+    def hit(f):
+        s = re.sub(r'(/index)?\.[cm]?[jt]sx?$', '', f)
+        return s == tailp or s.endswith('/' + tailp)
+
+    rm = [c for c in cs if any(hit(f) for f in c['gone'])
+          or any(hit(f) for f in c['moved'])]
+    q = re.compile(rf'[\'"]{re.escape(mod)}[\'"]')
+    return rm, [c for c in cs if q.search(c['ptext'])]
+
+
+def symptom_scores(st, symptom):
+    """ticket -> how well the symptom's words match a child: its title
+    2, a commit subject 1.5, a touched path 1, per word (a prefix of
+    one of theirs counts)."""
+    want = {w for w in re.findall(r'[a-z0-9]+', symptom.lower())
+            if len(w) >= 3 and w not in STOP}
+
+    def words(text):
+        return set(re.findall(r'[a-z0-9]+', text.lower()))
+
+    out = {}
+    for t, c in st['chs'].items():
+        parts = [(2, words(what_of(c))),
+                 (1.5, words(' '.join(x['subj'] for x in c['commits']))),
+                 (1, words(' '.join(f for x in c['commits']
+                                    for f in x['files'])))]
+        s = sum(max([wt for wt, ws in parts
+                     if any(v.startswith(w) for v in ws)] or [0])
+                for w in want)
+        if s:
+            out[t] = s
+    return out
+
+
+def head_moves(reflog):
+    """head-status's moves of head in its reflog, newest first."""
+    rows = []
+    for ln in reflog.splitlines():
+        sha, at, why = (ln.split('\t') + ['', ''])[:3]
+        m = re.search(r'@\{(\d+)\}$', at)
+        rows.append((sha, int(m.group(1)) if m else 0, why))
+    return [{'at': at, 'old': nxt[0], 'new': sha,
+             'step': (why[11:].strip(': ').split() or ['move'])[0]}
+            for (sha, at, why), nxt in zip(rows, rows[1:])
+            if why.startswith('head-status')]
+
+
+def recent_moves(st, when):
+    """head's moves since its last one before `when` (at most 5),
+    newest first, each with the tickets it landed: those whose patches
+    differ between the old and new tip."""
+    moves = st['moves']
+    cut_at = next((i for i, m in enumerate(moves) if m['at'] <= when),
+                  len(moves) - 1)
+    moves = moves[:min(cut_at + 1, 5)]
+    with cf.ThreadPoolExecutor(5) as ex:
+        list(ex.map(lambda m: landed_in(st['hpath'], m), moves))
+    return moves
+
+
+def landed_in(hpath, m):
+    """Fill m['landed'] for one move of head."""
+    side_of = {}
+    for ln in sh('git', '-C', hpath, 'log', '--no-merges',
+                 '--left-right', '--format=%m%H%x1f%s',
+                 f'{m["old"]}...{m["new"]}').splitlines():
+        h, _, s = ln.partition('\x1f')
+        side_of[h[1:]] = (h[0], ticket_of(s))
+    text = sh('git', '-C', hpath, 'log', '-p', '--no-merges',
+              '--no-color', '--format=commit %H',
+              f'{m["old"]}...{m["new"]}')
+    by = {}
+    for ln in sh('git', '-C', hpath, 'patch-id', '--stable',
+                 stdin=text).splitlines():
+        pid, h = ln.split()
+        sd, t = side_of.get(h, ('?', None))
+        by.setdefault(t, {'<': [], '>': []}).setdefault(sd, []).append(
+            pid)
+    m['landed'] = [t for t, v in by.items() if t and sorted(v['<'])
+                   != sorted(v['>']) and v['>']]
+
+
+def suspects(st, errs, symptom):
+    """(ranked, moves): every child with a score, highest first, each
+    {ticket, score, commit, evidence: [...], why, clash, how}. Log
+    evidence: the commit that wrote an error's file:line (blame, 10),
+    a name or module one child's commit uses and another's removes
+    (the user 8, the remover 2; one side alone: 6 or 2), a file the
+    error names that it touches (2), an identifier the error quotes in
+    its lines (1, up to 3). Then the symptom's words (symptom_scores)
+    and landing since the last head move before the complaint (1)."""
+    cs, chs = st['commits'], st['chs']
+    acc = {}
+
+    def add(c_or_t, pts, ev, how, why=None, clash=''):
+        t = c_or_t if isinstance(c_or_t, str) else c_or_t['ticket']
+        if t not in chs:
+            return
+        s = acc.setdefault(t, {'ticket': t, 'score': 0, 'evidence': [],
+                               'why': None, 'clash': '', 'how': how,
+                               'commit': (chs[t]['commits'] or
+                                          [{'short': '-'}])[-1]['short'],
+                               'rank': 0})
+        s['score'] += pts
+        if ev not in s['evidence']:
+            s['evidence'].append(ev)
+        if pts > s['rank']:
+            s['rank'], s['how'] = pts, how
+            if not isinstance(c_or_t, str):
+                s['commit'] = c_or_t['short']
+            if why:
+                s['why'] = why
+        if clash and not s['clash']:
+            s['clash'], s['cwhy'] = clash, why
+
+    for e in errs:
+        loc = f'{e["file"]}:{e["line"]}' if e['file'] else ''
+        at = f' at {loc}' if loc else ''
+        x = e['name'] or e['module']
+        if x:
+            rm, use = (removers(cs, x), users(cs, x)) if e['name'] \
+                else module_moves(cs, x)
+            for u in use:
+                other = next((r for r in rm if r['ticket'] != u['ticket']),
+                             None)
+                if other:
+                    clash = f'{other["ticket"]} {other["short"]}'
+                    add(u, 8, f'{e["src"]}: {e["msg"]}; {u["short"]} adds a '
+                        f'use of {x}, {clash} removes it', 'name',
+                        f'{e["msg"]}{at}: {u["short"]} uses {x}, which '
+                        f'{other["ticket"]} ({other["short"]}) removes; '
+                        'adapt the use', clash)
+                    add(other, 2, f'removes {x}, which {u["ticket"]} uses',
+                        'name')
+                elif not rm:
+                    add(u, 2, f'adds a use of {x}', 'name')
+            if rm and not any(r['ticket'] != u['ticket'] for u in use
+                              for r in rm):
+                for r in rm:
+                    add(r, 6, f'{e["src"]}: {e["msg"]}; {r["short"]} '
+                        f'removes {x}', 'name', f'{e["msg"]}{at}: '
+                        f'{r["short"]} removes {x}, still used')
+        if e['file']:
+            c = blame_at(cs, e['file'], e['line'])
+            if c:
+                add(c, 10, f'{e["src"]}: {e["msg"]}{at}, written by '
+                    f'{c["short"]}', 'blame', f'{e["msg"]}{at}, from '
+                    f'{c["short"]} "{cut(c["subj"], 60)}"')
+        for f in e['files']:
+            for t, ch in chs.items():
+                if any(f in x2['files'] for x2 in ch['commits']):
+                    add(t, 2, f'touches {f}', 'file')
+        for tok in sorted(e['tokens'])[:20]:
+            for t, ch in chs.items():
+                if any(tok in words_of(x2) for x2 in ch['commits']):
+                    s = acc.get(t, {})
+                    if sum(ev.startswith('mentions ')
+                           for ev in s.get('evidence', [])) < 3:
+                        add(t, 1, f'mentions {tok}', 'token')
+    for t, sc in (symptom_scores(st, symptom) if symptom else {}).items():
+        add(t, sc, f'"{symptom}" matches it ({sc:g})', 'symptom', symptom)
+    when = min([e['at'] for e in errs if e['at']] or [NOW])
+    moves = recent_moves(st, when)
+    for m in moves:
+        for t in m['landed']:
+            add(t, 1, f'landed {datetime.fromtimestamp(m["at"]):%m-%d %H:%M}'
+                f' ({m["step"]})', 'recent')
+    ranked = sorted(acc.values(), key=lambda s: -s['score'])
+    for s in ranked:
+        s['why'] = s.get('cwhy') or s['why'] or symptom or (
+            f'{errs[0]["msg"]}' if errs else 'broke head after it landed')
+        if symptom and s['how'] != 'symptom':
+            s['why'] = f'{symptom}: {s["why"]}'
+    return ranked, moves
+
+
+def clear(ranked):
+    """The one suspect well clear of the rest, else None."""
+    if not ranked or ranked[0]['score'] < 4:
+        return None
+    if len(ranked) > 1 and ranked[0]['score'] < 2 * ranked[1]['score']:
+        return None
+    return ranked[0]
+
+
+def broken_msg(head, base, why, clash, tip):
+    return (f'heads broken: head {head} broke with your branch on it: {why}.'
+            + (f' It clashes with {clash}.' if clash else '')
+            + f' Code pulled your commits off head (your tip {tip[:11]}), '
+            'so head runs again. Fix it on your own branch, off '
+            f'{base}: never on head. Your tip moving retries the landing '
+            'within a minute.')
+
+
+def pull_off(st, t, why, clash='', commit=''):
+    """Record the child broken and take its commits off head now: the
+    rest replayed, head moved (compare-and-swap), reset, pushed with
+    lease and its stack restarted (move_head), the child told."""
+    hpath, head, base = st['hpath'], st['head'], st['base']
+    branch, slug = st['branch'], st['chs'][t]['slug']
+    if not branch:
+        sys.exit(f'heads broken: head {head} is on no branch')
+    b = busy(hpath)
+    if b:
+        sys.exit(f'heads broken: head {head} has {b}; run it again once '
+                 'it is clean')
+    path = st['chs'][t]['path']
+    cur = child_tip(path)
+    with head_lock(st['repo'], head, 120) as got:
+        if not got:
+            sys.exit('heads broken: another head-status run holds head\'s '
+                     'lock; run it again')
+        old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+        hc = log_of(hpath, f'{base}..{old}')
+        first = next((i for i, c in enumerate(hc) if c['ticket'] == t), None)
+        done = f'{t} had no commits on head'
+        if first is not None:
+            onto = sh('git', '-C', hpath, 'rev-parse',
+                      f'{hc[first]["sha"]}^').strip()
+            rest = [c for c in hc[first:] if c['ticket'] != t]
+            new, bad = replay(hpath, onto, rest, rerere=True)
+            if bad:
+                sys.exit(f'heads broken: without {t}, {bad["short"]} '
+                         f'"{bad["subj"]}" conflicts; head left as is')
+            note = move_head(hpath, branch, old, new, 'head-status broken')
+            if note is None:
+                sys.exit('heads broken: head moved meanwhile; run it again')
+            done = (f'pulled {len(hc) - first - len(rest)} commits of {t} '
+                    f'off head{note}')
+        rec = landings(st['repo'], head)
+        rec[slug] = {'tip': None, 'bad': cur, 'broken': True,
+                     'why': f'broken: {why}', 'reason': why, 'clash': clash,
+                     'commit': commit, 'head_tip': old, 'since': int(NOW)}
+        write(cache_path(st['repo'], f'.landed-{head}.json'),
+              json.dumps(rec))
+    print(f'{t}: {done}')
+    env = dict(os.environ, CLAUDE_MSG_FROM='heads broken (jrb)',
+               HEAD_STATUS_NOTE_SEEN='1')
+    env.pop('TMUX_PANE', None)
+    try:
+        p = subprocess.run(
+            ['wt-tell', path, f'heads-broken:{time.strftime("%F")}:'
+             f'{cur[:11]}', '', broken_msg(head, base, why, clash, cur)],
+            cwd=path, env=env, capture_output=True, text=True, timeout=120,
+            stdin=subprocess.DEVNULL)
+        said = [ln for ln in (p.stdout + p.stderr).splitlines() if ln]
+        print(f'{t}: {said[-1] if said else "told"}')
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f'{t}: not told: {e}')
+
+
+def brief(st, symptom, logs, errs, ranked, moves):
+    """A paste-ready brief for an agent to find the child that breaks
+    head: printed, written to head's .jrb/broken-brief.txt, its path
+    last."""
+    import textwrap
+    out = []
+
+    def say(text='', ind=''):
+        out.extend(textwrap.wrap(text, 80, initial_indent=ind,
+                                 subsequent_indent=ind + '  ',
+                                 break_on_hyphens=False) or [''])
+
+    say(f'Head {st["head"]} is broken. Find which child breaks it.')
+    say(f'Worktree {st["hpath"]}, tip {st["tip"][:11]}, base {st["base"]}.')
+    if symptom:
+        say(f'Symptom: {symptom}')
+    say()
+    say('Checked:')
+    if not logs:
+        say('no head stack running (dev up): no logs to read', '  ')
+    for tag, _, log in logs:
+        mine = [e for e in errs if e['src'] == tag]
+        say(f'{log}: ' + (f'{len(mine)} errors' if mine else 'no errors'),
+            '  ')
+        for e in mine[:2]:
+            say(e['msg'] + (f' at {e["file"]}:{e["line"]}' if e['file']
+                            else ''), '    ')
+    say()
+    say('Suspects, most likely first:')
+    for s in ranked[:5]:
+        c = st['chs'][s['ticket']]
+        say(f'{s["ticket"]} score {s["score"]:g}: '
+            + '; '.join(s['evidence'][:3]), '  ')
+        say('commits: ' + ', '.join(x['short'] for x in c['commits'][-6:]),
+            '    ')
+        files = sorted({f for x in c['commits'] for f in x['files']})
+        say(f'files: {", ".join(files[:4])}'
+            + (f' (+{len(files) - 4})' if len(files) > 4 else ''), '    ')
+        say(f'heads broken {s["ticket"]} {shlex.quote(s["why"])}', '    ')
+    if not ranked:
+        say('none found', '  ')
+    say()
+    say('Head moves since the last good point, newest first:')
+    for m in moves:
+        say(f'{datetime.fromtimestamp(m["at"]):%m-%d %H:%M} {m["step"]} '
+            f'{m["old"][:9]}→{m["new"][:9]}: '
+            f'{", ".join(m["landed"]) or "nothing landed"}', '  ')
+    if not moves:
+        say('none recorded', '  ')
+    say()
+    say('Task: find which child breaks head (its log, the browser, its '
+        'commits against the others\'), then run `heads broken <ticket> '
+        '"<why>"` in head\'s worktree. That pulls it off head and tells '
+        'its agent. Never fix it on head: the fix goes on the child\'s '
+        'branch.')
+    text = '\n'.join(out[:60]) + '\n'
+    fn = os.path.join(st['hpath'], '.jrb', 'broken-brief.txt')
+    write(fn, text)
+    sys.stdout.write(text)
+    print(fn)
+
+
+def broken(args):
+    """`head-status broken` (see the header)."""
+    dry = bool({'-n', '--dry-run'} & set(args))
+    args = [a for a in args if a not in ('-n', '--dry-run')]
+    sel = args[0] if args and (re.fullmatch(r'\d+', args[0]) or
+                               TICKET.fullmatch(args[0].upper())) else None
+    text = ' '.join(args[1:] if sel else args).strip()
+    st = light()
+    logs = st['logs']
+    last = st['moves'][0]['at'] if st['moves'] else 0
+    errs = dedupe([e for tag, cwd, log in logs
+                   for e in log_errors(tail(log), st['hpath'], cwd, tag,
+                                       last)])
+    ranked, moves = suspects(st, errs, text if not sel else '')
+    if sel:
+        t = pick(st, sel)
+        s = next((x for x in ranked if x['ticket'] == t), None)
+        why = text or (s and s['how'] in ('blame', 'name') and s['why']) \
+            or '; '.join(e['msg'] for e in errs[:2]) \
+            or 'broke head (no error in its dev logs)'
+        if dry:
+            print(f'would pull {t} off head: {why}')
+            return
+        pull_off(st, t, why, s['clash'] if s else '',
+                 s['commit'] if s else '')
+        return
+    for s in ranked[:8]:
+        print(cut(f'{s["ticket"]} {s["score"]:g} {s["commit"]} '
+                  f'({s["how"]}): {"; ".join(s["evidence"][:2])}'))
+    top = clear(ranked)
+    if top and not dry:
+        print(f'blamed {top["ticket"]}: {top["why"]}')
+        pull_off(st, top['ticket'], top['why'], top['clash'], top['commit'])
+        return
+    if top:
+        print(f'would pull {top["ticket"]} off head: heads broken '
+              f'{top["ticket"]} {shlex.quote(top["why"])}')
+        return
+    if ranked:
+        print()
+    brief(st, text, logs, errs, ranked, moves)
+
+
+def pick(st, sel):
+    """The live child a ticket or bare number names."""
+    if re.fullmatch(r'\d+', sel):
+        m = [t for t in st['chs'] if tnum(t) == int(sel)]
+        if len(m) != 1:
+            sys.exit(f'heads: {sel}: ' + (f'ambiguous: {", ".join(m)}'
+                                          if m else 'no live child'))
+        return m[0]
+    t = sel.upper()
+    if t not in st['chs']:
+        sys.exit(f'heads: {t}: no live child on head')
+    return t
+
+
+def unbroken(args):
+    """`head-status unbroken <sel>`: clear a child's broken mark, so the
+    next autoland lands it."""
+    if not args:
+        sys.exit('usage: head-status unbroken <ticket|number>')
+    st = light()
+    t = pick(st, args[0])
+    slug = st['chs'][t]['slug']
+    with head_lock(st['repo'], st['head'], 120) as got:
+        if not got:
+            sys.exit('heads unbroken: head\'s lock is held; run it again')
+        rec = landings(st['repo'], st['head'])
+        if not rec.get(slug, {}).get('broken'):
+            print(f'{t}: not marked broken')
+            return
+        rec[slug] = {'tip': None}
+        write(cache_path(st['repo'], f'.landed-{st["head"]}.json'),
+              json.dumps(rec))
+    print(f'{t}: unbroken, lands at the next autoland')
+
 
 def main():
     args = [a for a in sys.argv[1:] if a != '.']
@@ -1805,6 +2523,12 @@ def main():
         return
     if args == ['dim']:
         dim()
+        return
+    if args[:1] == ['broken']:
+        broken(args[1:])
+        return
+    if args[:1] == ['unbroken']:
+        unbroken(args[1:])
         return
     full, refs = '--full' in args, '--refs' in args
     every = bool({'-a', '--all'} & set(args))
