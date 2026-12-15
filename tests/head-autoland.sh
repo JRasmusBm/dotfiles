@@ -52,7 +52,7 @@ printf '#!/bin/sh\ntest "$1" = head-check || exit 1\n' > "$_r/.jrb/wt-hook"
 chmod +x "$_r/.jrb/wt-hook"
 trust-digest "$_r/.jrb/wt-hook" >> "$HOME/..dev.digests"
 printf '.jrb\n' >> "$_r/.git/info/exclude"
-export HEAD_STATUS_GATE_WAIT=1
+export HEAD_STATUS_GATE_WAIT=1 HEAD_STATUS_CHECK_FG=1
 printf 'one\ntwo\nthree\n' > "$_r/a.txt"
 git -C "$_r" add a.txt
 git -C "$_r" commit -q -m init

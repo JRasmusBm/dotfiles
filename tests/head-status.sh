@@ -34,7 +34,7 @@ printf '#!/bin/sh\ntest "$1" = head-check || exit 1\n' > "$_r/.jrb/wt-hook"
 chmod +x "$_r/.jrb/wt-hook"
 trust-digest "$_r/.jrb/wt-hook" >> "$HOME/..dev.digests"
 printf '.jrb\n' >> "$_r/.git/info/exclude"
-export HEAD_STATUS_GATE_WAIT=1
+export HEAD_STATUS_GATE_WAIT=1 HEAD_STATUS_CHECK_FG=1
 git -C "$_r" remote add origin git@github.com:me/app.git
 git -C "$_r" commit -q --allow-empty -m init
 git -C "$_r" update-ref refs/remotes/origin/main main
@@ -381,37 +381,25 @@ check 'a dirty head is left alone, and says why' \
    grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: skipped \
 (uncommitted changes)" "$_t/dirty"'
 git -C "$_h" checkout -q f.txt
+_x="$(git -C "$_h" log --format=%H --grep=XYZ-3 -1)"
 head-status restack --auto
 head-status restack --auto
 head-status --view > "$_t/told" 2>&1
-check 'a conflict leaves head and pings nobody' \
-  'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
-   test -z "$(git -C "$_h" status --porcelain -uno)" &&
-   test ! -s "$FAKE/notify"'
-check 'it tells the child, which owns the fix, once per commit' \
-  'test "$(grep -c "|restack:" "$FAKE/tell")" = 1 &&
-   grep -q "^$_r/.worktrees/xyz-3-key|restack:abc-1-head:[0-9a-f]*||" \
-     "$FAKE/tell" && grep -q "(g.txt).*rerere.enabled=true rebase" \
-     "$FAKE/tell" &&
-   grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: waits on \
-XYZ-3 (conflict in [0-9a-f]*)" "$_t/told"'
-
-_x="$(git -C "$_h" log --format=%H --grep=XYZ-3 -1)"
-git -C "$_r" worktree add -q --detach "$_t/scratch" origin/main
-git -C "$_t/scratch" -c rerere.enabled=true cherry-pick "$_x" \
-  > /dev/null 2>&1
-echo 'const otherKey = "both, resolved";' > "$_t/scratch/g.txt"
-git -C "$_t/scratch" add g.txt
-git -C "$_t/scratch" -c rerere.enabled=true commit -q --no-edit \
-  > /dev/null 2>&1
-git -C "$_r" worktree remove --force "$_t/scratch"
-head-status restack --auto
-check 'its resolution, recorded by rerere, replays head' \
+check 'a conflict parks its child: head moves onto base without it' \
   'test "$(git -C "$_h" merge-base HEAD origin/main)" = \
      "$(git -C "$_r" rev-parse main)" &&
-   test "$(cat "$_h/g.txt")" = "const otherKey = \"both, resolved\";" &&
-   ! subjs | grep -q "ready to ship" &&
-   ! git -C "$_r" worktree list | grep -q head-restack-'
+   ! subjs | grep -q "XYZ-3\|ready to ship" &&
+   git -C "$_r" rev-parse -q --verify "refs/restack/abc-1-head/$_x" \
+     > /dev/null &&
+   test -z "$(git -C "$_h" status --porcelain -uno)" &&
+   test ! -s "$FAKE/notify"'
+check 'the child is told a work order once: rebase with rerere, push' \
+  'test "$(grep -c "|park:abc-1-head:xyz-3-key:" "$FAKE/tell")" = 1 &&
+   grep "|park:abc-1-head:xyz-3-key:" "$FAKE/tell" |
+     grep "rerere.enabled=true rebase origin/main" |
+     grep -q "your push is the answer" &&
+   grep -q "^OFF HEAD: XYZ-3 since [0-9:]*, told [0-9:]*, not moved: conflict on origin/main" \
+     "$_t/told"'
 
 _mb="$(git -C "$_h" merge-base HEAD origin/main)"
 git -C "$_r" commit -q --allow-empty -m 'chore: base moves on'

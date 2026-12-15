@@ -80,7 +80,8 @@ head.
   head-status dim                `wt ls`'s land dim (wt-dim-land):
                                  refs on stdin, `ref TAB json` per
                                  child: head, state (on, broken,
-                                 conflict, noload, noticket, pending),
+                                 conflict, noload, noticket, parked,
+                                 pending),
                                  why, sha, subj, files, head_tip
                                  (broken: reason, clash, commit,
                                  child_tip; noload: load, the errors,
@@ -89,8 +90,9 @@ head.
   head-status broken [-n|--dry-run] [WHY...]
                                  head is broken by its last restack:
                                  undo it, as the load check after a
-                                 hand restack does when the restack
-                                 adds errors (Load gate, below): head
+                                 check after a restack does when it
+                                 adds errors nobody owns (Load check,
+                                 below): head
                                  reset to refs/restack/<head>/before,
                                  pushed, its stack restarted, and
                                  .landed-<head>.json put back as it
@@ -156,11 +158,11 @@ head.
                                  rest in memory onto base's tip; with
                                  head on it and nothing to drop, says
                                  so; waits for autoland, then moves
-                                 head at once and runs the load gate
-                                 after it, detached (Load gate, below).
-                                 --auto (sync's): no fetch, no
-                                 wait, the load gate before head
-                                 moves, only when head has in-base
+                                 head at once and checks it after,
+                                 parking the children whose commits
+                                 conflict or add errors (Load check,
+                                 below). --auto (sync's): no fetch,
+                                 no wait, only when head has in-base
                                  commits, orphans, hook fixes or an
                                  owed push, onto the merge-base when
                                  only orphans go. Either way a
@@ -211,45 +213,42 @@ head.
                                  3 when it does not load, 2 when the
                                  check itself fails.
 
-Load gate: before autoland or `restack --auto` moves head, the repo's
-`jrb-hook <head> head-check <tree>` runs on the candidate, checked out
-in head's own gate worktree (<cache>/.gate-<head>/tree, kept between
-runs so an incremental check rechecks only what changed; never head's
-worktree). It prints one error per line, `<file>...: <message>`, exit
-0 clean, 3 errors. It fails closed: anything else (no hook, an
-untrusted one, one without head-check: exit 1, no output; another
-exit, 30 min) fails the check and head holds; a repo with no check
-answers exit 0 from its hook. The check runs detached (`head-status
-gate-run SHA`, one at a time per head, its outcome stamped in
-.gate-<head>/log), so a slow one never holds up sync, nor another
-repo's head: head holds until it answers, at most one per pass.
-Until then autoland pins the child tips that check is for
-(.autoland-pin-<head>.json): a child's newer commit lands on the pass
-after, so a check slower than children commit still moves head.
-HEAD_STATUS_GATE_WAIT=1 runs it in the foreground, as `check` does. A
-failure is retried 10 min on (one that took under 30 s: next pass).
-Head moves only when the candidate adds no error (line numbers aside)
-to the tip it replaces; results cached per commit. Autoland then lands
-the pass's children again one at a time, keeping each that loads; one
-that breaks head is left out as `noload` (its card, `wls
-land.state:noload`, a note to its agent at its next turn), retried
-when its tip or head moves. A `restack --auto` that does not load
-leaves head alone. A hand restack checks after instead: head moves at
-once, then `head-status restack-check OLD NEW` runs detached and waits
-for the check of the restacked tip against the one it replaced (autoland
-holds meanwhile: the check holds the gate). It adds errors: the restack
-is undone as `broken` with no ticket does it, retried for 30 min while
-head is busy or locked, marked `reverted`. A check that fails or runs
-past 30 min says nothing about the code: head stays moved, marked
-`unchecked`. Either restack that does not load tells the agent of each
-live child whose ticket has a kept commit touching an error's file,
-once per tip. A held autoland or restack (a conflict, a result that
-does not load, a check that fails or still runs) pings nobody: the
-overview's HEAD HELD line says why, naming any ticket with no live
-child, whose commits are head's own; its RESTACK line says how the
-check after a hand restack went (checking, unchecked, reverted, or
-not reverted and why). Sync's log (launchd's) stamps each line with
-the time.
+Load check: autoland and restack (hand or --auto) move head first and
+check after; nothing holds head waiting on a check. A restack's
+conflict in a child's commit parks that child (below) and the restack
+goes on without its ticket; one in a commit with no live child holds
+head (HEAD HELD). Once head moved, `head-status restack-check OLD NEW
+[--autoland SLUG...]` runs detached (HEAD_STATUS_CHECK_FG=1: as the
+moving process exits) and runs the repo's `jrb-hook <head> head-check
+<tree>` on the new tip, checked out in head's own gate worktree
+(<cache>/.gate-<head>/tree, kept between runs so an incremental check
+rechecks only what changed; never head's worktree). It prints one
+error per line, `<file>...: <message>`, exit 0 clean, 3 errors;
+anything else (no hook, an untrusted one, one without head-check: exit
+1; another exit, 30 min) says nothing about the code: head stays
+moved, marked `unchecked`. One check runs per head at a time (stamped
+in .gate-<head>/log); autoland waits for it, a queue, not a hold. Errors
+the move adds (line numbers aside) to the tip it replaced go to their
+children: an error in a file a live child's kept commit touches, or
+quoting a type or name whose declaration such a commit changed, else
+in a file importing a module one changed, is that child's. Each such
+child is parked: head replayed without its ticket's commits (kept
+under refs/restack/<head>/), checked again, and moved when it loads,
+compare-and-swap against any move meanwhile. A parked child is
+`parked` in .landed-<head> (land dim, OFF HEAD in the overview, a note
+at its agent's next turn) and told once per error set or conflict
+(wt-tell, which revives its chat) a work order: rebase on base with
+rerere, fix these errors, run the tests, push; its push is the
+answer: autoland lands its moved tip as any other (and parks it
+again if it still breaks head). Unmoved after HEAD_STATUS_RETELL
+seconds (900), it is told once more. Errors no live child owns: an
+autoland's landing is moved back (its children `noload`, retried
+when their tip moves), a restack undone as `broken` with no ticket
+does it, marked `reverted`. HEAD_STATUS_GATE_WAIT=1 runs a check in
+the foreground, as `check` does. Nothing pings: the overview's
+RESTACK and AUTOLAND lines say how the check after a move went
+(checking, unchecked, reverted or kept, and why), OFF HEAD who left
+head. Sync's log (launchd's) stamps each line with the time.
 
 Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
@@ -273,10 +272,10 @@ PROD REVIEW or TO ANNOUNCE): ticket, PR, time since it moved, its
 board/PR state, what it does. -a adds the other children with a
 landing on head, the reason in brackets: working, moved (its tip
 moved since it landed), broken (pulled off, `heads broken`),
-conflict, live. Then, when there are any: HEAD HELD (the restack
-holds head: a conflict, a result that does not load; or autoland or
-restack wait on a load check that fails or still runs); RESTACK (the
-check after a hand restack); IN BASE, STILL
+conflict, live. Then, when there are any: HEAD HELD (a restack
+conflict no live child owns); RESTACK and AUTOLAND (the check after
+the move); OFF HEAD (parked children: since, why, told, moved); IN
+BASE, STILL
 ON HEAD (commits base has, with the restack's state); HOOK FIXES ON
 HEAD; NOT PUSHED while origin's head is behind head's tip.
 
@@ -312,9 +311,12 @@ errors go to sync's stderr (the launchd job's log), each line
 `head-status children <head>: ...`.
 """
 
+import atexit
 import concurrent.futures as cf
 import contextlib
 import fcntl
+import functools
+import hashlib
 import io
 import json
 import os
@@ -1107,9 +1109,22 @@ def overview(st, every=False):
     if mark[0] in ('checking', 'unchecked', 'kept') or \
             mark[0] == 'reverted' and mark[1:2] == [st['tip']]:
         print(cut(f'RESTACK {mark[0].upper()}: {mark[2]}'))
+    for c in sorted(st['chs'].values(), key=lambda c: c['ticket']):
+        p = c['landed'].get('parked')
+        if p:
+            print(cut(f'OFF HEAD: {c["ticket"]} since '
+                      f'{hhmm(p.get("since") or NOW)}, told '
+                      + (f'{hhmm(p["told"])}' if p.get('told') else 'not yet')
+                      + (' (again)' if p.get('retold') else '')
+                      + (', not moved' if c['landed'].get('why')
+                         else ', moved: autoland lands it')
+                      + f': {p["why"]}'))
     amark = st['amark'].split(' ', 2)
     if amark[0] == 'held' and amark[1:2] == [st['tip']]:
         print(cut(f'HEAD HELD: autoland {amark[2]}'))
+    if amark[0] in ('checking', 'unchecked', 'kept') or \
+            amark[0] == 'reverted' and amark[1:2] == [st['tip']]:
+        print(cut(f'AUTOLAND {amark[0].upper()}: {amark[2]}'))
     if st['inbase']:
         print(cut(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
                   f'restack: {why}'))
@@ -1755,6 +1770,7 @@ def on_head(path, rec):
     return {'on': False, 'was': bool(rec.get('tip') or rec.get('broken')),
             'broken': bool(rec.get('broken')) and rec.get('bad') == cur,
             'noload': bool(rec.get('noload')) and rec.get('bad') == cur,
+            'parked': rec if rec.get('parked') else None,
             'why': rec.get('why') if rec.get('bad') == cur else ''}
 
 
@@ -1818,31 +1834,6 @@ def land_one(hpath, base, tip, t, cur):
     return (new, None) if not mbad else (None, bad)
 
 
-def pinned(hpath, fn, old):
-    """The child tips autoland pinned for a load check that has not
-    answered yet ({slug: tip}), else None. A check takes longer than
-    children go between commits: a candidate rebuilt from their
-    current tips each pass would never be the one a finished check
-    answered for, and head would never move. Pinned while head is at
-    old and each tip still exists; dropped once the check answers
-    (a failed check too: the next candidate takes current tips), so
-    newer tips land on the pass after."""
-    try:
-        p = json.loads(read(fn) or 'null') or {}
-    except ValueError:
-        p = {}
-    tips = p.get('tips')
-    if p.get('old') != old or not isinstance(tips, dict) or not tips or \
-            subprocess.run(['git', '-C', hpath, 'cat-file', '--batch-check'],
-                           input=''.join(f'{t}^{{commit}}\n'
-                                         for t in tips.values()),
-                           capture_output=True, text=True
-                           ).stdout.count(' commit ') != len(tips):
-        rm(fn)
-        return None
-    return tips
-
-
 def autoland():
     """Land each live child whose branch moved: its commits replace
     head's for its ticket, all in one move of head (see the header).
@@ -1858,7 +1849,7 @@ def autoland():
 def land(root, repo, head, base, kids):
     hpath = os.path.join(root, '.worktrees', head)
     branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
-    if not branch or busy(hpath):
+    if not branch or busy(hpath) or checking(repo, head):
         return
     fn = cache_path(repo, f'.landed-{head}.json')
     was = landings(repo, head)
@@ -1876,6 +1867,7 @@ def land(root, repo, head, base, kids):
                        note_text(root, repo, slug, head,
                                  {'state': 'noticket'}))
             rec[slug] = {'why': 'no ticket', 'bad': ''}
+    follow_up(root, head, base, rec, live.values())
     old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
     if not os.path.exists(fn) and sh('git', '-C', hpath, 'rev-list', '-1',
                                      f'{base}..{old}').strip():
@@ -1884,27 +1876,22 @@ def land(root, repo, head, base, kids):
                                                        slug))}
         write(fn, json.dumps(rec))
         return
-    pfn = cache_path(repo, f'.autoland-pin-{head}.json')
-    pin = pinned(hpath, pfn, old)
     todo = []
     for t, slug in live.items():
         path = os.path.join(root, '.worktrees', slug)
-        if pin is not None and slug not in pin:
-            continue
-        cur = pin[slug] if pin is not None else child_tip(path)
+        cur = child_tip(path)
         r = rec.get(slug, {})
-        if not cur or r.get('tip') == cur or \
-                pin is None and git_op(path) or \
+        if not cur or r.get('tip') == cur or git_op(path) or \
                 r.get('broken') and r.get('bad') == cur or \
+                r.get('parked') and r.get('bad') == cur or \
                 r.get('noload') and r.get('bad') == cur and \
                 r.get('head_tip') == old:
             continue
         todo.append((sh('git', '-C', hpath, 'log', '-1', '--format=%ct',
                         cur).strip(), t, slug, cur))
-    tip, moved, bads, held = old, [], {}, False
+    tip, moved, bads = old, [], {}
     amark = cache_path(repo, f'.autoland-{head}')
     todo.sort()
-    todo_all = list(todo)
     while todo:
         left = []
         for item in todo:
@@ -1922,34 +1909,16 @@ def land(root, repo, head, base, kids):
         if len(left) == len(todo):
             break
         todo = left
-    if tip != old:
-        ok, errs = gate(repo, head, hpath, old, tip)
-        try:
-            if ok is None:
-                raise GateDown(errs[0])
-            if not ok:
-                tip, moved = sift(repo, head, base, hpath, old, moved, rec,
-                                  was, {s: t for t, s in live.items()})
-        except GateDown as e:
-            hold(amark, 'autoland', head, old, str(e))
-            if GATE_PENDING.match(str(e)):
-                write(pfn, json.dumps({'old': old, 'tips': {
-                    slug: cur for _, _, slug, cur in todo_all}}))
-                held = True
-            for slug in moved:
-                rec[slug] = was.get(slug, {})
-            tip, moved = old, []
-        else:
-            rm(amark)
-        for r in rec.values():
-            if r.get('noload'):
-                r['head_tip'] = tip
-    else:
-        rm(amark)
-    if tip == old and not held:
-        rm(pfn)
     for slug, (cur, bad) in bads.items():
         r = rec.get(slug, {})
+        if r.get('parked'):
+            rec[slug] = park_rec(r, cur, {
+                'why': f'conflict on {base} in {bad["short"]} '
+                       f'"{cut(bad["subj"], 60)}": '
+                       f'{" ".join(bad.get("files") or [])}',
+                'conflict': {k: bad.get(k) for k in
+                             ('sha', 'short', 'subj', 'files')}}, base)
+            continue
         rec[slug] = {'tip': r.get('tip'), 'bad': cur,
                      'why': f'conflict in {bad["short"]} '
                             f'"{cut(bad["subj"], 60)}": '
@@ -1968,9 +1937,16 @@ def land(root, repo, head, base, kids):
             for slug in moved:
                 rec[slug] = was.get(slug, {})
         else:
-            rm(pfn)
             print(f'head-status autoland {head}: landed '
                   f'{" ".join(moved)}{note}', file=sys.stderr)
+            write(amark, f'checking {tip} landed {" ".join(moved)} '
+                  f'{old[:9]} → {tip[:9]}{note}; load check after it since '
+                  f'{hhmm(time.time())}; errors it adds park their '
+                  'children')
+            check_after(hpath, old, tip, moved)
+    for slug, r in rec.items():
+        if r.get('parked') and 'told' not in r:
+            tell_park(root, head, base, slug, r)
     if rec != was:
         write(fn, json.dumps(rec))
 
@@ -2002,6 +1978,11 @@ def land_state(root, repo, slug, head):
         out['state'] = 'on'
     elif rec.get('why') == 'no ticket':
         out.update(state='noticket', why=f'{slug} names no ticket')
+    elif cur and rec.get('bad') == cur and rec.get('parked'):
+        out.update({k: rec[k] for k in ('why', 'load', 'files', 'conflict',
+                                         'since', 'told', 'retold')
+                    if k in rec},
+                   state='parked', child_tip=cur)
     elif cur and rec.get('bad') == cur and rec.get('broken'):
         out.update({k: rec[k] for k in ('why', 'reason', 'clash', 'commit',
                                          'head_tip', 'since', 'off', 'stuck')
@@ -2040,6 +2021,8 @@ def note_text(root, repo, slug, head, st):
                           st.get('clash'), st['child_tip'], st.get('off'),
                           st.get('stuck', '')) + \
             ' (queued for your next turn)'
+    if st['state'] == 'parked':
+        return park_msg(head, base, st) + ' (queued for your next turn)'
     if st['state'] == 'noload':
         return noload_msg(head, base, repo, st.get('load') or [st['why']],
                           'head-status autoland (queued for your next '
@@ -2133,8 +2116,8 @@ def restack(auto):
     """Fetch base, drop head's in-base commits and orphans, replay the
     rest onto base's tip, when nobody is mid-change on head, waiting
     for autoland's lock, then move head and check it after (detached
-    restack-check). auto (sync's): no fetch, no wait, the load gate
-    before head moves, only when there is something to drop or fold,
+    restack-check). auto (sync's): no fetch, no wait, only when
+    there is something to drop or fold,
     and onto the merge-base when only orphans go. Writes the outcome
     to the .restack-<head> mark the overview reads (by hand: printed
     too); a drop of orphans logs one line to stderr."""
@@ -2173,7 +2156,7 @@ def restack(auto):
         return say(f'on {base}\'s tip ({tip[:9]}), nothing to drop',
                    False)
     again = 'retries every minute' if auto else 'run it again'
-    why = busy(hpath)
+    why = busy(hpath) or auto and checking(repo, head)
     if why:
         return say(f'skipped ({why}), {again}')
     with head_lock(repo, head, 0 if auto else UP_WAIT) as got:
@@ -2194,8 +2177,18 @@ def restack(auto):
             keep, new, bad, swapped = take_branches(
                 root, hpath, base, onto, keep, bad,
                 lambda b: owner(root, repo, kids, b))
+        parked = {}
+        new, keep, bad, _ = shed(root, repo, head, base, kids, hpath, old,
+                                 onto, keep, new, bad, merged, parked, False)
+        swapped = [t for t in swapped
+                   if t not in {p['ticket'] for p in parked.values()}]
+        if bad:
+            t = bad['ticket'] or 'a commit with no ticket'
+            return say(f'conflict {old} waits on {t} (conflict in '
+                       f'{bad["short"]}), no live child of its ticket to '
+                       'park')
         squashed, groups = [], 0
-        for c, rs in [] if bad else undo_groups(keep):
+        for c, rs in undo_groups(keep):
             out = {c['sha']} | {r['sha'] for r in rs}
             trial = [x for x in keep if x['sha'] not in out]
             tnew, tbad = replay(hpath, onto, trial)
@@ -2203,30 +2196,10 @@ def restack(auto):
                 keep, new = trial, tnew
                 squashed += [c, *rs]
                 groups += 1
-        if bad:
-            why = f'waits on {bad["ticket"]} (conflict in {bad["short"]})'
-            slug = owner(root, repo, kids, bad)
-            if slug:
-                tell_child(root, slug, f'restack:{head}:{bad["sha"][:11]}',
-                           resolve_msg(
-                               head, base, bad, 'head-status restack',
-                               None if auto else
-                               'then `head-status restack` replays head '
-                               f'onto {base} with it (a run by hand: '
-                               'nothing reruns it for you)'))
-            return say(f'conflict {old} {why}')
-        ok, errs = gate(repo, head, hpath, old, new) if auto else (True, [])
-        if ok is None:
-            hold(mark, 'restack', head, old, errs[0])
-            return say(read(mark), False)
-        if not ok:
-            if not read(mark).startswith(f'noload {old} '):
-                write(mark, f'noload {old} result does not load: '
-                      + noload_told(root, repo, head, base, kids, hpath,
-                                    old, keep, errs))
-            return say(read(mark), False)
+        off = {p['ticket'] for p in parked.values()}
         dropped = [c for c in commits if c['sha'] in orph
-                   or c['ticket'] in swapped] + squashed
+                   or c['ticket'] in swapped
+                   or c['ticket'] in off and not c['inbase']] + squashed
         ns = f'refs/restack/{head}'
         for c in dropped:
             sh('git', '-C', hpath, 'update-ref', f'{ns}/{c["sha"]}',
@@ -2238,6 +2211,8 @@ def restack(auto):
                   f'{" ".join(c["short"] for c in dropped)} ({ns}/)',
                   file=sys.stderr)
         if note is not None:
+            if parked:
+                park(root, repo, head, base, parked)
             n = sum(bool(c.get('fold')) for c in keep)
             gone = {c['sha'] for c in commits
                     if c['ticket'] not in swapped} - \
@@ -2249,17 +2224,13 @@ def restack(auto):
                        if groups else '')
                     + (f', head\'s {" ".join(swapped)} taken from its '
                        'branch (head\'s built on a dropped orphan)'
-                       if swapped else '') + f'{note}')
-            write(mark, done)
-            if not auto:
-                write(mark, f'checking {new} {done}; load check after it '
-                      f'since {hhmm(time.time())}, reverts head if it adds '
-                      'errors')
-                subprocess.Popen(
-                    [sys.executable, os.path.abspath(__file__),
-                     'restack-check', old, new], cwd=hpath,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, start_new_session=True)
+                       if swapped else '')
+                    + (f', off head till they push: {parked_names(parked)} '
+                       '(told)' if parked else '') + f'{note}')
+            write(mark, f'checking {new} {done}; load check after it '
+                  f'since {hhmm(time.time())}; errors it adds park '
+                  'their children')
+            check_after(hpath, old, new)
             say(read(mark).removeprefix(f'checking {new} '), False)
         else:
             say('head moved meanwhile; run it again', False)
@@ -2355,7 +2326,6 @@ def move_head(hpath, branch, old, new, why, wait=False):
 
 GATE_TIMEOUT = 1800
 GATE_RETRY = 600
-GATE_PENDING = re.compile(r'load check of \S+ (started|running|waits) ')
 LINE_COL = re.compile(r'\(\d+,\d+\)|:\d+:\d+|:\d+(?=:)')
 
 
@@ -2400,7 +2370,7 @@ def gate_errors(repo, head, hpath, sha):
             if not got:
                 raise GateDown('load check failed: the gate worktree '
                                f'stayed busy {GATE_TIMEOUT // 60} min')
-            return run_gate(repo, head, hpath, sha)
+            return logged_gate(repo, head, hpath, sha)
     with gate_lock(repo, head, 0) as got:
         if got:
             subprocess.Popen(
@@ -2499,31 +2469,41 @@ def gate_run(args):
     gate's log (rotated to log.old past 1 MB)."""
     root, repo, head, base, _ = locate()
     hpath = os.path.join(root, '.worktrees', head)
-    d = gate_dir(repo, head)
     sha = args[0]
-    key = gate_key(hpath, sha)
     with gate_lock(repo, head, 0) as got:
-        if not got or os.path.exists(os.path.join(d, 'errors', key)):
+        if not got or os.path.exists(os.path.join(
+                gate_dir(repo, head), 'errors', gate_key(hpath, sha))):
             return
-        run = os.path.join(d, 'running')
-        write(run, json.dumps({'sha': sha, 'tree': key,
-                               'since': int(time.time()),
-                               'pid': os.getpid()}))
-        fn = os.path.join(d, 'log')
-        if os.path.exists(fn) and os.path.getsize(fn) > 1 << 20:
-            os.replace(fn, f'{fn}.old')
-        with open(fn, 'a') as log:
-            out = Stamped(log)
-            print(f'{head} {sha[:11]}: check started', file=out)
-            try:
-                errs = run_gate(repo, head, hpath, sha)
-                print(f'{head} {sha[:11]}: '
-                      + (f'{len(errs)} errors' if errs else 'clean'),
-                      file=out)
-            except GateDown as e:
-                print(f'{head} {sha[:11]}: {e}', file=out)
-            finally:
-                os.remove(run)
+        try:
+            logged_gate(repo, head, hpath, sha)
+        except GateDown:
+            pass
+
+
+def logged_gate(repo, head, hpath, sha):
+    """run_gate, the gate lock held, its start and outcome stamped in
+    the gate's log (rotated to log.old past 1 MB)."""
+    d = gate_dir(repo, head)
+    run = os.path.join(d, 'running')
+    write(run, json.dumps({'sha': sha, 'tree': gate_key(hpath, sha),
+                           'since': int(time.time()),
+                           'pid': os.getpid()}))
+    fn = os.path.join(d, 'log')
+    if os.path.exists(fn) and os.path.getsize(fn) > 1 << 20:
+        os.replace(fn, f'{fn}.old')
+    with open(fn, 'a') as log:
+        out = Stamped(log)
+        print(f'{head} {sha[:11]}: check started', file=out)
+        try:
+            errs = run_gate(repo, head, hpath, sha)
+            print(f'{head} {sha[:11]}: '
+                  + (f'{len(errs)} errors' if errs else 'clean'), file=out)
+            return errs
+        except GateDown as e:
+            print(f'{head} {sha[:11]}: {e}', file=out)
+            raise
+        finally:
+            os.remove(run)
 
 
 def gate(repo, head, hpath, old, new):
@@ -2548,44 +2528,6 @@ def gate_files(errs):
                    for m in [re.match(r'([^\s(:]+)', ln)] if m})
 
 
-def hold(mark, step, head, old, why):
-    """The gate holds head (its check failed or still runs): the step's
-    mark says why, for the overview's HEAD HELD line; logged when that
-    changes; never a ping."""
-    if read(mark) != f'held {old} {why}':
-        print(f'head-status {step} {head}: {why}; head held',
-              file=sys.stderr)
-        write(mark, f'held {old} {why}')
-
-
-def sift(repo, head, base, hpath, old, moved, rec, was, tickets):
-    """The children autoland just moved, landed again one at a time
-    from old, each kept only when head still loads with it; one that
-    breaks it is recorded noload in rec. (tip, kept)."""
-    tip, kept = old, []
-    for slug in moved:
-        cur = rec[slug]['tip']
-        new, bad = land_one(hpath, base, tip, tickets[slug], cur)
-        if bad or not new:
-            rec[slug] = was.get(slug, {})
-            continue
-        ok, errs = gate(repo, head, hpath, tip, new)
-        if ok is None:
-            raise GateDown(errs[0])
-        if ok:
-            tip = new
-            kept.append(slug)
-            continue
-        r = was.get(slug, {})
-        rec[slug] = {'tip': r.get('tip'), 'bad': cur, 'noload': True,
-                     'why': f'head does not load with it: '
-                            f'{cut(errs[0], 120)}',
-                     'load': errs[:20], 'files': gate_files(errs),
-                     'since': r.get('since') if r.get('bad') == cur
-                     else int(NOW)}
-    return tip, kept
-
-
 def noload_msg(head, base, repo, errs, what):
     return (f'{what}: head {head} does not load with it ({repo}\'s '
             'head-check, run before head moves; head stays as it was): '
@@ -2596,47 +2538,257 @@ def noload_msg(head, base, repo, errs, what):
             'it. Autoland retries when your tip or head moves.')
 
 
-def blame_noload(root, repo, head, base, kids, hpath, old, keep, errs):
-    """A restack whose result does not load: the agent of each live
-    child whose ticket has a kept commit touching an error's file is
-    told; never a ping. A ticket with no live child has no agent: its
-    commits are head's own, named in the mark for the overview's HEAD
-    HELD line. (told, ownerless)"""
-    files = set(gate_files(errs))
-    touched = {}
+RETELL = float(os.environ.get('HEAD_STATUS_RETELL') or 900)
+
+
+def errs_key(lines):
+    """A key for a set of errors, line numbers aside."""
+    return hashlib.sha1('\n'.join(sorted(
+        {LINE_COL.sub('', ln) for ln in lines})).encode()).hexdigest()[:10]
+
+
+def own_errors(repo, head, hpath, onto, sha):
+    """sha's head-check errors that onto (base's tip) has not, line
+    numbers aside; GateDown while either check fails or runs."""
+    was = {LINE_COL.sub('', ln)
+           for ln in gate_errors(repo, head, hpath, onto)}
+    return [ln for ln in gate_errors(repo, head, hpath, sha)
+            if LINE_COL.sub('', ln) not in was]
+
+
+def declared(hpath, shas):
+    """sha -> the text of the declarations its changes sit in: per
+    hunk of `git log -W` (each change shown in its whole enclosing
+    function or type), the context above its first change, and the
+    changed lines."""
+    out, cur, head_ = {}, None, True
+    for ln in sh('git', '-C', hpath, 'log', '-p', '-W', '--no-color',
+                 '--no-ext-diff', '--no-walk=unsorted', '--stdin',
+                 '--format=\x01%H', stdin='\n'.join(shas)).splitlines():
+        if ln.startswith('\x01'):
+            cur = out.setdefault(ln[1:], [])
+        elif cur is None or ln.startswith(('---', '+++', 'diff ')):
+            continue
+        elif ln.startswith('@@'):
+            head_ = True
+        elif ln[:1] in '+-':
+            head_ = False
+            cur.append(ln[1:])
+        elif head_:
+            cur.append(ln[1:])
+    return {k: '\n'.join(v) for k, v in out.items()}
+
+
+def imports_of(hpath, sha, f):
+    """The module paths (with a /) f imports at sha."""
+    text = sh('git', '-C', hpath, 'show', f'{sha}:{f}')
+    return [m for m in re.findall(
+        r"""(?:\bfrom\s+|\brequire\(\s*|\bimport\(\s*|^\s*import\s+)"""
+        r"""['"]([^'"]+)['"]""", text, re.M) if '/' in m]
+
+
+def module_hit(f, spec, at):
+    """Whether path f is the module spec names in a file at path at."""
+    if spec.startswith('.'):
+        spec = os.path.normpath(os.path.join(os.path.dirname(at), spec))
+    tail = '/'.join(re.sub(r'\.[cm]?[jt]sx?$', '', re.sub(
+        r'^[@~.]*/+', '', spec)).split('/')[-2:])
+    s = re.sub(r'(/index)?\.[cm]?[jt]sx?$', '', f)
+    return s == tail or s.endswith('/' + tail)
+
+
+def attribute(root, repo, kids, hpath, new, keep, errs):
+    """Whose kept commits keep new from loading, per error line: the
+    tickets with a commit touching its file or changing the
+    declaration of a type or name it quotes (one child's type change
+    breaking another's file names both), else with one touching a file
+    its file imports. ({slug: (ticket, its lines)}, [(line, tickets
+    with no live child)]): a line no live child's ticket explains is
+    unowned."""
+    shas = [c['sha'] for c in keep]
+    touched, decl, imp = {}, None, {}
     for blk in sh('git', '-C', hpath, 'log', '--no-walk=unsorted',
-                  '--format=%x01%H', '--name-only',
-                  *[c['sha'] for c in keep]).split('\x01')[1:]:
+                  '--format=%x01%H', '--name-only', '--stdin',
+                  stdin='\n'.join(shas)).split('\x01')[1:] if shas else []:
         sha, *fs = blk.split()
         touched[sha] = set(fs)
-    hit = {}
-    for c in keep:
-        if touched.get(c['sha'], set()) & files:
-            hit.setdefault(c['ticket'] or '', []).append(c['short'])
-    key = f'restack:{head}:noload:{old[:11]}'
-    told, lone = [], []
-    for t, shas in sorted(hit.items()):
-        slug = t and owner(root, repo, kids, {'ticket': t})
-        if not slug:
-            lone.append(f'{t or "no ticket"} ({" ".join(shas)})')
+    owned, lone = {}, []
+    for ln in errs:
+        f = (gate_files([ln]) or [''])[0]
+        ts = {c['ticket'] for c in keep if f in touched.get(c['sha'], ())}
+        names = [x for x in QUOTED.findall(ln) if CAMEL.fullmatch(x)]
+        if names and shas:
+            decl = declared(hpath, shas) if decl is None else decl
+            for x in names:
+                d = defines(x)
+                ts |= {c['ticket'] for c in keep
+                       if d.search(decl.get(c['sha'], ''))}
+        if not ts and f:
+            if f not in imp:
+                imp[f] = imports_of(hpath, new, f)
+            ts = {c['ticket'] for c in keep
+                  if any(module_hit(g, m, f) for m in imp[f]
+                         for g in touched.get(c['sha'], ()))}
+        slugs = {t: owner(root, repo, kids, {'ticket': t}) for t in ts if t}
+        for t in sorted(t for t in slugs if slugs[t]):
+            owned.setdefault(slugs[t], (t, []))[1].append(ln)
+        if not any(slugs.values()):
+            lone.append((ln, sorted(t or 'no ticket' for t in ts)))
+    return owned, lone
+
+
+def drop_ticket(keep, t):
+    return [c for c in keep if (c.get('as') or c['ticket']) != t]
+
+
+def shed(root, repo, head, base, kids, hpath, old, onto, keep, new, bad,
+         merged, parked, check):
+    """keep (replayed onto onto as new, bad) with each live child that
+    keeps head off base's tip parked, its ticket's commits left out and
+    the rest replayed again: one whose commit conflicts, and, with
+    check, each attribute names for the errors the result has and onto
+    has not, when it adds errors to old (the load gate). A commit of a
+    merged ticket that conflicts is dropped. parked gets slug -> {ticket,
+    why, load, conflict}. (new, keep, bad: a conflict no live child
+    owns, else None, unowned: None, or when the gate still fails with
+    nobody left to park ([added errors], [own errors], lone)); GateDown
+    while a check fails or runs."""
+    while True:
+        while bad:
+            t = bad.get('as') or bad['ticket']
+            if t in merged:
+                keep = [c for c in keep if c['sha'] != bad['sha']]
+            else:
+                slug = owner(root, repo, kids, {'ticket': t})
+                if not slug:
+                    return new, keep, bad, None
+                fs = ' '.join(bad.get('files') or [])
+                parked[slug] = {
+                    'ticket': t, 'load': [],
+                    'why': f'conflict on {base} in {bad["short"]} '
+                           f'"{cut(bad["subj"], 60)}": {fs}',
+                    'conflict': {k: bad.get(k) for k in
+                                 ('sha', 'short', 'subj', 'files')}}
+                keep = drop_ticket(keep, t)
+            new, bad = replay(hpath, onto, keep, rerere=True)
+        if not check:
+            return new, keep, None, None
+        ok, errs = gate(repo, head, hpath, old, new)
+        if ok is None:
+            raise GateDown(errs[0])
+        if ok:
+            return new, keep, None, None
+        mine = own_errors(repo, head, hpath, onto, new)
+        owned, lone = attribute(root, repo, kids, hpath, new, keep, mine)
+        if not owned:
+            return new, keep, None, (errs, mine, lone)
+        for slug, (t, lines) in owned.items():
+            parked[slug] = {'ticket': t, 'load': lines[:20],
+                            'why': f'does not load on {base}: '
+                                   f'{cut(lines[0], 100)}'}
+            keep = drop_ticket(keep, t)
+        new, bad = replay(hpath, onto, keep, rerere=True)
+
+
+def unowned_why(unowned):
+    """A gate that still fails with nobody to park, as the mark's
+    words."""
+    errs, mine, lone = unowned
+    if not mine:
+        return (f'{cut(errs[0], 80)}; base has these errors too '
+                f'({len(errs)}): nobody to park')
+    names = sorted({t for _, ts in lone for t in ts})
+    return (f'{cut(mine[0], 80)}; unowned: {len(mine)} errors in '
+            f'{" ".join(gate_files(mine)[:4])}'
+            + (f'; head\'s own, no live child: {", ".join(names)}'
+               if names else '; no head commit explains them'))
+
+
+def park_msg(head, base, r):
+    """A parked child's work order."""
+    if r.get('conflict'):
+        c = r['conflict']
+        fix = (f'resolve the conflict of your {c["short"]} "{c["subj"]}" '
+               f'in {" ".join(c.get("files") or [])} as you rebase (rerere '
+               'records it, so head replays it the same way)')
+    else:
+        fix = ('fix these errors of the repo\'s head-check on your branch: '
+               + '; '.join(cut(e, 200) for e in r.get('load') or []))
+    return (f'head-status: your commits are off head {head}: {r["why"]}. '
+            'Head moved on to base\'s tip without them; nothing waits on '
+            f'you but your own work. Work order: 1. `git fetch && git -c '
+            f'rerere.enabled=true rebase {base}`. 2. {fix}. 3. Run the '
+            'tests of the files you touched. 4. Push (`git push '
+            '--force-with-lease` before the ship word). Nobody reads a '
+            'reply: your push is the answer. Autoland lands your new tip on '
+            'head within a minute and checks it loads; one that still does '
+            'not keeps you off head and you are told what is left.')
+
+
+def tell_park(root, head, base, slug, r, again=False):
+    """Tell a parked child its work order, once per error set (or
+    conflict): r gets the tip it had and when."""
+    key = r.get('key') or errs_key(r.get('load') or [r['why']])
+    r['key'] = key
+    r['told'] = int(NOW)
+    r['told_tip'] = child_tip(os.path.join(root, '.worktrees', slug))
+    tell_child(root, slug, f'park:{head}:{slug}:{key}'
+               + (':again' if again else ''), park_msg(head, base, r))
+
+
+def park_rec(prev, cur, p, base):
+    """A .landed record for a child parked off head at its tip cur."""
+    r = {'parked': True, 'bad': cur, 'why': p['why'],
+         'load': p.get('load') or [], 'base': base,
+         'files': gate_files(p.get('load') or [])
+         or (p.get('conflict') or {}).get('files') or [],
+         'since': prev.get('since') if prev.get('parked') else int(NOW)}
+    if p.get('conflict'):
+        r['conflict'] = p['conflict']
+        r['key'] = p['conflict']['sha'][:11]
+    else:
+        r['key'] = errs_key(r['load'])
+    if prev.get('parked') and prev.get('key') == r['key']:
+        for k in ('told', 'told_tip', 'retold'):
+            if k in prev:
+                r[k] = prev[k]
+    return r
+
+
+def park(root, repo, head, base, parked):
+    """Record each parked child off head in .landed-<head>.json at the
+    tip head had of it (its tip now, if none), so autoland lands it
+    again once its branch moves past that, and tell it its work order.
+    The caller holds head's lock."""
+    rec = landings(repo, head)
+    for slug, p in parked.items():
+        prev = rec.get(slug) or {}
+        cur = prev.get('tip') or child_tip(
+            os.path.join(root, '.worktrees', slug))
+        rec[slug] = r = park_rec(prev, cur, p, base)
+        if 'told' not in r:
+            tell_park(root, head, base, slug, r)
+    write(cache_path(repo, f'.landed-{head}.json'), json.dumps(rec))
+
+
+def follow_up(root, head, base, rec, live):
+    """A parked child whose tip has not moved RETELL seconds after its
+    tell is told once more (wt-tell revives a chat that is not
+    running)."""
+    for slug in live:
+        r = rec.get(slug) or {}
+        if not r.get('parked') or r.get('retold') or 'told' not in r:
             continue
-        tell_child(root, slug, key,
-                   noload_msg(head, base, repo, errs,
-                              f'head-status restack (your commits '
-                              f'{" ".join(shas)} touch the errors\' '
-                              'files)'))
-        told.append(t)
-    return told, lone
+        cur = child_tip(os.path.join(root, '.worktrees', slug))
+        if cur and cur == r.get('told_tip') and \
+                NOW - r['told'] >= RETELL:
+            rec[slug] = r = dict(r)
+            tell_park(root, head, base, slug, r, again=True)
+            r['retold'] = int(NOW)
 
 
-def noload_told(root, repo, head, base, kids, hpath, old, keep, errs):
-    """blame_noload, as the restack mark's words: the first error, who
-    was told, the tickets with no live child."""
-    told, lone = blame_noload(root, repo, head, base, kids, hpath, old,
-                              keep, errs)
-    return (cut(errs[0], 80) + (f'; {" ".join(told)} told' if told else '')
-            + (f'; head\'s own, no live child: {", ".join(lone)}'
-               if lone else ''))
+def parked_names(parked):
+    return ' '.join(sorted(p['ticket'] for p in parked.values()))
 
 
 UNDO_WAIT = float(os.environ.get('HEAD_STATUS_UNDO_WAIT') or 1800)
@@ -2662,7 +2814,8 @@ def since_restack(hpath, branch, new):
     for ln in sh('git', '-C', hpath, 'log', '-g', '-n', '500',
                  '--format=%H%x1f%gs', f'refs/heads/{branch}').splitlines():
         sha, _, why = ln.partition('\x1f')
-        if sha == new and why == 'head-status restack':
+        if sha == new and why in ('head-status restack',
+                                  'head-status autoland'):
             return ''
         if not why.startswith(('head-status autoland',
                                'head-status: fold')):
@@ -2713,56 +2866,191 @@ def undo_restack(repo, head, hpath, branch, why, new=None, dry=False):
                     f'then land again{note}')
 
 
+def shed_after(root, repo, head, base, kids, hpath, branch, old, new,
+               mb):
+    """A hand restack to new that adds errors to old: head's commits
+    since mb (autoland's landings since too) replayed onto mb with each
+    live child that keeps it from loading parked (shed), and head moved
+    there as the restack, retried for UNDO_WAIT while head is busy or
+    moves. (state, what, unowned, bad): 'parked' (head moved; what
+    names who and how), 'loads' (head loads now: nothing to do),
+    'unchecked' (a check failed: what), else 'undo' with shed's
+    unowned errors or ownerless conflict."""
+    stop = time.time() + UNDO_WAIT
+    while True:
+        cur = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+        keep, parked = log_of(hpath, f'{mb}..{cur}'), {}
+        n, bad = replay(hpath, mb, keep, rerere=True)
+        try:
+            n, keep, bad, left = shed(root, repo, head, base, kids, hpath,
+                                      old, mb, keep, n, bad, set(), parked,
+                                      True)
+        except GateDown as e:
+            return 'unchecked', str(e), None, None
+        if bad or left:
+            return 'undo', '', left, bad
+        if not parked:
+            return 'loads', '', None, None
+        with head_lock(repo, head, UP_WAIT) as got:
+            if got and not busy(hpath) and not since_restack(
+                    hpath, branch, new) and sh(
+                        'git', '-C', hpath, 'rev-parse',
+                        'HEAD').strip() == cur:
+                note = move_head(hpath, branch, cur, n,
+                                 'head-status restack')
+                if note is not None:
+                    snap = json.loads(read(before_path(repo, head)) or '{}')
+                    snap['new'] = n
+                    write(before_path(repo, head), json.dumps(snap))
+                    park(root, repo, head, base, parked)
+                    for c in log_of(hpath, f'{mb}..{cur}'):
+                        if c['ticket'] in {p['ticket']
+                                           for p in parked.values()}:
+                            sh('git', '-C', hpath, 'update-ref',
+                               f'refs/restack/{head}/{c["sha"]}', c['sha'])
+                    return 'parked', (
+                        f'off head till they push: {parked_names(parked)} '
+                        f'(told), head {cur[:9]} → {n[:9]}{note}'), \
+                        None, None
+            if since_restack(hpath, branch, new) or time.time() >= stop:
+                return 'undo', '', None, None
+        time.sleep(min(30, UNDO_WAIT))
+
+
+def check_lock(repo, head, wait):
+    """Held by the load check after a move of head (restack-check) while
+    it runs."""
+    return flock_at(cache_path(repo, f'.check-{head}'), wait)
+
+
+def checking(repo, head):
+    """'the load check after head's last move runs' while one does,
+    else ''."""
+    with check_lock(repo, head, 0) as got:
+        return '' if got else 'the load check after head\'s last move runs'
+
+
+def check_after(hpath, old, new, landed=()):
+    """The load check of head moved old → new, detached
+    (restack-check; HEAD_STATUS_CHECK_FG: run as this process exits,
+    head's lock released); landed: the children autoland moved it
+    with."""
+    (functools.partial(atexit.register, subprocess.run)
+     if os.environ.get('HEAD_STATUS_CHECK_FG') else subprocess.Popen)(
+        [sys.executable, os.path.abspath(__file__), 'restack-check', old,
+         new, *(['--autoland', *landed] if landed else [])], cwd=hpath,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def restack_check(args):
-    """`head-status restack-check OLD NEW`, detached by a hand restack
-    that moved head OLD → NEW: the load gate of NEW against OLD, waited
-    for. NEW adds errors: the restack undone (undo_restack, retried for
-    UNDO_WAIT while head is busy or locked), the children whose kept
-    commits touch an error's file told; a check that fails: head
-    stays. The .restack-<head> mark says which, unless another restack
-    or an undo by hand wrote it meanwhile."""
+    """`head-status restack-check OLD NEW [--autoland SLUG...]`, detached
+    by each move of head (a restack, by hand or the sync's, or autoland
+    landing SLUGs) OLD → NEW, one at a time (check_lock): the load gate
+    of NEW against OLD, waited for. NEW adds errors: head replayed again
+    without the children they come from, parked and told (shed_after),
+    so head stays on base's tip with every child that loads. Errors
+    nobody owns: a restack undone (undo_restack), autoland's landing
+    taken back with its children recorded noload (unland), each retried
+    for UNDO_WAIT while head is busy or locked. A check that fails or
+    times out: head stays. The .restack-<head> (autoland:
+    .autoland-<head>) mark says which, unless another move or an undo
+    by hand wrote it meanwhile."""
     os.environ['HEAD_STATUS_GATE_WAIT'] = '1'
     root, repo, head, base, kids = locate()
     hpath = os.path.join(root, '.worktrees', head)
     branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
-    old, new = args
-    mark = cache_path(repo, f'.restack-{head}')
+    old, new, landed = args[0], args[1], args[3:]
+    step = 'autoland' if args[2:3] == ['--autoland'] else 'restack'
+    mark = cache_path(repo, f'.{step}-{head}')
     mine = read(mark)
     done = mine.rpartition('; load check after it')[0].removeprefix(
         f'checking {new} ') if mine.startswith(f'checking {new} ') else \
-        f'restacked {old[:9]} → {new[:9]}'
+        f'{"landed" if step == "autoland" else "restacked"} ' \
+        f'{old[:9]} → {new[:9]}'
     end = f'unchecked {new} {done}; load check failed: head stays'
-    try:
-        ok, errs = gate(repo, head, hpath, old, new)
-        if ok:
-            end = f'{done}; loads'
-            return
-        if ok is None:
-            end = f'unchecked {new} {done}; {errs[0]}; head stays, ' \
-                '`head-status broken` undoes it'
-            return
-        why = f'it adds errors: {cut(errs[0], 80)}'
-        stop = time.time() + UNDO_WAIT
-        while True:
-            with head_lock(repo, head, UP_WAIT) as got:
-                state, what = undo_restack(repo, head, hpath, branch, why,
-                                           new) if got else \
-                    ('retry', 'autoland holds the lock')
-            if state != 'retry' or time.time() >= stop:
-                break
-            time.sleep(min(30, UNDO_WAIT))
-        mb = sh('git', '-C', hpath, 'merge-base', base, new).strip()
-        told = noload_told(root, repo, head, base, kids, hpath, old,
-                           log_of(hpath, f'{mb}..{new}'), errs)
-        end = f'reverted {old} restack {old[:9]} → {new[:9]} added ' \
-            f'errors: {told}; {what}' if state == 'done' else \
-            f'kept {new} {done}; it adds errors: {told}; not reverted: ' \
-            f'{what}'
-    finally:
-        if read(mark) == mine:
-            write(mark, end)
-            print(f'head-status restack {head}: {end.split(" ", 2)[2]}',
-                  file=sys.stderr)
+    with check_lock(repo, head, GATE_TIMEOUT) as got:
+        try:
+            if got:
+                end = after_check(root, repo, head, base, kids, hpath,
+                                  branch, old, new, landed, step, done)
+            else:
+                end = f'unchecked {new} {done}; an earlier load check ' \
+                    'still runs: head stays'
+        except Exception as e:
+            end = f'unchecked {new} {done}; load check failed ' \
+                f'({type(e).__name__}: {cut(str(e), 120)}): head stays'
+            raise
+        finally:
+            if read(mark) == mine:
+                write(mark, end)
+                print(f'head-status {step} {head}: '
+                      f'{end.split(" ", 2)[-1]}', file=sys.stderr)
+
+
+def after_check(root, repo, head, base, kids, hpath, branch, old, new,
+                landed, step, done):
+    """restack-check's work: the mark it ends with."""
+    ok, errs = gate(repo, head, hpath, old, new)
+    if ok:
+        return f'{done}; loads'
+    if ok is None:
+        return f'unchecked {new} {done}; {errs[0]}; head stays' + (
+            ', `head-status broken` undoes it' if step == 'restack' else '')
+    mb = sh('git', '-C', hpath, 'merge-base', base, new).strip()
+    state, what, left, bad = shed_after(root, repo, head, base, kids,
+                                        hpath, branch, old, new, mb)
+    if state == 'parked':
+        return f'{done}; it added errors: {what}'
+    if state == 'loads':
+        return f'{done}; loads'
+    if state == 'unchecked':
+        return f'unchecked {new} {done}; {what}; head stays'
+    why = unowned_why(left) if left else \
+        f'conflict in {bad["short"]}, no live child of ' \
+        f'{bad["ticket"] or "its ticket"} to park' if bad else \
+        f'{cut(errs[0], 80)}'
+    stop = time.time() + UNDO_WAIT
+    while True:
+        with head_lock(repo, head, UP_WAIT) as got:
+            state, what = ('retry', 'autoland holds the lock') if not got \
+                else unland(repo, head, hpath, branch, old, new, landed,
+                            errs, why) if step == 'autoland' \
+                else undo_restack(repo, head, hpath, branch, why, new)
+        if state != 'retry' or time.time() >= stop:
+            break
+        time.sleep(min(30, UNDO_WAIT))
+    return f'reverted {old} {done} added errors nobody owns: {why}; ' \
+        f'{what}' if state == 'done' else \
+        f'kept {new} {done}; it adds errors nobody owns: {why}; not ' \
+        f'reverted: {what}'
+
+
+def unland(repo, head, hpath, branch, old, new, landed, errs, why):
+    """Autoland's landing old → new taken back (head still at new): each
+    child it landed recorded noload at its tip, so autoland lands it
+    again only once it moves. The caller holds head's
+    lock. (state, what) as undo_restack's."""
+    if busy(hpath):
+        return 'retry', f'{busy(hpath)} on head'
+    if sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip() != new:
+        return 'refused', f'head moved on from {new[:9]}'
+    note = move_head(hpath, branch, new, old,
+                     f'head-status unland ({cut(why, 60)})')
+    if note is None:
+        return 'retry', 'head moved meanwhile'
+    rec = landings(repo, head)
+    for slug in landed:
+        r = rec.get(slug) or {}
+        cur = r.get('tip')
+        rec[slug] = {'bad': cur, 'noload': True,
+                     'why': f'head does not load with it: {cut(why, 120)}',
+                     'load': errs[:20], 'files': gate_files(errs),
+                     'head_tip': old, 'since': int(NOW)}
+    write(cache_path(repo, f'.landed-{head}.json'), json.dumps(rec))
+    return 'done', (f'head reset {new[:9]} → {old[:9]}, '
+                    f'{" ".join(landed)} off head till they or head move'
+                    f'{note}')
 
 
 def check(args):
@@ -3768,7 +4056,7 @@ def main():
     if args[:1] == ['check']:
         check(args[1:])
         return
-    if args[:1] == ['restack-check'] and len(args) == 3:
+    if args[:1] == ['restack-check'] and len(args) >= 3:
         restack_check(args[1:])
         return
     if args[:1] == ['gate-run'] and len(args) == 2:

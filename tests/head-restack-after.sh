@@ -3,10 +3,11 @@
 # tests/head-restack-after.sh [BIN] — a hand `head-status restack`
 # moves head onto base's tip at once, keeping the old tip as
 # refs/restack/<head>/before and the landings as they were, and checks
-# it after, detached: a result that adds errors puts head back (the
-# landings too, so autoland lands those children again) and tells the
-# child whose commit touches an error's file; a check that fails says
-# nothing about the code, so head stays moved. `head-status broken`
+# it after, detached: errors it adds in a file a child's commit touches
+# park that child (head replayed without it, the child told), even
+# with autoland landing on head meanwhile; errors nobody owns put head
+# back (the landings too, so autoland lands those children again); a
+# check that fails says nothing about the code, so head stays moved. `head-status broken`
 # with no ticket undoes the last restack by hand, refused when more
 # than autoland moved head since. Temp repo with a bare origin, HOME
 # and LOCAL_CONFIG; notify, wt-tell and gh faked; the hook a trusted
@@ -161,20 +162,41 @@ git -C "$_h" update-ref -m 'head-status autoland' \
 git -C "$_h" reset -q --hard "$_t2"
 rm -f "$FAKE/hang"
 settled
-check 'its check finds added errors: head back to before' \
-  'test "$(tip)" = "$_old" && test -f "$_h/base.txt"'
-check 'even with autoland landing on it meanwhile' \
-  'git -C "$_h" log -g -n 1 --format=%gs feat/me/abc-1-head |
+check 'its check parks the child whose commit touches the error file' \
+  'test ! -f "$_h/f.txt" && test ! -f "$_h/base.txt" &&
+   test -f "$_h/g.txt" && jq -e ".[\"abc-2-alpha\"].parked" "$_j" > /dev/null'
+check 'head stays on base, with what autoland landed meanwhile' \
+  'git -C "$_h" merge-base --is-ancestor origin/main HEAD &&
+   git -C "$_h" log --format=%s origin/main..HEAD | grep -q "^land (ABC-9)$" &&
+   git -C "$_h" log -g -n 1 --format=%gs feat/me/abc-1-head |
+     grep -q "^head-status restack"'
+check 'the mark says who left head, with the error' \
+  'grep -q "^restacked .*it added errors: off head till they push: ABC-2" \
+     "$_m"'
+check 'the child is told once, nobody else' \
+  'test "$(grep -c "^$_r/.worktrees/abc-2-alpha|park:abc-1-head:abc-2-alpha:" \
+     "$FAKE/tell")" = 1 && ! grep -q "abc-3-beta|" "$FAKE/tell"'
+check 'nobody is pinged' 'test "$(lines notify)" = 0'
+(cd "$_h" && head-status --view) > "$_t/ov" 2>&1
+check 'the overview says it is off head' \
+  'grep -q "^OFF HEAD: ABC-2 since" "$_t/ov"'
+
+git -C "$_u" revert --no-edit HEAD > /dev/null && git -C "$_u" push -q origin main
+echo y > "$_h/y.txt"
+git -C "$_h" add y.txt
+git -C "$_h" commit -q -m 'chore: y (ABC-77)'
+upstream z.txt 'NEEDS:y.txt' 'chore: z needs y'
+_old="$(tip)"
+restack
+settled
+check 'errors nobody owns: head back to before' \
+  'test "$(tip)" = "$_old" && test -f "$_h/y.txt" &&
+   git -C "$_h" log -g -n 1 --format=%gs feat/me/abc-1-head |
      grep -q "^head-status unrestack"'
 check '.landed is put back, so those children land again' \
-  'jq -e ".[\"abc-3-beta\"].tip != \"moved-since\"" "$_j" > /dev/null &&
-   test "$(jq -c .landed "$_s")" = "$(jq -c . "$_j")"'
+  'test "$(jq -c .landed "$_s")" = "$(jq -c . "$_j")"'
 check 'the mark says reverted, with the error' \
-  'grep -q "^reverted $_old .*needs base.txt" "$_m"'
-check "the child whose commit touches the error's file is told" \
-  'grep -q "^$_r/.worktrees/abc-2-alpha|restack:abc-1-head:noload" \
-     "$FAKE/tell" && ! grep -q "abc-3-beta|restack" "$FAKE/tell"'
-check 'nobody is pinged' 'test "$(lines notify)" = 0'
+  'grep -q "^reverted $_old .*nobody owns.*needs y.txt" "$_m"'
 (cd "$_h" && head-status --view) > "$_t/ov" 2>&1
 check 'the overview says it was reverted' \
   'grep -q "^RESTACK REVERTED: " "$_t/ov"'
