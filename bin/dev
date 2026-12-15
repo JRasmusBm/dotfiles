@@ -13,7 +13,8 @@
 #                    the lease
 #   dev restart      a running stack only: down, then up with the
 #                    flags its last `dev up` had (DEV_SESSION names
-#                    the session from outside tmux)
+#                    the session from outside tmux), keeping its
+#                    lease so a full pool can't strand it
 #   dev trust [file] show .jrb/dev (or file) and trust its digest
 #   dev ls           list tagged dev panes across all sessions
 #   dev :            fzf a session with dev panes, switch to its `run`
@@ -37,7 +38,10 @@
 # shared (`pool wait stack --shared`) and lasts until `dev down`, past
 # any idle spell or Claude session's end. When it is gone
 # the stack goes down (`dev _expire`), so an agent's stack left alone
-# hands back its units and its RAM.
+# hands back its units and its RAM. A --tunnel stack never does: the
+# tunnel exists because jrb shares the stack with colleagues, so its
+# death breaks their session. Freeing it is an outward-facing act,
+# never a tidy-up's: only an explicit `dev down` does it.
 
 set -e
 
@@ -369,19 +373,27 @@ _dev_down() {
   echo "session: $_s run window reset, $(echo $_old | wc -w | tr -d ' ') \
 processes stopped"
   _stop_chrome_mcp "$_s"
-  POOL_OWNER="$_s" pool release --quiet --down || true
+  test -n "${DEV_KEEP_LEASE:-}" \
+    || POOL_OWNER="$_s" pool release --quiet --down || true
 }
 
 _dev_restart() {
   _s="$(_session)"
   _has_stack "$_s" || exit 0
-  "$(_self)" down
+  _detach_if_inside_run restart
+  DEV_KEEP_LEASE=1 "$(_self)" down
   # shellcheck disable=SC2046
   exec "$(_self)" up $(cat "$(_log_dir)/up.args" 2>/dev/null)
 }
 
 _has_stack() {
   tmux list-panes -s -t "=$1" -F '#{@dev}' 2>/dev/null | $_grep -q .
+}
+
+# The running stack was started with --tunnel (see the header: only
+# `dev down` frees it).
+_tunneled() {
+  $_grep -qw -- --tunnel "$(_log_dir)/up.args" 2>/dev/null
 }
 
 # One watcher per session: when its stack lease is gone (expired or
@@ -402,6 +414,7 @@ _dev_expire() {
     tmux list-panes -s -t "=$_s" -F '#{@dev}' 2>/dev/null \
       | $_grep -q . || exit 0
     pool held "$_s" stack && continue
+    _tunneled && continue
     echo "$(date +%T) $_s stack lease gone, taking the stack down"
     DEV_SESSION="$_s" "$(_self)" down
     exit 0

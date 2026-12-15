@@ -2,7 +2,9 @@
 #
 # tests/dev.sh [SCRIPT] — scenarios for `dev up`'s flags reaching the
 # sourced .jrb/dev (DEV_TUNNEL), straight and through the re-exec
-# when run from inside the `run` window. Fake tmux and pool; HOME,
+# when run from inside the `run` window, and a --tunnel stack that
+# nothing automatic frees: `dev _expire` with no lease, `dev
+# restart`. Fake tmux and pool; HOME,
 # LOCAL_CONFIG and the repo are temp dirs. SCRIPT defaults to this
 # checkout's bin/dev.
 
@@ -27,12 +29,19 @@ case "$1" in
       *'#{window_id}'*) echo @1 ;;
     esac ;;
   list-windows) echo '@1 1 run' ;;
+  list-panes) case "$*" in *'#{@dev}'*) echo "${FAKE_DEV_TAG:-}" ;; esac ;;
   new-window) echo '@2 %2' ;;
   run-shell) eval "c=\${$#}"; printf '%s' "$c" > "$FAKE/detached" ;;
 esac
 exit 0
 X
-printf '#!/bin/sh\nexit 0\n' > "$FAKE/bin/pool"
+# pool: logs its args; `held` answers FAKE_HELD (default: no lease).
+cat > "$FAKE/bin/pool" <<'X'
+#!/bin/sh
+echo "$*" >> "$FAKE/pool.log"
+test "$1" != held || exit "${FAKE_HELD:-1}"
+exit 0
+X
 chmod +x "$FAKE/bin"/*
 export PATH="$FAKE/bin:$(dirname "$_dev"):$PATH"
 
@@ -93,6 +102,44 @@ _then "up --tunnel from the run window: survives the re-exec" '1|1'
 
 _up_in_run
 _then "plain up from the run window: empty after the re-exec" '|'
+
+# _pool_says NAME WANT: whether the fake pool saw a release (released
+# or kept) since the last _pool_reset.
+_pool_says() {
+  if grep -q release "$FAKE/pool.log" 2>/dev/null; then
+    _got=released
+  else
+    _got=kept
+  fi
+  printf '%s' "$_got" > "$FAKE/got"
+  _then "$1" "$2"
+}
+
+# _expire_once: `dev _expire s` with a running stack and no lease, cut
+# off after its first polls (a kept tunnel loops on).
+_expire_once() {
+  rm -f "$FAKE/pool.log"
+  (cd "$_t/repo" && unset TMUX TMUX_PANE &&
+    FAKE_DEV_TAG=be DEV_EXPIRE_POLL=0.2 "$_dev" _expire s \
+      > /dev/null 2>&1 &
+    _p=$!
+    (sleep 1; kill "$_p" 2>/dev/null) &
+    wait "$_p" 2>/dev/null) || true
+}
+
+_up -- --tunnel
+_expire_once
+_pool_says "expire: a --tunnel stack whose lease is gone stays up" kept
+
+_up --
+_expire_once
+_pool_says "expire: a plain stack whose lease is gone goes down" released
+
+_up -- --tunnel
+rm -f "$FAKE/pool.log"
+(cd "$_t/repo" && unset TMUX TMUX_PANE &&
+  FAKE_DEV_TAG=be DEV_SESSION=s "$_dev" restart > /dev/null 2>&1)
+_pool_says "restart: a --tunnel stack keeps its lease" kept
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" = 0
