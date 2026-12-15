@@ -1673,7 +1673,8 @@ def tell_child(root, slug, key, tell):
         pass
 
 
-def resolve_msg(head, base, bad, why):
+def resolve_msg(head, base, bad, why, then=None):
+    then = then or 'the next minute replays head with it'
     return (f'{why}: your commit {bad["short"]} "{bad["subj"]}" conflicts '
             f'on head {head} ({" ".join(bad.get("files") or [])}). Code '
             'lands your branch on head every minute; head has no agent, '
@@ -1683,7 +1684,7 @@ def resolve_msg(head, base, bad, why):
             f'head\'s tip: `git -c rerere.enabled=true cherry-pick '
             f'{bad["sha"][:11]}`, resolve, `git -c rerere.enabled=true '
             'commit`, drop the worktree. rerere records the resolution and '
-            'the next minute replays head with it. One that never '
+            f'{then}. One that never '
             'reproduces is a head-status bug: put it on your doc\'s '
             '`Open:` line.')
 
@@ -2142,8 +2143,12 @@ def restack(auto):
             slug = owner(root, repo, kids, bad)
             if slug:
                 tell_child(root, slug, f'restack:{head}:{bad["sha"][:11]}',
-                           resolve_msg(head, base, bad,
-                                       'head-status restack'))
+                           resolve_msg(
+                               head, base, bad, 'head-status restack',
+                               None if auto else
+                               'then `head-status restack` replays head '
+                               f'onto {base} with it (a run by hand: '
+                               'nothing reruns it for you)'))
             return say(f'conflict {old} {why}')
         ok, errs = gate(repo, head, hpath, old, new)
         if ok is None:
