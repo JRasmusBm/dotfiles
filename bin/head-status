@@ -23,7 +23,7 @@ head.
                                  keeps the text in a pipe
   head-status sync               per head: write `--full all` to its
                                  M-w cache, run the children hook,
-                                 autoland, restack (launchd
+                                 autoland, restack --auto (launchd
                                  com.jrasmusbm.head-status-sync, every
                                  minute)
   head-status autoland           land every live child whose branch
@@ -144,21 +144,26 @@ head.
                                  .jrb/broken-brief.txt (its path
                                  last). -n: say, change nothing
   head-status unbroken <sel>     clear it: the next autoland lands it
-  head-status restack            when head has in-base commits,
-                                 orphans, hook fixes or an owed push:
-                                 drop the in-base commits and the
-                                 orphans (a commit not in base naming
-                                 no ticket, or a ticket with no live
-                                 child and no open PR; none while gh
-                                 gives no PR list) and replay the rest
-                                 in memory onto base, or onto the
-                                 merge-base when only orphans go, a
+  head-status restack [--auto]   fetch base, drop the in-base commits
+                                 and the orphans (a commit not in base
+                                 naming no ticket, or a ticket with no
+                                 live child and no open PR; none while
+                                 gh gives no PR list) and replay the
+                                 rest in memory onto base's tip; with
+                                 head on it and nothing to drop, says
+                                 so; waits for autoland and the load
+                                 gate. --auto (sync's): no fetch, no
+                                 wait, only when head has in-base
+                                 commits, orphans, hook fixes or an
+                                 owed push, onto the merge-base when
+                                 only orphans go. Either way a
                                  pre-push hook's fix commit folded
-                                 into the commit before it (merge-tree;
-                                 a conflict retried in a scratch
-                                 worktree with rerere); if it applies
-                                 cleanly and nobody is mid-change on
-                                 head, move head (compare-and-swap),
+                                 into the commit before it
+                                 (merge-tree; a conflict retried in a
+                                 scratch worktree with rerere); if it
+                                 applies cleanly and nobody is
+                                 mid-change on head, move head
+                                 (compare-and-swap),
                                  reset its worktree, push with lease if
                                  it has an upstream (a pre-push hook
                                  that commits a fix and stops the push
@@ -175,7 +180,7 @@ head.
                                  leaves head alone and tells the
                                  owning child's agent, once per
                                  conflicting commit (wt-tell key
-                                 restack:<head>:<sha>); the next minute's
+                                 restack:<head>:<sha>); the next
                                  restack replays its rerere resolution.
                                  A commit and its head reverts
                                  (partial ones too) go together when
@@ -1284,13 +1289,13 @@ def sync_one(root, slug):
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status children: {slug}: hook failed',
               file=sys.stderr)
-    for step in ('autoland', 'restack'):
+    for step in (['autoland'], ['restack', '--auto']):
         p = subprocess.run([sys.executable, os.path.abspath(__file__),
-                            step],
+                            *step],
                            cwd=os.path.join(root, '.worktrees', slug),
                            capture_output=True, text=True)
         if p.returncode:
-            print(f'head-status {step}: {slug}: {p.stderr.strip()}',
+            print(f'head-status {step[0]}: {slug}: {p.stderr.strip()}',
                   file=sys.stderr)
         elif p.stderr.strip():
             print(p.stderr.strip(), file=sys.stderr)
@@ -1668,7 +1673,8 @@ def tell_child(root, slug, key, tell):
         pass
 
 
-def resolve_msg(head, base, bad, why):
+def resolve_msg(head, base, bad, why, then=None):
+    then = then or 'the next minute replays head with it'
     return (f'{why}: your commit {bad["short"]} "{bad["subj"]}" conflicts '
             f'on head {head} ({" ".join(bad.get("files") or [])}). Code '
             'lands your branch on head every minute; head has no agent, '
@@ -1678,7 +1684,7 @@ def resolve_msg(head, base, bad, why):
             f'head\'s tip: `git -c rerere.enabled=true cherry-pick '
             f'{bad["sha"][:11]}`, resolve, `git -c rerere.enabled=true '
             'commit`, drop the worktree. rerere records the resolution and '
-            'the next minute replays head with it. One that never '
+            f'{then}. One that never '
             'reproduces is a head-status bug: put it on your doc\'s '
             '`Open:` line.')
 
@@ -2058,43 +2064,61 @@ def orphans(root, repo, head, base, kids, hpath, commits):
     return orphans_of(bytk, children, allprs), merged
 
 
-def restack():
-    """Drop head's in-base commits and orphans, replay the rest onto
-    base (only orphans: onto the merge-base), when nobody is mid-change
-    on head. Writes the outcome to the .restack-<head> mark the
-    overview reads; a drop of orphans logs one line to stderr."""
+def restack(auto):
+    """Fetch base, drop head's in-base commits and orphans, replay the
+    rest onto base's tip, when nobody is mid-change on head, waiting
+    for autoland's lock and the load gate. auto (sync's): no fetch, no
+    wait, only when there is something to drop or fold, and onto the
+    merge-base when only orphans go. Writes the outcome to the
+    .restack-<head> mark the overview reads (by hand: printed too); a
+    drop of orphans logs one line to stderr."""
     root, repo, head, base, kids = locate()
     hpath = os.path.join(root, '.worktrees', head)
     mark = cache_path(repo, f'.restack-{head}')
+
+    def say(msg, store=True):
+        if store:
+            write(mark, msg)
+        if not auto:
+            print(f'head-status restack {head}: {msg}')
     branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
     old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
     if not branch:
-        return
+        return say('head\'s worktree is on no branch', False)
+    if not auto:
+        os.environ['HEAD_STATUS_GATE_WAIT'] = '1'
+        remote, _, name = base.partition('/')
+        p = subprocess.run(['git', '-C', root, 'fetch', '-q', remote, name],
+                           capture_output=True, text=True)
+        if p.returncode:
+            sys.exit(f'head-status restack: fetch {base} failed: '
+                     f'{p.stderr.strip()}')
+    tip = sh('git', '-C', hpath, 'rev-parse', base).strip()
     commits = git_state(hpath, base, repo, head)
     orph, merged = orphans(root, repo, head, base, kids, hpath, commits)
     orph = {c['sha'] for c in orph}
-    if not orph and not any(c['inbase'] or c.get('fold')
-                            for c in commits):
+    behind = not auto and sh('git', '-C', hpath, 'merge-base', base,
+                             old).strip() != tip
+    if not orph and not behind and not any(c['inbase'] or c.get('fold')
+                                           for c in commits):
         if owed_push(hpath, branch) and not busy(hpath):
             with head_lock(repo, head, 0) as got:
                 if got and owed_push(hpath, branch):
                     push(hpath, branch)
-        return
+        return say(f'on {base}\'s tip ({tip[:9]}), nothing to drop',
+                   False)
+    again = 'retries every minute' if auto else 'run it again'
     why = busy(hpath)
     if why:
-        write(mark, f'skipped ({why}), retries every minute')
-        return
-    with head_lock(repo, head, 0) as got:
+        return say(f'skipped ({why}), {again}')
+    with head_lock(repo, head, 0 if auto else UP_WAIT) as got:
         if not got:
-            write(mark, 'skipped (autoland holds the lock), retries '
-                  'every minute')
-            return
+            return say(f'skipped (autoland holds the lock), {again}')
         if sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip() != old:
-            return
+            return say('head moved meanwhile; run it again', False)
         keep = [c for c in commits
                 if not c['inbase'] and c['sha'] not in orph]
-        onto = sh('git', '-C', hpath, 'rev-parse', base).strip() \
-            if any(c['inbase'] for c in commits) else \
+        onto = tip if behind or any(c['inbase'] for c in commits) else \
             sh('git', '-C', hpath, 'merge-base', base, old).strip()
         new, bad = replay(hpath, onto, keep, rerere=True)
         while bad and bad['ticket'] in merged:
@@ -2119,14 +2143,17 @@ def restack():
             slug = owner(root, repo, kids, bad)
             if slug:
                 tell_child(root, slug, f'restack:{head}:{bad["sha"][:11]}',
-                           resolve_msg(head, base, bad,
-                                       'head-status restack'))
-            write(mark, f'conflict {old} {why}')
-            return
+                           resolve_msg(
+                               head, base, bad, 'head-status restack',
+                               None if auto else
+                               'then `head-status restack` replays head '
+                               f'onto {base} with it (a run by hand: '
+                               'nothing reruns it for you)'))
+            return say(f'conflict {old} {why}')
         ok, errs = gate(repo, head, hpath, old, new)
         if ok is None:
             hold(mark, 'restack', head, old, errs[0])
-            return
+            return say(read(mark), False)
         if not ok:
             if not read(mark).startswith(f'noload {old} '):
                 told, lone = blame_noload(root, repo, head, base, kids,
@@ -2136,7 +2163,7 @@ def restack():
                       + (f'; {" ".join(told)} told' if told else '')
                       + (f'; head\'s own, no live child: {", ".join(lone)}'
                          if lone else ''))
-            return
+            return say(read(mark), False)
         dropped = [c for c in commits if c['sha'] in orph
                    or c['ticket'] in swapped] + squashed
         if dropped:
@@ -2163,6 +2190,9 @@ def restack():
                   + (f', head\'s {" ".join(swapped)} taken from its '
                      'branch (head\'s built on a dropped orphan)'
                      if swapped else '') + f'{note}')
+            say(read(mark), False)
+        else:
+            say('head moved meanwhile; run it again', False)
 
 
 def take_branches(root, hpath, base, onto, keep, bad, owner_of):
@@ -3567,8 +3597,8 @@ def main():
     if args == ['sync']:
         sync()
         return
-    if args == ['restack']:
-        restack()
+    if args[:1] == ['restack'] and args[1:] in ([], ['--auto']):
+        restack(args[1:] == ['--auto'])
         return
     if args == ['autoland']:
         autoland()

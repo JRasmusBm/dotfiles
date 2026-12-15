@@ -419,7 +419,7 @@ git -C "$_r" rm -q src/gone.ts
 git -C "$_r" commit -qm 'chore: drop the old helper (ABC-4) (#4)'
 git -C "$_r" update-ref refs/remotes/origin/main main
 _tree="$(git -C "$_h" rev-parse HEAD^{tree})"
-(cd "$_h" && head-status restack) 2> /dev/null
+(cd "$_h" && head-status restack --auto) 2> /dev/null
 _s="$(git -C "$_h" log --format=%s origin/main..HEAD)"
 check 'restack: a needed revert replays, kept; a free pair goes, same tree' \
   'test "$(git -C "$_h" rev-parse HEAD^{tree})" = "$_tree" &&
@@ -543,7 +543,7 @@ git -C "$_r" add src/n24.ts
 git -C "$_r" commit -qm 'feat(n): n24 (ABC-24) (#24)'
 git -C "$_r" update-ref refs/remotes/origin/main main
 _tree="$(git -C "$_h" rev-parse HEAD^{tree})"
-(cd "$_h" && head-status restack) 2> /dev/null
+(cd "$_h" && head-status restack --auto) 2> /dev/null
 check 'restack: a commit, its partial and whole revert go together' \
   'test "$(git -C "$_h" rev-parse HEAD^{tree})" = "$_tree" &&
    ! git -C "$_h" log --format=%s origin/main..HEAD | grep -q "ABC-27"'

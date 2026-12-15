@@ -374,15 +374,15 @@ git -C "$_r" commit -q -m 'feat(beta): ready to ship (ABC-3) (#3)'
 git -C "$_r" update-ref refs/remotes/origin/main main
 _old="$(git -C "$_h" rev-parse HEAD)"
 echo dirt >> "$_h/f.txt"
-head-status restack
+head-status restack --auto
 head-status --view > "$_t/dirty" 2>&1
 check 'a dirty head is left alone, and says why' \
   'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
    grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: skipped \
 (uncommitted changes)" "$_t/dirty"'
 git -C "$_h" checkout -q f.txt
-head-status restack
-head-status restack
+head-status restack --auto
+head-status restack --auto
 head-status --view > "$_t/told" 2>&1
 check 'a conflict leaves head and pings nobody' \
   'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
@@ -405,7 +405,7 @@ git -C "$_t/scratch" add g.txt
 git -C "$_t/scratch" -c rerere.enabled=true commit -q --no-edit \
   > /dev/null 2>&1
 git -C "$_r" worktree remove --force "$_t/scratch"
-head-status restack
+head-status restack --auto
 check 'its resolution, recorded by rerere, replays head' \
   'test "$(git -C "$_h" merge-base HEAD origin/main)" = \
      "$(git -C "$_r" rev-parse main)" &&
@@ -420,7 +420,7 @@ echo 'const wip = "nobody ships this";' > "$_h/w.txt"
 git -C "$_h" add w.txt && git -C "$_h" commit -q -m 'wip: stray again'
 echo 'const qrs = "a ticket nobody holds";' > "$_h/q.txt"
 git -C "$_h" add q.txt && git -C "$_h" commit -q -m 'feat: q (QRS-1)'
-head-status restack 2> "$_t/only.err"
+head-status restack --auto 2> "$_t/only.err"
 check 'only orphans to drop: dropped, base not pulled in under the rest' \
   '! subjs | grep -q "stray again\|QRS-1" &&
    test "$(git -C "$_h" merge-base HEAD origin/main)" = "$_mb" &&
@@ -437,11 +437,35 @@ echo 'const mLine = "merged copy";' > "$_r/m.txt"
 git -C "$_r" add k.txt m.txt
 git -C "$_r" commit -q -m 'feat: k and m (#20)'
 git -C "$_r" update-ref refs/remotes/origin/main main
-head-status restack
+head-status restack --auto
 check 'a conflict on a merged PR'"'"'s commit: dropped, base kept, no ping' \
   'test "$(git -C "$_h" merge-base HEAD origin/main)" = \
      "$(git -C "$_r" rev-parse main)" &&
    ! subjs | grep -q "ABC-8" &&
    test "$(cat "$_h/m.txt")" = "const mLine = \"merged copy\";" &&
    test ! -s "$FAKE/notify"'
+
+git -C "$_r" commit -q --allow-empty -m 'chore: base moves on again'
+git -C "$_r" update-ref refs/remotes/origin/main main
+_old="$(git -C "$_h" rev-parse HEAD)"
+head-status restack --auto > "$_t/auto.out"
+check 'sync'"'"'s restack: head only behind base stays put, says nothing' \
+  'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
+   test ! -s "$_t/auto.out"'
+git -C "$_r" commit -q --allow-empty -m 'chore: base moves, not fetched'
+git -C "$_r" remote set-url origin "$_r"
+head-status restack > "$_t/hand.out"
+check 'by hand: fetches base, replays head onto its tip, says so' \
+  'test "$(git -C "$_r" rev-parse origin/main)" = \
+     "$(git -C "$_r" rev-parse main)" &&
+   test "$(git -C "$_h" merge-base HEAD origin/main)" = \
+     "$(git -C "$_r" rev-parse main)" &&
+   test "$(git -C "$_h" log --format=%s origin/main..HEAD)" = \
+     "$(git -C "$_h" log --format=%s main..$_old)" &&
+   grep -q "^head-status restack abc-1-head: restacked " "$_t/hand.out"'
+head-status restack > "$_t/again.out"
+check 'by hand, already on base'"'"'s tip: one line says so' \
+  'test "$(wc -l < "$_t/again.out" | tr -d " ")" = 1 &&
+   grep -q "^head-status restack abc-1-head: on origin/main.s tip \
+([0-9a-f]*), nothing to drop$" "$_t/again.out"'
 exit $_fail

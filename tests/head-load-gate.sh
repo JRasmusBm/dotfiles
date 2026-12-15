@@ -93,7 +93,7 @@ child() {  # slug, file, line, subject: a child's commit off $_base
   git -C "$_r/.worktrees/$1" commit -q -m "$4"
 }
 land() { (cd "$_h" && head-status autoland) > "$_t/out" 2> "$_t/err"; }
-restack() { (cd "$_h" && head-status restack) > "$_t/out" 2> "$_t/err"; }
+restack() { (cd "$_h" && head-status restack --auto) > "$_t/out" 2> "$_t/err"; }
 tip() { git -C "$_h" rev-parse HEAD; }
 ctip() { git -C "$_r/.worktrees/$1" rev-parse HEAD; }
 lines() { test -f "$FAKE/$1" && wc -l < "$FAKE/$1" | tr -d ' ' || echo 0; }
