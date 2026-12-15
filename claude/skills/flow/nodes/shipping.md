@@ -13,8 +13,9 @@
   PR, another agent)? Then wait on theirs (waiting node), don't fix
   it twice. A merge gate or ship tool rejected the PR: a cause to
   fix, not a handoff. Its reason says what would pass: change the
-  PR to that (gated files, e.g. CI workflows, to their own PR) and
-  ship again. Him only when no fix keeps the purpose: why in one
+  PR to that (gated files, e.g. CI workflows, to their own PR; a
+  review it waits on: request it now, don't wait out a rate limit)
+  and ship again. Him only when no fix keeps the purpose: why in one
   line, and ship the rest.
 - Did CI finish on this head, or did a later push cancel it?
   Cancelled is unknown, not green.
