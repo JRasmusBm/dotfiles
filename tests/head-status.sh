@@ -6,7 +6,8 @@
 # cards; sync restacks in code (drops in-base commits and orphans, a
 # commit no child or open PR carries, under refs/restack/, skips a
 # dirty head, tells the child owning a conflicting commit, replays its
-# rerere resolution; only orphans: base stays put). Temp repo, HOME
+# rerere resolution; drops a conflicting commit whose PR merged; only
+# orphans: base stays put). Temp repo, HOME
 # and LOCAL_CONFIG; gh is a fake that prints one GraphQL answer, tmux
 # and dev fakes stand in for a running stack.
 
@@ -416,4 +417,21 @@ check 'only orphans to drop: dropped, base not pulled in under the rest' \
      refs/restack/abc-1-head/before~2)" &&
    grep -q "^head-status restack abc-1-head: dropped .* .* (refs/" \
      "$_t/only.err"'
+
+put k.txt 'const kLine = "squashed in";' 'feat: k (ABC-2)'
+put m.txt 'const mLine = "head copy";' 'feat: m (ABC-8)'
+git -C "$_r" checkout -q main
+echo 'const kLine = "squashed in";' > "$_r/k.txt"
+echo 'const mLine = "merged copy";' > "$_r/m.txt"
+git -C "$_r" add k.txt m.txt
+git -C "$_r" commit -q -m 'feat: k and m (#20)'
+git -C "$_r" update-ref refs/remotes/origin/main main
+_n="$(wc -l < "$FAKE/notify")"
+head-status restack
+check 'a conflict on a merged PR'"'"'s commit: dropped, base kept, no ping' \
+  'test "$(git -C "$_h" merge-base HEAD origin/main)" = \
+     "$(git -C "$_r" rev-parse main)" &&
+   ! subjs | grep -q "ABC-8" &&
+   test "$(cat "$_h/m.txt")" = "const mLine = \"merged copy\";" &&
+   test "$(wc -l < "$FAKE/notify")" = "$_n"'
 exit $_fail

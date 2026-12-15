@@ -102,7 +102,10 @@ head.
                                  running stack. Dropped orphans stay
                                  reachable under refs/restack/<head>/
                                  (`before`, the old tip, and each sha),
-                                 logged. A conflict leaves head alone,
+                                 logged. A conflict on a commit whose
+                                 ticket's PR merged drops it: base has
+                                 the merged change. Another conflict
+                                 leaves head alone,
                                  pings on the owning child's row and
                                  tells its agent; the next minute's
                                  restack replays its rerere resolution.
@@ -1546,15 +1549,19 @@ def dev_session(hpath):
 
 
 def orphans(root, repo, head, base, kids, hpath, commits):
-    """Head's orphan commits (orphans_of), tickets named as collect
-    names them; none while gh gives no PR list."""
+    """(head's orphan commits (orphans_of), tickets named as collect
+    names them; the tickets whose PR merged). Neither while gh gives
+    no PR list."""
     allprs = prs(root, head_since(hpath, base), strict=True)
     if allprs is None:
-        return []
+        return [], set()
     bytk = name_tickets(commits, allprs)
     children, _ = live_children(head, kids, board(repo),
                                 side(repo, 'registry'), bytk)
-    return orphans_of(bytk, children, allprs)
+    merged = {t for t, p in pr_by_ticket(allprs,
+                                          set(children.values())).items()
+              if p['state'] == 'MERGED'}
+    return orphans_of(bytk, children, allprs), merged
 
 
 def restack():
@@ -1570,8 +1577,8 @@ def restack():
     if not branch:
         return
     commits = git_state(hpath, base, repo, head)
-    orph = {c['sha'] for c in orphans(root, repo, head, base, kids, hpath,
-                                      commits)}
+    orph, merged = orphans(root, repo, head, base, kids, hpath, commits)
+    orph = {c['sha'] for c in orph}
     if not orph and not any(c['inbase'] or c.get('fold')
                             for c in commits):
         if owed_push(hpath, branch) and not busy(hpath):
@@ -1596,6 +1603,9 @@ def restack():
             if any(c['inbase'] for c in commits) else \
             sh('git', '-C', hpath, 'merge-base', base, old).strip()
         new, bad = replay(hpath, onto, keep, rerere=True)
+        while bad and bad['ticket'] in merged:
+            keep = [c for c in keep if c['sha'] != bad['sha']]
+            new, bad = replay(hpath, onto, keep, rerere=True)
         if bad:
             why = f'waits on {bad["ticket"]} (conflict in {bad["short"]})'
             slug = owner(root, repo, kids, bad)
