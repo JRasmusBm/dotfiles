@@ -2,7 +2,8 @@
 #
 # tests/flow.sh [BIN] — flow lists nodes from every layer, prints a
 # node merged across layers (public first, then $LOCAL_CONFIG/
-# flow-locations in order), and stays silent with no extra layers.
+# flow-locations in order), stays silent with no extra layers, and
+# -e opens the node's file, several layers' as a quickfix list.
 # BIN defaults to this checkout's bin/.
 
 set -u
@@ -53,6 +54,24 @@ has  "extra-only node prints" "$out" "A ONLY"
 
 "$_bin/flow" nope 2>/dev/null && no "unknown node fails" "exit 0" \
   || ok "unknown node fails"
+
+printf '#!/bin/sh\necho "$@" > %s\n[ "$1" = -q ] && cat "$2" > %s\n:\n' \
+  "$_t/args" "$_t/qf" \
+  > "$_t/ed" && chmod +x "$_t/ed"
+EDITOR="$_t/ed" "$_bin/flow" -e shipping
+_want="$_t/pub/shipping.md:1:$_t/pub
+$_t/a/shipping.md:1:$_t/a
+$_t/b/shipping.md:1:$_t/b"
+[ "$(cat "$_t/qf")" = "$_want" ] && ok "-e: every layer in quickfix" \
+  || no "-e: every layer in quickfix" "$(cat "$_t/qf")"
+
+EDITOR="$_t/ed" "$_bin/flow" -e waiting
+[ "$(cat "$_t/args")" = "$_t/pub/waiting.md" ] \
+  && ok "-e: one layer opens its file" || no "-e: one layer" "$(cat "$_t/args")"
+
+EDITOR="$_t/ed" "$_bin/flow" -e brand-new
+[ "$(cat "$_t/args")" = "$_t/pub/brand-new.md" ] \
+  && ok "-e: a new node opens in public" || no "-e: new" "$(cat "$_t/args")"
 
 export LOCAL_CONFIG="$_t/none"
 out="$("$_bin/flow" shipping 2>&1)"

@@ -1,10 +1,14 @@
 #!/bin/sh
 #
-# flow [NODE | :] — print a flow skill node, merged across layers.
+# flow [-e] [NODE | :] — print a flow skill node, merged across layers.
 #
 #   flow            list the nodes; "+ N" counts its extra layers
 #   flow :          fuzzy-pick a node, then print it
 #   flow shipping   the public node, then each extra layer's node
+#   flow -e NODE    edit it in $EDITOR (vim); in several layers, -q
+#                   with each one's file in the quickfix list. A new
+#                   node opens in public.
+#                   No NODE or ':': fuzzy-pick first
 #
 # Public nodes (the flow skill's nodes/) always come first. Extra
 # layers: $LOCAL_CONFIG/flow-locations, one node dir per line (~
@@ -58,12 +62,33 @@ _show() {
   printf '%s\n' "$_out" | sed '1{/^$/d;}' | sed '1{/^---$/d;}'
 }
 
+_pick() { _list | fzf --prompt 'flow> ' | cut -d' ' -f1; }
+
+_edit() {
+  _n="${1%.md}"
+  _q="$(mktemp "${TMPDIR:-/tmp}/flow-e.XXXXXX")"
+  _layers | while read -r _d; do
+    [ -f "$_d/$_n.md" ] && echo "$_d/$_n.md:1:$_d" || :
+  done > "$_q"
+  case "$(wc -l < "$_q" | tr -d ' ')" in
+    0) ${EDITOR:-nvim} "$_pub/$_n.md" ;;
+    1) ${EDITOR:-nvim} "$(cut -d: -f1 "$_q")" ;;
+    *) ${EDITOR:-nvim} -q "$_q" ;;
+  esac
+  rm -f "$_q"
+}
+
 case "${1:-}" in
+  -e)
+    _n="${2:-:}"
+    [ "$_n" = : ] && _n="$(_pick)"
+    [ -n "$_n" ] && _edit "$_n"
+    ;;
   '') _list ;;
   :)
-    _n="$(_list | fzf --prompt 'flow> ' | cut -d' ' -f1)"
+    _n="$(_pick)"
     [ -n "$_n" ] && _show "$_n"
     ;;
-  -h|--help) sed -n '3,12s/^# \{0,1\}//p' "$0" ;;
+  -h|--help) sed -n '3,17s/^# \{0,1\}//p' "$0" ;;
   *) _show "$1" ;;
 esac
