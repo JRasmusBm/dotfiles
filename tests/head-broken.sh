@@ -12,11 +12,16 @@
 # until its tip moves, then lands it; a tip already past head's is
 # only pulled off, then lands; `unbroken` clears it. A number no live
 # child has is a symptom word. When a later commit on head leans on
-# it: reverts stacked, else its error's file reverted, else head as is
-# with a brief, still recorded and told. Its fix lands on top of its
-# reverts; restack keeps a needed revert and squashes a free
-# commit+revert pair. Under a second on a head of 150 commits. Temp
-# repo, HOME and LOCAL_CONFIG; dev, tmux and wt-tell faked.
+# it: reverts stacked, else the lines of its the error points at
+# reverted, else its own diff to the error's files reverse-applied
+# (one that conflicts kept, never restored), else head as is with a
+# brief, still recorded and told; a way that leaves a name it removes
+# in use is skipped. With a stack running, head's restart is read:
+# new errors at its lines revert those next, others move head back.
+# Its fix lands on top of its reverts; restack keeps a needed revert
+# and squashes a free commit with all its reverts, partial ones too.
+# Under a second on a head of 150 commits. Temp repo, HOME and
+# LOCAL_CONFIG; dev, tmux and wt-tell faked.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,11 +33,20 @@ export HOME="$_t/home" LOCAL_CONFIG="$_t/cfg" XDG_CACHE_HOME="$_t/cache" \
 mkdir -p "$HOME" "$LOCAL_CONFIG/worktrees" "$FAKE/bin"
 export PATH="$FAKE/bin:$_bin:$PATH"
 printf '#!/bin/sh\nexit 1\n' > "$FAKE/bin/gh"
-printf '#!/bin/sh\nexit 0\n' > "$FAKE/bin/tmux"
+cat > "$FAKE/bin/tmux" <<'EOF2'
+#!/bin/sh
+test "$1" = list-panes && cat "$FAKE/panes" 2>/dev/null
+exit 0
+EOF2
 cat > "$FAKE/bin/dev" <<'EOF2'
 #!/bin/sh
 test "$1" = ls && { echo 'SESSION TAG CMD PATH LOG'
   cat "$FAKE/devls" 2>/dev/null; }
+if test "$1" = restart; then
+  log="$(awk '{print $NF}' "$FAKE/devls" | head -1)"
+  n="$(ls "$FAKE"/after.* 2>/dev/null | sort | head -1)"
+  if test -n "$n"; then cat "$n" > "$log"; rm "$n"; else echo up > "$log"; fi
+fi
 exit 0
 EOF2
 cat > "$FAKE/bin/wt-tell" <<'EOF2'
@@ -360,11 +374,11 @@ ReferenceError: FooSchema is not defined
     at <anonymous> ($_h/src/pay2.ts:1:6)
 EOF2
 br 13
-check 'even its revert conflicts: only the error'"'"'s file reverted' \
-  'grep -q "^ABC-13: reverted its changes to src/pay2.ts on head" \
-     "$_t/out" && test ! -f "$_h/src/pay2.ts" &&
+check 'even its revert conflicts: the line it added the error points at' \
+  'grep -q "^ABC-13: reverted its lines at src/pay2.ts:1 on head" \
+     "$_t/out" && test ! -s "$_h/src/pay2.ts" &&
    test "$(tail -1 "$_h/src/other.ts")" = "o3 line THREE" &&
-   git -C "$_h" log -1 --format=%s | grep -q "in src/pay2.ts (ABC-13)$"'
+   git -C "$_h" log -1 --format=%s | grep -q "in src/pay2.ts:1 (ABC-13)$"'
 
 : > "$FAKE/devls"
 : > "$FAKE/tell"
@@ -405,8 +419,127 @@ check 'restack: a needed revert replays, kept; a free pair goes, same tree' \
   'test "$(git -C "$_h" rev-parse HEAD^{tree})" = "$_tree" &&
    printf "%s\n" "$_s" | grep -qx \
      "Revert \"feat(pay): pay with the schema (ABC-11)\" (ABC-11)" &&
-   printf "%s\n" "$_s" | grep -q "in src/pay2.ts (ABC-13)$" &&
+   printf "%s\n" "$_s" | grep -q "in src/pay2.ts:1 (ABC-13)$" &&
    ! printf "%s\n" "$_s" | grep -q "ABC-17" &&
    ! printf "%s\n" "$_s" | grep -q "drop the old helper"'
+
+# The file tier: r.ts conflicts (a later head commit edits next to
+# its line) and stays as head has it; s.ts gets its own change undone.
+printf 'r1\nr2\nr3\nr4\nr5\n' > "$_r/src/r.ts"
+printf 's1\ns2\ns3\n' > "$_r/src/s.ts"
+git -C "$_r" add src/r.ts src/s.ts
+git -C "$_r" commit -qm 'chore: r and s'
+git -C "$_r" update-ref refs/remotes/origin/main main
+git -C "$_h" merge -q --no-edit origin/main
+git -C "$_r" worktree add -q -b fix/me/abc-18-rs "$(wt abc-18-rs)" main
+printf 'abc-18-rs\n' >> "$LOCAL_CONFIG/worktrees/app.children"
+printf 'r1\nr2\nr3\nr4\nR5\n' > "$(wt abc-18-rs)/src/r.ts"
+printf 's1\ns2\nS3\n' > "$(wt abc-18-rs)/src/s.ts"
+put abc-18-rs src/o18.ts 'o18' 'feat(rs): r and s (ABC-18)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+hand src/r.ts 'R1
+r2
+r3
+R4
+R5' 'fix(rs): r1 and r4 (ABC-16)'
+logs <<EOF2
+TypeError: Nope18 is not a function
+    at <anonymous> ($_h/src/r.ts:1:1)
+    at <anonymous> ($_h/src/s.ts:1:1)
+EOF2
+br 18
+check 'file tier: its own change undone, a conflicting file kept as is' \
+  'grep -q "^ABC-18: reverted its changes to src/s.ts on head" "$_t/out" &&
+   test "$(cat "$_h/src/s.ts")" = "s1
+s2
+s3" && test "$(cat "$_h/src/r.ts")" = "R1
+r2
+r3
+R4
+R5" && test -f "$_h/src/o18.ts"'
+
+# A way that leaves a removed export imported is skipped.
+new abc-20-lib
+put abc-20-lib src/lib20.ts 'export const helper = 1;' 'feat(lib): lib (ABC-20)'
+put abc-20-lib src/u20.ts 'export const u = Nope20;' 'feat(lib): u (ABC-20)'
+new abc-21-use
+put abc-21-use src/use21.ts "import { helper } from './lib20';" \
+  'feat(use): use helper (ABC-21)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+logs <<EOF2
+ReferenceError: Nope20 is not defined
+    at <anonymous> ($_h/src/u20.ts:1:18)
+EOF2
+br 20
+check 'a removed export still imported: drop and reverts skipped, its line' \
+  'grep -q "^ABC-20: reverted its lines at src/u20.ts:1 on head" "$_t/out" &&
+   grep -q "would leave helper used at src/use21.ts:1" "$_t/out" &&
+   test -f "$_h/src/lib20.ts" && test ! -s "$_h/src/u20.ts"'
+
+# After moving head, its restarted stack is read: a new error at the
+# child's next line reverts that too; one elsewhere moves head back.
+export HEAD_STATUS_UP_QUIET=0.3 HEAD_STATUS_UP_WAIT=10
+printf 's1\tbe\t%s\n' "$_h/backend" > "$FAKE/panes"
+new abc-22-two
+put abc-22-two src/m22.ts 'export const k = 1;
+export const m = Gone1;
+export const n = Gone2;' 'feat(two): m22 (ABC-22)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+hand src/m22.ts 'export const k = 2;
+export const m = Gone1;
+export const n = Gone2;' 'fix(two): k (ABC-16)'
+logs <<EOF2
+ReferenceError: Gone1 is not defined
+    at <anonymous> ($_h/src/m22.ts:2:18)
+EOF2
+cat > "$FAKE/after.1" <<EOF2
+ReferenceError: Gone2 is not defined
+    at <anonymous> ($_h/src/m22.ts:2:18)
+EOF2
+br 22
+check 'restart: its next line erring is reverted too, head kept' \
+  'grep -q "^ABC-22: reverted its lines at src/m22.ts:2 on head.*then its lines at src/m22.ts:2" \
+     "$_t/out" && test "$(cat "$_h/src/m22.ts")" = "export const k = 2;" &&
+   test "$(git -C "$_h" log --format=%s -2 | grep -c "Revert.*(ABC-22)")" = 2'
+
+new abc-24-new
+put abc-24-new src/n24.ts 'export const n24 = Nope24;' 'feat(n): n24 (ABC-24)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+_was="$(git -C "$_h" rev-parse HEAD)"
+logs <<EOF2
+ReferenceError: Nope24 is not defined
+    at <anonymous> ($_h/src/n24.ts:1:18)
+EOF2
+cat > "$FAKE/after.1" <<EOF2
+TypeError: Boom is not a function
+    at <anonymous> ($_h/src/types.ts:1:1)
+EOF2
+: > "$FAKE/tell"
+br 24
+check 'restart: a new error elsewhere moves head back, broken, a brief' \
+  'test "$(git -C "$_h" rev-parse HEAD)" = "$_was" &&
+   grep -q "^ABC-24: head moved back" "$_t/out" &&
+   jq -e ".[\"abc-24-new\"] | .broken and .off == \"\"" "$_j" > /dev/null &&
+   grep -q "could not take your commits off head" "$FAKE/tell" &&
+   grep -q "Boom is not a function" "$_h/.jrb/broken-brief.txt"'
+: > "$FAKE/panes"
+
+# Restack squashes a commit with its partial and whole reverts.
+new abc-27-pr
+put abc-27-pr src/x27.ts 'x1
+x2' 'feat(x): x27 (ABC-27)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+hand src/x27.ts 'x2' 'Revert "feat(x): x27 (ABC-27)" in src/x27.ts:1 (ABC-27)'
+git -C "$_h" rm -q src/x27.ts
+git -C "$_h" commit -qm 'Revert "feat(x): x27 (ABC-27)" (ABC-27)'
+printf 'export const n24 = Nope24;\n' > "$_r/src/n24.ts"
+git -C "$_r" add src/n24.ts
+git -C "$_r" commit -qm 'feat(n): n24 (ABC-24) (#24)'
+git -C "$_r" update-ref refs/remotes/origin/main main
+_tree="$(git -C "$_h" rev-parse HEAD^{tree})"
+(cd "$_h" && head-status restack) 2> /dev/null
+check 'restack: a commit, its partial and whole revert go together' \
+  'test "$(git -C "$_h" rev-parse HEAD^{tree})" = "$_tree" &&
+   ! git -C "$_h" log --format=%s origin/main..HEAD | grep -q "ABC-27"'
 
 exit $_fail
