@@ -11,7 +11,8 @@ else
 fi
 
 # Board sections in order: a missing one is added before the next.
-_WT_SECTIONS='P0|IN PROGRESS|STALLED|HEAD|OWNER REVIEW|SHIPPING|PROD REVIEW|PAUSED'
+_WT_SECTIONS='P0|IN PROGRESS|STALLED|HEAD|OWNER REVIEW|SHIPPING|DEPLOYING'
+_WT_SECTIONS="$_WT_SECTIONS|PROD REVIEW|PAUSED"
 _WT_SECTIONS="$_WT_SECTIONS|BLOCKED|SNOOZED|TO ANNOUNCE|NEEDS FOCUS"
 _WT_SECTIONS="$_WT_SECTIONS|TEAM REVIEW"
 
@@ -1819,6 +1820,20 @@ _wt_settle() {
   test -z "$_st_path" || _notif_clear "$_st_path"
 }
 
+# `wt deployed [<branch|slug>]` (default: this worktree): its deploy
+# landed, so a row under # DEPLOYING moves to # PROD REVIEW, ready to
+# verify. Board only: its ticket is Needs live verification already,
+# and its deploy wait stays for the agent's deploy tell to end.
+# Elsewhere a no-op. wt-eta sync runs it on a PR's live step.
+_wt_deployed() {
+  _dp_m="$(_wt_match "${1:-$(git branch --show-current)}")"
+  test -n "$_dp_m" || return 0
+  _dp_b="$(printf '%s' "$_dp_m" | cut -f2)"
+  _dp_s="$(basename "$(printf '%s' "$_dp_m" | cut -f1)")"
+  test "$(_board_section "$_dp_b" "$_dp_s")" = DEPLOYING || return 0
+  _board_move "$_dp_b" "$_dp_s" 'PROD REVIEW'
+}
+
 _require_worktree() {
   _git_dir="$(cd "$(git rev-parse --git-dir)" && pwd)"
   _common="$(cd "$(git rev-parse --git-common-dir)" \
@@ -2022,8 +2037,12 @@ _wt_w8() {
   _require_worktree
   _self="$(basename "$(git rev-parse --show-toplevel)")"
   if test "${1:-}" = done; then
+    _wd_dep="$(awk -F '\t' -v s="$_self" '$1 == s && $7 ~ /^deploy:/ {
+      print 1; exit }' "$(_waiting_file)" 2>/dev/null)"
     _w8_drop "$_self"
     echo "wt: done waiting" >&2
+    # The deploy it waited on landed: verify it now.
+    test -z "$_wd_dep" || _wt_deployed "$(git branch --show-current)"
     return 0
   fi
   _on=""
@@ -2666,8 +2685,8 @@ _wt_clean_agents() {
 }
 
 # Remove every active worktree whose PR is merged, except
-# # PROD REVIEW / # TO ANNOUNCE entries (still to verify or
-# announce). Confirms
+# # DEPLOYING / # PROD REVIEW / # TO ANNOUNCE entries (still to
+# deploy, verify or announce). Confirms
 # each (read from /dev/tty); `-f`/`--force` skips prompts.
 # Needs gh. Safe to run — removal is reversible via resume.
 # Sweeps stale Claude worktrees first (_wt_clean_agents).
@@ -2728,8 +2747,8 @@ _wt_clean() {
     _p="$(_wt_worktrees \
       | awk -F"$_tab" -v b="$_b" '$2==b{print $1; exit}')"
     _sec="$(_board_section "$_b" "${_p##*/}")"
-    if test "$_sec" = 'PROD REVIEW' || test "$_sec" = 'TO ANNOUNCE'
-    then
+    if test "$_sec" = DEPLOYING || test "$_sec" = 'PROD REVIEW' \
+      || test "$_sec" = 'TO ANNOUNCE'; then
       echo "  kept $_b ($_sec: wt done once verified and announced)" >&2
       continue
     fi
@@ -2823,6 +2842,9 @@ case "${1:-}" in
     # on its way to production, nothing waits on me but checking it
     # arrived, so Needs live verification, not Ready to deploy, from
     # the moment the queue accepts it (wt-pr-watch runs this then).
+    # The board says # DEPLOYING until the deploy lands (`wt deployed`:
+    # wt-eta's live step, or `wt w8 done` on the deploy wait), so
+    # # PROD REVIEW holds only what I can verify now.
     _require_worktree
     _m_sec="$(_board_section "$(git branch --show-current)" \
       "$(basename "$(git rev-parse --show-toplevel)")")"
@@ -2835,8 +2857,8 @@ case "${1:-}" in
     test -z "$_m_pr" || _m_ship="$(timeout 30 jrb-hook . verdict \
       "$_m_pr" 2>/dev/null)" || _m_ship=""
     case "$_m_sec:$_m_ship" in
-      'PROD REVIEW':*|'TO ANNOUNCE':*|SHIPPING:) ;;
-      *:accepted) _wt_park 'PROD REVIEW' 'Needs live verification' ;;
+      'PROD REVIEW':*|'TO ANNOUNCE':*|DEPLOYING:*|SHIPPING:) ;;
+      *:accepted) _wt_park 'DEPLOYING' 'Needs live verification' ;;
       *) _wt_park 'SHIPPING' 'Ready to deploy' ;;
     esac
     # The merge a `wt w8 --on merge:#N` waits on.
@@ -2855,12 +2877,13 @@ case "${1:-}" in
       END { exit !f }' "$(_waiting_file)" 2>/dev/null; then
       _wt_w8 --on "deploy:#$_m_pr" \
         "PR #$_m_pr deploy to production, then verify it live, then \
-wt ra (Rasmus announces it on demand)"
+wt ra (announced on demand)"
     fi
     _unblock_dependents "$(basename "$(git rev-parse --show-toplevel)")" \
       merged
     ;;
   rp) _wt_park 'PROD REVIEW' 'Needs live verification' ;;
+  deployed) shift; _wt_deployed "$@" ;;
   ra) _require_worktree
     _live_gate "$(git branch --show-current)" \
       "$(git rev-parse --show-toplevel)" || exit 1

@@ -85,6 +85,7 @@ case "$_section" in
     _at="$(awk -F '\t' -v s="$_slug" '$1 == s { print $3; exit }' \
       "$_cfg.snoozed" 2>/dev/null | tr T ' ')"
     _section="$_section${_at:+ $_at}" ;;
+  DEPLOYING) _c=green ;;
   'PROD REVIEW') _c=magenta ;;
   'TO ANNOUNCE') _c=blue ;;
   BLOCKED) _c=red ;;

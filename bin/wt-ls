@@ -82,8 +82,8 @@ ticket number):
            (`ticket done`, `ticket canceled`), else its PR merged or
            closed, else untouched 14 days (WT_LS_STALE_DAYS); or
            upstream branch gone, worktree gone; a Done ticket or
-           merged PR under PROD REVIEW, TO ANNOUNCE or SHIPPING is
-           not stale
+           merged PR under SHIPPING, DEPLOYING, PROD REVIEW or TO
+           ANNOUNCE is not stale
   unstarted  a Linear ticket not started (Backlog, Todo), mine or in a
            team of $WT_LS_TEAMS (default RAS), that no unit carries:
            work to pick (`wd start REF`). Its session is the slug a
@@ -152,7 +152,7 @@ the latest of its worktree's git index or HEAD and its live chat's
 last status change (`-`: neither known).
 --tsv: status session repo branch agent idle board head pr why path
 age hold (warm: its close time; idle: its keep reason) eta (a
-SHIPPING or PROD REVIEW row's `live ~21:40, 25m late`, wt-eta; shown
+SHIPPING, DEPLOYING or PROD REVIEW row's `live ~21:40, 25m late`, wt-eta; shown
 on its row too) url (an unstarted ticket's Linear URL, else -) linear
 (its ticket's state, `?` not cached, `-` no ticket), one row per
 unit, no headings; why has `quiet` for a quiet one (`wt quiet`: its tells are held). Working/warm/idle come
@@ -214,8 +214,8 @@ HOLDS = [("asked me", "asked me"), ("focused", "focused"),
          ("tell on its way", "tell"), ("wt w8", "w8"), ("wakeup", "timer"),
          ("cron", "timer"), ("keep list", "keep"), ("busy", "parked")]
 NOW = time.time()
-NOT_STALE = {"PROD REVIEW", "TO ANNOUNCE", "SHIPPING"}
-SHIP_ETA = {"SHIPPING", "PROD REVIEW"}
+NOT_STALE = {"PROD REVIEW", "TO ANNOUNCE", "SHIPPING", "DEPLOYING"}
+SHIP_ETA = {"SHIPPING", "DEPLOYING", "PROD REVIEW"}
 
 
 def run(cmd, cwd=None, timeout=30):

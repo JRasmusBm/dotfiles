@@ -696,6 +696,9 @@ def judge(b, it, st, seen=()):
         why = f"merged {day(pr and pr.get('mergedAt'))}: announce"
     elif sec == 'PROD REVIEW':
         why = 'verify in prod'
+    elif sec == 'DEPLOYING':
+        why = (pr and hook_next(b, it, pr)) or \
+                'deploying: verify once live'
     elif sec == 'SHIPPING' and closed:
         why = hook_next(b, it, pr) or 'merged: ship it'
     elif sec == 'OWNER REVIEW':

@@ -755,8 +755,10 @@ def judge(ch):
         return out(sec, ch['rest'] or sec.lower())
     if sec in ('TO ANNOUNCE', 'PROD REVIEW'):
         return out(sec, f'{prs} live', wk(merged) if merged else el)
-    if st == 'MERGED':
-        return out('SHIPPING', f'{prs} merged, deploying', wk(merged))
+    if st == 'MERGED' or sec == 'DEPLOYING':
+        return out('SHIPPING', f'{prs} merged, deploying' if merged
+                   else f'{prs} accepted, deploying',
+                   wk(merged) if merged else el)
     if sec == 'SHIPPING' and ch['rest'].startswith('snoozed to '):
         return out('SHIPPING', f'{prs} ships {ch["rest"][11:]}')
     if sec == 'SHIPPING':
