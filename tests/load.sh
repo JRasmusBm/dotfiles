@@ -101,7 +101,7 @@ printf '{"date": "%s", "at": %s, "sum": {"main": 3e6, "sub": 5e6,
   "$(date +%F)" "$(date +%s)" > "$LOCAL_CONFIG/tok-pace/burn.json"
 _out="$(_load)"
 _check "tokens: the pool and today's burn, from tok-pace's caches" \
-  'printf "%s\n" "$_out" | grep -q "^tokens   50/100% left, today 0% of " \
+  'printf "%s\n" "$_out" | grep -q "^tokens   used 50/100%, today 0% of " \
     && printf "%s\n" "$_out" | grep -qx "         8M today: main 3M, agents 5M: builder 5M"'
 
 _check "every line fits 80 columns" \

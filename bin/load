@@ -8,7 +8,7 @@
                   worktree, how long it has held it, its CPU and RAM;
                   memory; the worktrees using the Mac most; the
                   queue; the pool; tokens (tok-pace): the week's
-                  account pool left, today's use against its per-
+                  account pool used, today's use against its per-
                   workday budget, when it runs out; today's tokens,
                   main threads vs agents by type, the top places;
                   then act: only what I can act on, each with its
