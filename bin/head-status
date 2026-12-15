@@ -1373,13 +1373,16 @@ def graft(hpath, tip, picks):
 
 DECL = re.compile(r'^(\s*)(export\s+(?:default\s+)?)?(?:declare\s+)?'
                   r'(?:async\s+)?(?:const|let|var|function\*?|class|type|'
-                  r'interface|enum|def)\s+([A-Za-z_$][\w$]*)')
+                  r'interface|enum|def)\s+([A-Za-z_$][\w$]*)'
+                  r'(?=\s*[=(<{:;,]|\s+(?:extends|implements)\b|\s*$)')
 EXPORTS = re.compile(r'^\s*export\s*(?:type\s*)?\{([^}]*)\}')
 
 
 def decls(text):
-    """[(name, exported)] a line declares: an export, a top-level Python
+    """[(name, exported)] a top-level line declares: an export, a Python
     def or class (importable), else local to its file."""
+    if text[:1] in (' ', '\t'):
+        return []
     m = DECL.match(text)
     if m:
         py = not m.group(1) and re.match(r'(?:def|class)\s', text)
@@ -1396,9 +1399,10 @@ def grep_words(hpath, rev, names, paths=()):
     if not names:
         return out
     word = re.compile(r'[A-Za-z_$][\w$]*')
-    for ln in sh('git', '-C', hpath, 'grep', '-n', '-w', '-I', '-F',
-                 *[a for x in sorted(names) for a in ('-e', x)], rev,
-                 '--', *paths).splitlines():
+    pat = r'(?<![\w$])(?:' + '|'.join(map(re.escape, sorted(names))) + \
+        r')(?![\w$])'
+    for ln in sh('git', '-C', hpath, 'grep', '-n', '-I', '-P', '-e', pat,
+                 rev, '--', *paths).splitlines():
         parts = ln.split(':', 3)
         if len(parts) < 4 or not parts[2].isdigit():
             continue
@@ -1496,9 +1500,9 @@ def own_hunks(hpath, c, f):
 def line_revert(hpath, old, mine, t, spots, names):
     """Reverts of only the lines mine (t's commits) added that the errors
     point at: each spot (file, line) blame gives to one of mine, and
-    each line of mine using a missing name (names: what the errors name
-    or head removed a definition of) that nothing else uses, defines or
-    imports. Each line reverse-applied (a hunk of mine wholly picked
+    in those files each line of mine using a missing name (names: what
+    the errors name or head removed a definition of) used nowhere else
+    and neither defined nor imported there. Each line reverse-applied (a hunk of mine wholly picked
     gets its old lines back, else its picked lines go), one commit per
     commit of mine, newest first, `Revert "<subj>" in <file>:<lines>
     (<t>)`. (new tip, ['file:line', ...]); (old, []) when none."""
@@ -1506,10 +1510,14 @@ def line_revert(hpath, old, mine, t, spots, names):
     want = {}
     for f, n in spots:
         want.setdefault(f, set()).add(n)
-    theirs = sorted(set(sh('git', '-C', hpath, 'show', '--format=',
-                           '--name-only', *by).split()))
-    occ = grep_words(hpath, old, names, theirs) if theirs else {}
-    occ = grep_words(hpath, old, set(occ))
+    theirs = set(want)
+    word, used = re.compile(r'[A-Za-z_$][\w$]*'), set()
+    for ln in sh('git', '-C', hpath, 'show', '--format=', '-U0',
+                 '--no-color', *by, '--', *theirs).splitlines():
+        if ln[:1] == '+' and not ln.startswith('+++'):
+            used |= set(word.findall(ln)) & set(names)
+    occ = {x: hs for x, hs in grep_words(hpath, old, used).items()
+           if all(f in theirs for f, _, _ in hs)}
     files = sorted(set(want) | {f for hs in occ.values() for f, _, _ in hs})
     blame = dict(zip(files, [blame_lines(hpath, old, f) for f in files]))
     for x, hs in occ.items():
