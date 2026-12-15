@@ -66,8 +66,8 @@ fix/x-13
 fix/x-12
 X
 printf 'fix/x-14\tIN PROGRESS\n' > "$LOCAL_CONFIG/worktrees/r.p0"
-echo x-10 > "$LOCAL_CONFIG/worktrees/r.heads"
-printf 'x-11\tx-10\n' > "$LOCAL_CONFIG/worktrees/r.children"
+echo x-10 > "$LOCAL_CONFIG/worktrees/r.head"
+printf 'x-11\n' > "$LOCAL_CONFIG/worktrees/r.children"
 printf '{"fix/x-13": [7, "MERGED"], "fix/x-12": [6, "MERGED"]}' \
   > "$LOCAL_CONFIG/wt-ls.prs/r"
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# tests/wt-tell-head.sh [BIN] — a head (<repo>.heads) takes no tells:
+# tests/wt-tell-head.sh [BIN] — a head (<repo>.head) takes no tells:
 # wt-tell prints `not sent` naming the restack and exits 0, from its
 # child, any other unit and a hand relay's `-` key alike; its own w8
 # keys still go through. Other worktrees are told as before.
@@ -27,8 +27,8 @@ chmod +x "$FAKE/notify"
 _r="$_t/repo"
 mkdir -p "$_r/.worktrees/h" "$_r/.worktrees/c/sub" "$_r/.worktrees/o"
 _cf="$LOCAL_CONFIG/worktrees/repo"
-echo h > "$_cf.heads"
-printf 'c\th\n' > "$_cf.children"
+echo h > "$_cf.head"
+printf 'c\n' > "$_cf.children"
 reset() { rm -f "$FAKE/pinged" "$LOCAL_CONFIG/wt-told"; }
 from() { _d="$1"; shift; ( cd "$_r/.worktrees/$_d" && wt-tell "$@" ) \
   2> "$_t/err"; }

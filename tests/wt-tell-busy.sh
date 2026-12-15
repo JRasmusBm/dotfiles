@@ -356,7 +356,7 @@ chmod +x "$FAKE/head-status"
 tell k23
 check "no child: no note asked for" \
   'test "$(cat "$FAKE/msg")" = "$_sid|hello k23" && test ! -e "$FAKE/hs"'
-printf 'w\th\n' > "$LOCAL_CONFIG/worktrees/repo.children"
+printf 'w\n' > "$LOCAL_CONFIG/worktrees/repo.children"
 fresh; tell k24
 check "a child: the note ends the prompt, asked for its chat" \
   'test "$(cat "$FAKE/msg")" = "$_sid|hello k24 Also: land it (rerere)" &&

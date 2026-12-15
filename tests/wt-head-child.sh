@@ -3,10 +3,10 @@
 # tests/wt-head-child.sh [BIN] — `wt fix` run in a head's worktree, or
 # in one of its children's, makes the new worktree that head's child
 # (<repo>.children) off origin/<base>, never off the child's own
-# commits (RAS-186); run in a worktree that is neither, it is no
-# child and starts at HEAD, unless the repo has a default head, which
-# it joins. A child's kickoff names the head-child skill (RAS-195). Temp origin, clone, config; tmux, prio, flow-lead
-# and jrb-hook are stubs.
+# commits (RAS-186); run in a worktree that is neither, it starts at
+# HEAD and joins the repo's head, if any. A child's kickoff names the
+# head-child skill (RAS-195). Temp origin, clone, config; tmux, prio,
+# flow-lead and jrb-hook are stubs.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,12 +47,12 @@ for s in abc-1-head abc-2-child abc-3-loose; do
   git -C "$_t/app" worktree add -q -b "fix/jrb/$s" "$_t/app/.worktrees/$s"
   git -C "$_t/app/.worktrees/$s" commit -q --allow-empty -m "$s work"
 done
-echo abc-1-head > "$LOCAL_CONFIG/worktrees/app.heads"
-printf 'abc-2-child\tabc-1-head\n' > "$LOCAL_CONFIG/worktrees/app.children"
+echo abc-1-head > "$LOCAL_CONFIG/worktrees/app.head"
+printf 'abc-2-child\n' > "$LOCAL_CONFIG/worktrees/app.children"
 
 fix() { ( cd "$_t/app/.worktrees/$1" && wt fix "$2" ) >/dev/null 2>&1; }
 at() { git -C "$_t/app" rev-parse "fix/jrb/$1" 2>/dev/null; }
-child() { grep -qx "$1	abc-1-head" "$LOCAL_CONFIG/worktrees/app.children"; }
+child() { grep -qx "$1" "$LOCAL_CONFIG/worktrees/app.children"; }
 
 fix abc-1-head "from head"
 check 'started in the head: its child, off origin/main' \
@@ -60,22 +60,19 @@ check 'started in the head: its child, off origin/main' \
 fix abc-2-child "from child"
 check 'started in a child: the same head'"'"'s child, off origin/main' \
   'child from-child && test "$(at from-child)" = "$_base"'
-echo abc-0-other >> "$LOCAL_CONFIG/worktrees/app.heads"
 fix abc-3-loose "from loose"
-check 'started in a worktree on no head: no child, at its HEAD' \
-  '! grep -q "^from-loose" "$LOCAL_CONFIG/worktrees/app.children" &&
-   test "$(at from-loose)" = "$(at abc-3-loose)"'
+check 'started in a worktree on no head: at its HEAD, joins head' \
+  'child from-loose && test "$(at from-loose)" = "$(at abc-3-loose)"'
 kickoff() { sed -nE 's#.*cat ([^)]*)\).*#\1#p' "$_t/keys" | tail -1 \
   | xargs cat; }
 fix abc-1-head https://linear.app/x/issue/ABC-9/kid
 check 'a child'"'"'s kickoff: run head-child first' \
   'kickoff | grep -q "You land on head branch abc-1-head: run the head-child skill first"'
 fix abc-3-loose https://linear.app/x/issue/ABC-8/loose
-check 'no head: no head-child in the kickoff' '! kickoff | grep -q head-child'
-git -C "$_t/app" worktree add -q -b fix/jrb/abc-4-clean \
-  "$_t/app/.worktrees/abc-4-clean" origin/main
-echo abc-1-head > "$LOCAL_CONFIG/worktrees/app.default-head"
-fix abc-4-clean https://linear.app/x/issue/ABC-7/joins
-check 'started on no head, a default head: joins it, the kickoff says so' \
-  'child abc-7-joins && kickoff | grep -q "head branch abc-1-head"'
+check 'started on no head: joins head, the kickoff says so' \
+  'child abc-8-loose && kickoff | grep -q "head branch abc-1-head"'
+rm "$LOCAL_CONFIG/worktrees/app.head"
+fix abc-3-loose https://linear.app/x/issue/ABC-7/nohead
+check 'a repo with no head: no head-child in the kickoff' \
+  '! child abc-7-nohead && ! kickoff | grep -q head-child'
 exit $_fail

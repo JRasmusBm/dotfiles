@@ -109,7 +109,7 @@ check "try it: steps render as an ordered list" \
 # A head: the cached `head-status --full all` with its mtime, then the
 # head's doc, with `*` matching whole ticket IDs.
 export XDG_CACHE_HOME="$_t/cache"
-echo abc-1 > "$LOCAL_CONFIG/worktrees/repo.heads"
+echo abc-1 > "$LOCAL_CONFIG/worktrees/repo.head"
 (cd "$_w1" && wt doc) </dev/null
 check "head, no cache yet: says who writes it, then the doc" \
   'grep -q "^no head-status yet: head-status-sync writes" "$FAKE/seen" &&
@@ -126,7 +126,7 @@ check "head: the cache with its mtime, then the doc" \
      "$(grep -n "^## ABC-7" "$FAKE/seen" | cut -d: -f1)"'
 check "head: * matches whole IDs" \
   'grep -qe "-c setlocal iskeyword+=- " "$FAKE/opened"'
-rm -f "$LOCAL_CONFIG/worktrees/repo.heads"
+rm -f "$LOCAL_CONFIG/worktrees/repo.head"
 
 _h="$_t/home"
 mkdir -p "$_h/.private/bin"

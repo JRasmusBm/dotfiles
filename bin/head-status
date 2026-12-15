@@ -121,9 +121,10 @@ origin's head is behind head's tip. One line per child: ticket, PR,
 state (PR and CI, on head or not), time since it moved, what it
 does. A child stays listed until `wt done`/`wt cancel`.
 
-Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.children (child
-<TAB>head), the board <repo> and its .waiting/.snoozed/.blocked/
-.needsfocus/.registry files (wt), git (head commits by subject
+Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.head (the repo's
+one head) and <repo>.children (its children, one slug each), the
+board <repo> and its .waiting/.snoozed/.blocked/.needsfocus/.registry
+files (wt), git (head commits by subject
 ticket; a commit is in base when none of its changed lines differ
 between base and head, which squash merges don't defeat), each
 child's .jrb/doc.md header, and one gh GraphQL call for all my PRs
@@ -131,12 +132,12 @@ since the head began (outside `sync`, sync's answer while under
 PRS_AGE old). Head and base tips unmoved, the in-base verdicts come
 from .state-<head>.json.
 
-`sync` writes `head-status --full all` of each head listed in
-<repo>.heads, for each repo in $WT_SYNC_REPOS (default: ~/.config/
+`sync` writes `head-status --full all` of the head <repo>.head names,
+for each repo in $WT_SYNC_REPOS (default: ~/.config/
 wt-sync-repos, as wt-sync), to $XDG_CACHE_HOME/head-status/<repo>/
 <head> (default ~/.cache): `wt doc` (M-w) on a head shows it. Cards
 start `## <ticket>` and name other tickets by bare number, so with
-iskeyword+=- a `*` on an overview ID lands on its card. Each head's
+iskeyword+=- a `*` on an overview ID lands on its card. The head's
 sync then runs the repo's `jrb-hook <root> children <head>`, so the
 repo can mirror each child where it tracks work. Its stdin has one
 line per child with a worktree, `<ticket> TAB <workstream> TAB
@@ -265,6 +266,12 @@ def tnum(t):
 
 # --- where we are -----------------------------------------------------
 
+def the_head(repo):
+    """The repo's head (`wt head`), or None."""
+    return next((r[0] for r in tsv(os.path.join(CONF, 'worktrees',
+                                                repo + '.head'))), None)
+
+
 def locate():
     top = sh('git', 'rev-parse', '--show-toplevel').strip()
     common = sh('git', 'rev-parse', '--git-common-dir').strip()
@@ -275,18 +282,15 @@ def locate():
     repo = os.path.basename(root)
     wtd = os.path.join(CONF, 'worktrees')
     slug = os.path.basename(top)
-    heads = [r[0] for r in tsv(os.path.join(wtd, repo + '.heads'))]
-    children = tsv(os.path.join(wtd, repo + '.children'))
-    head = slug if slug in heads else next(
-        (r[1] for r in children if len(r) > 1 and r[0] == slug), None)
-    if not head:
+    head = the_head(repo)
+    kids = [r[0] for r in tsv(os.path.join(wtd, repo + '.children'))]
+    if not head or slug not in kids + [head]:
         sys.exit(f'head-status: {slug} is no head (`wt head`) nor a '
                  'child of one')
     base = sh('git', '-C', root, 'symbolic-ref',
               'refs/remotes/origin/HEAD').strip().replace(
                   'refs/remotes/', '') or 'origin/main'
-    return root, repo, head, base, [r[0] for r in children
-                                    if len(r) > 1 and r[1] == head]
+    return root, repo, head, base, kids
 
 
 # --- git --------------------------------------------------------------
@@ -1008,8 +1012,8 @@ def stale(root, slug):
     top = sh('git', '-C', path, 'rev-parse', '--show-toplevel').strip() \
         if os.path.isdir(path) else ''
     if not top or os.path.realpath(top) != os.path.realpath(path):
-        return (f'stale head entry: {slug} has no worktree: drop it '
-                f'from {repo}.heads\n')
+        return (f'stale head entry: {slug} has no worktree: drop '
+                f'{repo}.head\n')
     on = sh('git', '-C', path, 'branch', '--show-current').strip()
     want = (side(repo, 'registry').get(slug) or [None, None])[1]
     if want and on != want:
@@ -1394,11 +1398,9 @@ def child_at(path):
         return None
     root, rest = path.split('/.worktrees/', 1)
     slug, repo = rest.split('/')[0], os.path.basename(root)
-    wtd = os.path.join(CONF, 'worktrees')
-    head = next((r[1] for r in tsv(os.path.join(wtd, repo + '.children'))
-                 if len(r) > 1 and r[0] == slug), None)
-    if not head or head not in {r[0] for r in tsv(
-            os.path.join(wtd, repo + '.heads'))}:
+    head = the_head(repo)
+    if not head or slug not in {r[0] for r in tsv(os.path.join(
+            CONF, 'worktrees', repo + '.children'))}:
         return None
     return root, repo, slug, head
 
@@ -1707,10 +1709,9 @@ def sync():
             repos = open(os.path.expanduser('~/.config/wt-sync-repos')).read()
         except OSError:
             repos = ''
-    wtd = os.path.join(CONF, 'worktrees')
-    jobs = [(root, r[0]) for root in repos.split()
-            for r in tsv(os.path.join(wtd, os.path.basename(root) + '.heads'))
-            if os.path.isdir(os.path.join(root, '.worktrees', r[0]))]
+    jobs = [(root, h) for root in repos.split()
+            for h in [the_head(os.path.basename(root))]
+            if h and os.path.isdir(os.path.join(root, '.worktrees', h))]
     with cf.ThreadPoolExecutor(8) as ex:
         list(ex.map(lambda j: sync_one(*j), jobs))
 

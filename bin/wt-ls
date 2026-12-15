@@ -369,9 +369,9 @@ def moved_from(f):
 
 
 def heads(repo):
-    hs = {r[0] for r in rows(os.path.join(BOARDS, repo + ".heads"))}
-    kids = {r[0]: r[1] for r in rows(os.path.join(BOARDS, repo + ".children"))
-            if len(r) > 1}
+    hs = {r[0] for r in rows(os.path.join(BOARDS, repo + ".head"))[:1]}
+    kids = {r[0]: h for r in rows(os.path.join(BOARDS, repo + ".children"))
+            for h in hs}
     return hs, kids
 
 
