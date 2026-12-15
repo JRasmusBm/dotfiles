@@ -276,15 +276,28 @@ check 'head is held, the overview saying its check still runs' \
 check 'every sync log line is stamped' \
   'test -s "$_t/sync.log" && ! grep -vE \
      "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} " "$_t/sync.log"'
+_o1="$(ctip abc-4-gamma)"
+child abc-4-gamma o2.txt later 'feat(o): later (ABC-4)'
+sync2
+check 'a child commit while the check runs does not start another' \
+  'test "$(grep -c " $(ctip abc-4-gamma)$" "$FAKE/checks")" = 0'
 rm "$FAKE/hang"
 for _i in $(seq 50); do
   test -f "$XDG_CACHE_HOME/head-status/app/.gate-abc-1-head/running" ||
     break; sleep 0.2; done
 sync2
-check 'once the check answers, the next sync lands it' \
-  'test "$(cat "$_h/o.txt")" = hangs && test -z "$(held)"'
+check 'once the check answers, the next sync lands what it checked' \
+  'test "$(cat "$_h/o.txt")" = hangs && test ! -f "$_h/o2.txt" &&
+   test -z "$(held)"'
 check 'the check ran once for all those passes' \
-  'test "$(grep -c " $(ctip abc-4-gamma)$" "$FAKE/checks")" = 1'
+  'test "$(grep -c " $_o1$" "$FAKE/checks")" = 1'
+sync2
+for _i in $(seq 50); do
+  test -f "$XDG_CACHE_HOME/head-status/app/.gate-abc-1-head/running" ||
+    break; sleep 0.2; done
+sync2
+check "the commit made meanwhile lands on the passes after" \
+  'test "$(cat "$_h/o2.txt")" = later'
 check "the gate's log has the check's outcome, stamped" \
   'grep -qE "^[0-9-]{10} [0-9:]{8} abc-1-head [0-9a-f]{11}: clean$" \
      "$XDG_CACHE_HOME/head-status/app/.gate-abc-1-head/log"'
