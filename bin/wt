@@ -2854,7 +2854,8 @@ case "${1:-}" in
       "$(git rev-parse --show-toplevel)")" '$1 == s { f = 1 }
       END { exit !f }' "$(_waiting_file)" 2>/dev/null; then
       _wt_w8 --on "deploy:#$_m_pr" \
-        "PR #$_m_pr deploy to production, then verify it live"
+        "PR #$_m_pr deploy to production, then verify it live, then \
+announce (flow announce node)"
     fi
     _unblock_dependents "$(basename "$(git rev-parse --show-toplevel)")" \
       merged

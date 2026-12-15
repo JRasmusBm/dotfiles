@@ -5,8 +5,8 @@ answer: re-decide its channel and audience too.
 
 - Is it still unsettled? Is the ticket still in Needs announcement
   (Rasmus moving it on, e.g. to Done, means he decided it needed no
-  post), and has nobody announced it yet, in the channel or from a
-  related ticket?
+  post; an agent's `wt done` doesn't), and has nobody announced it
+  yet, in the channel or from a related ticket?
 - Is the change in a shared repository where communication even
   makes sense?
 - Has it reached the people it's for? An internal fix is for the
