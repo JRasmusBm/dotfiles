@@ -31,7 +31,8 @@ alone moves it.
 ## Joining and leaving
 
 A repo has one head. New units join it on their own; `wt parent`
-in your worktree joins it, and `wt parent off` leaves. Joining is
+in your worktree joins it (`wt rd` does too), and `wt parent off`
+leaves; `wt parent off "<why>"` stays off on purpose. Joining is
 refused for a branch holding head's own commits: rebase onto base,
 keeping only yours (it names the command).
 

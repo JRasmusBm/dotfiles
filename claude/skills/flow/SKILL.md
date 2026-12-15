@@ -53,7 +53,8 @@ current now, before I act, hand off or wait?
     Assumes: <one line each>
 
     ## Try it
-    <where on the repo's head: page, workspace, flag or command>
+    <where on the repo's head (off it on purpose: where, and why):
+    page, workspace, flag or command>
     1. <click or run this> → <expect that>
     Today: <what he'd see there before this change>
 

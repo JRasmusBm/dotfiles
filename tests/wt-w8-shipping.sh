@@ -6,8 +6,10 @@
 # is already armed, and `wt merged` (merged, or accepted by the ship
 # queue) ends the wait and moves the row on: accepted, to # DEPLOYING
 # until the deploy lands (`wt deployed`, or `wt w8 done` on the deploy
-# wait), then # PROD REVIEW. With a repo head, `wt rd` refuses a unit
-# off it.
+# wait), then # PROD REVIEW. With a repo head, `wt rd` joins a unit
+# off it (refused, one line, when the join is), refuses a child whose
+# autoland conflicts or parked it, and parks as is one opted out
+# (`wt parent off <why>`).
 # Other waits leave the row where it is. Temp repo and LOCAL_CONFIG;
 # tmux, Linear, gh and the other neighbours are logging fakes.
 
@@ -17,7 +19,8 @@ _bin="${1:-$_root/bin}"
 _t="$(mktemp -d /tmp/wship.XXXX)"
 test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
 unset TMUX TMUX_PANE CLAUDECODE
-export LOCAL_CONFIG="$_t/cfg" FAKE="$_t/fake" TMUX_TMPDIR="$_t/tmux"
+export LOCAL_CONFIG="$_t/cfg" FAKE="$_t/fake" TMUX_TMPDIR="$_t/tmux" \
+  XDG_CACHE_HOME="$_t/cache" WT_NO_FETCH=1
 mkdir -p "$LOCAL_CONFIG/worktrees" "$FAKE/bin" "$TMUX_TMPDIR"
 for c in tmux notif notify tsp wt-tell lin jrb-hook gh pr-push-check; do
   printf '#!/bin/sh\necho "%s $*" >> "$FAKE/calls"\n' "$c" \
@@ -42,7 +45,8 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; _fail=1; fi; }
 git init -q -b main "$_t/app"
 _r="$_t/app"
 git -C "$_r" commit -q --allow-empty -m init
-for s in x y z; do
+git -C "$_r" update-ref refs/remotes/origin/main HEAD
+for s in x y z w o; do
   git -C "$_r" worktree add -q -b "fix/jrb/$s" "$_r/.worktrees/$s"
 done
 _of="$LOCAL_CONFIG/worktrees/app"
@@ -130,17 +134,61 @@ check 'rd: row under OWNER REVIEW' 'insec "OWNER REVIEW" fix/jrb/z'
 wt_ z sh
 check 'sh: row under SHIPPING' 'insec SHIPPING fix/jrb/z'
 
-echo '# with a head, rd parks only a unit on it'
+echo '# with a head, rd puts the unit on it first'
+_cf="$LOCAL_CONFIG/worktrees/app.children"
 echo y > "$LOCAL_CONFIG/worktrees/app.head"
+git -C "$_r/.worktrees/y" commit -q --allow-empty -m "head work"
+wt_ z rd && _rc=0 || _rc=$?
+check 'off head: joins it, under OWNER REVIEW' \
+  'test "$_rc" = 0 && grep -qx z "$_cf" && insec "OWNER REVIEW" fix/jrb/z'
+
+git -C "$_r/.worktrees/w" reset -q --hard fix/jrb/y
+wt_ w sh
+: > "$_t/err"
+wt_ w rd && _rc=0 || _rc=$?
+check 'join refused: one line with its reason, row stays' \
+  'test "$_rc" != 0 && insec SHIPPING fix/jrb/w && ! grep -qx w "$_cf" &&
+   test "$(wc -l < "$_t/err")" -eq 1 && grep -q "can.t join head y" "$_t/err" &&
+   grep -q "rebase --onto" "$_t/err"'
+
+wt_ z sh
+_tip="$(git -C "$_r/.worktrees/z" rev-parse HEAD)"
+mkdir -p "$XDG_CACHE_HOME/head-status/app"
+printf '{"z": {"bad": "%s", "why": "conflict", "sha": "%s", "subj": "z work", "files": ["a.txt"]}}\n' \
+  "$_tip" "$_tip" > "$XDG_CACHE_HOME/head-status/app/.landed-y.json"
 : > "$_t/err"
 wt_ z rd && _rc=0 || _rc=$?
-check 'off head: refused in one line, row stays' \
+check 'conflicted child: refused in one line naming the fix, row stays' \
   'test "$_rc" != 0 && insec SHIPPING fix/jrb/z &&
-   test "$(wc -l < "$_t/err")" -eq 1 && grep -q "wt parent" "$_t/err"'
-echo z > "$LOCAL_CONFIG/worktrees/app.children"
-wt_ z rd
-check 'its child: under OWNER REVIEW' 'insec "OWNER REVIEW" fix/jrb/z'
-rm "$LOCAL_CONFIG/worktrees/app.head" "$LOCAL_CONFIG/worktrees/app.children"
+   test "$(wc -l < "$_t/err")" -eq 1 && grep -q "conflicts on head y" "$_t/err" &&
+   grep -q rerere "$_t/err"'
+printf '{"z": {"bad": "%s", "parked": true, "why": "breaks head load", "files": ["a.txt"]}}\n' \
+  "$_tip" > "$XDG_CACHE_HOME/head-status/app/.landed-y.json"
+: > "$_t/err"
+wt_ z rd && _rc=0 || _rc=$?
+check 'parked child: refused in one line, row stays' \
+  'test "$_rc" != 0 && insec SHIPPING fix/jrb/z &&
+   test "$(wc -l < "$_t/err")" -eq 1 && grep -q "parked off head y" "$_t/err"'
+printf '{"z": {"tip": "%s"}}\n' "$_tip" \
+  > "$XDG_CACHE_HOME/head-status/app/.landed-y.json"
+wt_ z rd && _rc=0 || _rc=$?
+check 'clean child: under OWNER REVIEW' \
+  'test "$_rc" = 0 && insec "OWNER REVIEW" fix/jrb/z'
+
+wt_ o parent off "infra change" >/dev/null
+wt_ o rd > "$_t/out" && _rc=0 || _rc=$?
+check 'opted out: parks as is, no join, says why' \
+  'test "$_rc" = 0 && insec "OWNER REVIEW" fix/jrb/o && ! grep -qx o "$_cf" &&
+   grep -q "stays off head y: infra change" "$_t/out"'
+printf 'ref-o\t%s\n' "$(printf '%s\t' a b o c d e f g h i)$_r/.worktrees/o" \
+  > "$_t/rows"
+check 'land dim: off with its reason' \
+  'printf "ref-o\n" | WT_REF_ROWS="$_t/rows" head-status dim |
+   grep -q "\"state\": \"off\", \"why\": \"infra change\""'
+wt_ o parent >/dev/null
+check 'joining drops the opt-out' \
+  '! grep -q "^o	" "$LOCAL_CONFIG/worktrees/app.offhead"'
+rm "$LOCAL_CONFIG/worktrees/app.head" "$_cf"
 wt_ z sh
 
 echo '# snoozed while SHIPPING: the row stays, the date shows'
