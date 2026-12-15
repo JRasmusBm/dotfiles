@@ -24,7 +24,12 @@ $LOCAL_CONFIG/strays/. Its ref is `stray:<source ref>`, its source
                  or a row's, else ~/.private/bin/wt-start-repo, else
                  the cwd's) and In Progress, as `wd start`; the rows
                  clear once it started. A retry reuses the ticket,
-                 and the worktree a failed `wt feat` left
+                 and the worktree a failed `wt feat` left. It checks
+                 each has a team, says it started and gives the shell
+                 back: the rest runs in the background (log
+                 $LOCAL_CONFIG/nld.log) and `notify` tells how it
+                 went, `started TK in REPO` (fyi) or the error (a
+                 fail row). NLD_FG=1: all in the foreground
   nld tasks      the same, a ticket per row
   nld resume     `wt resume` its old worktree, tell its agent the
                  replies and a short thread (wt-tell key
@@ -102,7 +107,11 @@ def module(name):
     return m
 
 
+SAID = []
+
+
 def say(msg):
+    SAID.append(msg)
     print("nld: " + msg, file=sys.stderr)
 
 
@@ -304,9 +313,8 @@ def teams_of(items):
 def ticket_of(items, gql):
     """(identifier, url) of one ticket for items, created once: a
     retry reuses it."""
-    have = {(s.get("issue_id"), s.get("issue")) for s in items}
-    if len(have) == 1 and None not in next(iter(have)):
-        return next(iter(have))
+    if reused(items):
+        return reused(items)
     teams = teams_of(items)
     if not teams:
         raise RuntimeError("no team: no old ticket and no $STRAY_TEAM")
@@ -337,6 +345,12 @@ def ticket_of(items, gql):
     return i["identifier"], i["url"]
 
 
+def reused(items):
+    have = {(s.get("issue_id"), s.get("issue")) for s in items}
+    return next(iter(have)) if len(have) == 1 \
+        and None not in next(iter(have)) else None
+
+
 def title_of(items):
     return clip("; ".join(headline(s) for s in items), 80)
 
@@ -358,7 +372,6 @@ def do_task(items, dry):
     """One ticket for items, started (`wt feat`, In Progress), then
     the items cleared."""
     names = ", ".join(name(s) for s in items)
-    ws = module("wd-start")
     given = next((s["repo"] for s in items
                   if os.path.isdir(s.get("repo") or "")), None)
     if dry:
@@ -374,7 +387,7 @@ def do_task(items, dry):
     except RuntimeError as e:
         say(f"{names}: {e}")
         return False
-    root, why = ws.repo_of(url, given)
+    root, why = module("wd-start").repo_of(url, given)
     if not root:
         say(f"{names}: {tk}: {why}")
         return False
@@ -668,14 +681,70 @@ def act(verb, refs, dry, to=None):
     if verb == "open":
         ok = do_open([s["row"] for s in items], dry) if items else True
         return rc or (0 if ok else 1)
-    if verb == "task":
+    if verb == "task" and dry:
         ok = do_task(items, dry) if items else True
         return rc or (0 if ok else 1)
+    if verb in ("task", "tasks") and not dry:
+        return start([items] if verb == "task" else [[s] for s in items
+                                                     ], verb) or rc
     for s in items:
         ok = do_forward(s, to, dry) if verb == "forward" \
             else ACTS[verb](s, dry)
         rc = rc or (0 if ok else 1)
     return rc
+
+
+def start(groups, verb):
+    """do_task each group with a team in the background, the shell
+    given back at once; its outcome a notify."""
+    rc, ok = 0, []
+    for g in [g for g in groups if g]:
+        if reused(g) or teams_of(g):
+            ok.append(g)
+        else:
+            say(f"{', '.join(name(s) for s in g)}: no team: no old "
+                "ticket and no $STRAY_TEAM")
+            rc = 1
+    if not ok:
+        return rc
+    if os.environ.get("NLD_FG"):
+        return rc or (0 if all([do_task(g, False) for g in ok]) else 1)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid:
+        os.waitpid(pid, 0)
+        n = len(ok)
+        print(f"starting {n} ticket{'' if n == 1 else 's'} in the "
+              "background: notify tells how it went")
+        return rc
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    try:
+        background(ok, verb)
+    finally:
+        os._exit(0)
+
+
+def background(groups, verb):
+    log = open(os.path.join(CFG, "nld.log"), "a")
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    os.dup2(log.fileno(), 1)
+    os.dup2(log.fileno(), 2)
+    t0, buf = time.time(), io.StringIO()
+    del SAID[:]
+    with redirect_stdout(buf):
+        ok = all([do_task(g, False) for g in groups])
+    out = buf.getvalue().strip().splitlines()
+    msg = "; ".join(out + SAID) or "nothing done"
+    print(f"{time.strftime('%F %T')} nld {verb}: {'ok' if ok else 'failed'}"
+          f" in {time.time() - t0:.1f}s: {msg}", flush=True)
+    p = run(["notify", f"nld {verb}" + ("" if ok else " failed"), msg],
+            env=dict(os.environ, NOTIFY_CLASS="fyi" if ok else "fail",
+                     NOTIFY_SOURCE="nld"))
+    if p.returncode:
+        print(f"notify failed: {last_err(p)}", flush=True)
 
 
 def clear_row(ref, dry):

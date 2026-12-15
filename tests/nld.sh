@@ -14,7 +14,7 @@ unset TMUX TMUX_PANE STRAY_TEAM WT_PROMPT_EXTRA
 mkdir -p "$_t/bin" "$_t/cfg" "$_t/home/.config" "$_t/s"
 export PATH="$_t/bin:$_root/bin:$PATH" LOG="$_t/log" HOME="$_t/home" \
   LOCAL_CONFIG="$_t/cfg" TMUX_TMPDIR="$_t/s" T="$_t" \
-  PRIO_LINEAR_CMD="$_t/bin/linear"
+  PRIO_LINEAR_CMD="$_t/bin/linear" NLD_FG=1
 git init -q -b main "$_t/r"
 git -C "$_t/r" -c user.name=t -c user.email=t@t commit -q --allow-empty -m i
 
@@ -263,6 +263,29 @@ _check "task: one ticket for all rows, both texts and the link; started" \
     && grep -q "^wt feat .* @r " "$LOG" \
     && grep -q "^lin state In Progress ABC-" "$LOG" \
     && ! grep -q "	fail	" "$_inbox"'
+(cd "$_t/r" && NOTIFY_CLASS=fail notify "Bg" "detach me") 2>/dev/null
+: > "$LOG"
+_s0="$(date +%s)"
+notif-ls class:fail | NLD_FG= STRAY_TEAM=ABC nld task > "$_t/out" 2>&1
+_s1="$(date +%s)"
+for _i in $(seq 50); do grep -q "nld task" \
+  "$LOCAL_CONFIG/notifications.recent" 2>/dev/null && break; sleep 0.1; done
+_check "task: says it started, the rest in the background; notify tells" \
+  'test $((_s1 - _s0)) -le 1 \
+    && grep -q "^starting 1 ticket in the background" "$_t/out" \
+    && grep -q "nld task: ok in .*started ABC-[0-9]* in r" \
+      "$LOCAL_CONFIG/nld.log" \
+    && grep -q "^lin state In Progress ABC-" "$LOG" \
+    && ! grep -q "	fail	" "$_inbox" \
+    && grep -q "nld task.*started ABC-" "$LOCAL_CONFIG/notifications.recent"'
+NOTIFY_CLASS=check NOTIFY_REF=chk:bg notify "Yo" "y" 2>/dev/null
+NLD_FG= STRAY_TEAM=QQQ nld tasks chk:bg > "$_t/out" 2>&1
+for _i in $(seq 50); do grep -q "nld tasks failed" "$_inbox" && break
+  sleep 0.1; done
+_check "tasks in the background failing: a fail row with its error, kept" \
+  'grep -q "nld tasks failed.*no Linear team QQQ" "$_inbox" \
+    && grep -q "	check	.*chk:bg" "$_inbox"'
+notif-ls pending fail check | nld clear 2>/dev/null
 (cd "$_t/r" && NOTIFY_CLASS=fail notify "A" "one" \
   && NOTIFY_CLASS=fail notify "B" "two") 2>/dev/null
 notif-ls class:fail | STRAY_TEAM=ABC nld tasks -n > "$_t/out" 2>&1
