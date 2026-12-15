@@ -61,7 +61,10 @@ Code alone moves it; no agent routes, lands or restacks for it.
   line.
 - One unit: `wt parent [off]` in its worktree, or `wt child [off]
   <slug>` in head's. Refused for a branch holding head's own
-  commits: rebase it onto base first.
+  commits: rebase it onto base first. `wt parent off "<why>"` keeps
+  it off on purpose (infra, say): `wt rd` then parks it without
+  joining; `wls land.state:off` lists such units (the dim's why:
+  the reason), head-status counts them.
 - `wt fix|feat` run in head's worktree, or a child's, starts the new
   unit as head's child, off base.
 

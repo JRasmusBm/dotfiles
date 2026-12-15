@@ -77,11 +77,19 @@ head.
                                  Claude hook's JSON on stdin (the
                                  UserPromptSubmit hook: the agent's
                                  next turn); nothing once it landed
+  head-status conflict [DIR]     one line, what keeps DIR's (default
+                                 .) child off head: its autoland
+                                 conflict (commit, subject, head,
+                                 files) or its park (why, files);
+                                 exits 1 when neither (`wt rd`
+                                 refuses on it)
   head-status dim                `wt ls`'s land dim (wt-dim-land):
                                  refs on stdin, `ref TAB json` per
                                  child: head, state (on, broken,
                                  conflict, noload, noticket, parked,
-                                 pending),
+                                 pending), or off for a unit opted
+                                 out of head (`wt parent off <why>`,
+                                 why its reason),
                                  why, sha, subj, files, head_tip
                                  (broken: reason, clash, commit,
                                  child_tip; noload: load, the errors,
@@ -457,6 +465,12 @@ def tnum(t):
 
 
 # --- where we are -----------------------------------------------------
+
+def opted_out(repo):
+    """slug -> reason, the units kept off head (`wt parent off`)."""
+    return {r[0]: (r[1:2] or ['opted out'])[0] for r in tsv(
+        os.path.join(CONF, 'worktrees', repo + '.offhead'))}
+
 
 def the_head(repo):
     """The repo's head (`wt head`), or None."""
@@ -994,6 +1008,7 @@ def collect():
             'chs': chs, 'hpath': hpath, 'branch': branch,
             'off': len([s for s, f in units.items() if s not in on
                         and f[6] != 'HEAD']) if units else None,
+            'optout': len(set(units) & set(opted_out(repo))),
             'ended': {t: (os.path.join(root, '.worktrees', s), how)
                       for t, (s, how) in ended.items() if t not in chs},
             'inbase': sum(c['inbase'] for c in commits),
@@ -1095,8 +1110,10 @@ def overview(st, every=False):
               f'{len(more)} more on head'
               + ('' if every or not more else ' (-a)')))
     if st['off'] is not None:
-        print(cut(f'{st["off"]} of my {st["repo"]} worktrees not on head: '
-                  f'wls repo:{st["repo"]} -board:head \'-land.state:^on$\''))
+        out = f', {st["optout"]} opted out' if st.get('optout') else ''
+        print(cut(f'{st["off"]} of my {st["repo"]} worktrees not on head'
+                  f'{out}: wls repo:{st["repo"]} -board:head '
+                  '\'-land.state:^on$\''))
     for c in listed(st, every):
         print(row(c, stale_on(c)))
     mark = st['mark'].split(' ', 2)
@@ -2084,6 +2101,35 @@ def dim():
         at = child_at(f[11])
         if at:
             print(f'{f[0]}\t{json.dumps(land_state(*at))}')
+            continue
+        top = os.path.realpath(f[11]).rstrip('/')
+        if '/.worktrees/' not in top:
+            continue
+        root, slug = top.split('/.worktrees/', 1)
+        repo, slug = os.path.basename(root), slug.split('/')[0]
+        why, head = opted_out(repo).get(slug), the_head(repo)
+        if why and head:
+            print(f'{f[0]}\t' + json.dumps(
+                {'head': head, 'state': 'off', 'why': why}))
+
+
+def conflict(args):
+    """`head-status conflict [DIR]`: DIR's child's autoland conflict,
+    one line; exit 1 when there is none."""
+    path = args[0] if args else '.'
+    top = sh('git', '-C', path, 'rev-parse', '--show-toplevel').strip() \
+        if os.path.isdir(path) else ''
+    at = child_at(top) if top else None
+    st = land_state(*at) if at else {}
+    files = ' '.join(st.get('files') or [])
+    if st.get('state') == 'parked':
+        print(f'parked off head {st["head"]}: {st.get("why") or "blocks it"}'
+              + (f' ({files})' if files else ''))
+    elif st.get('state') == 'conflict' and 'sha' in st:
+        print(f'{st["sha"][:11]} "{st.get("subj", "")}" conflicts on head '
+              f'{st["head"]} ({files})')
+    else:
+        sys.exit(1)
 
 
 def dev_session(hpath):
@@ -4046,6 +4092,9 @@ def main():
         return
     if args == ['dim']:
         dim()
+        return
+    if args[:1] == ['conflict'] and len(args) <= 2:
+        conflict(args[1:])
         return
     if args[:1] == ['broken']:
         broken(args[1:])
