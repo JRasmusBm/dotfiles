@@ -114,13 +114,13 @@ EOF
 chmod +x "$FAKE/bin/gh"
 
 cd "$_h" || exit 1
-head-status > "$_t/out" 2> "$_t/err"
+head-status --view > "$_t/out" 2> "$_t/err"
 cat "$_t/out"
-head-status all > "$_t/cards" 2>&1
+head-status --view all > "$_t/cards" 2>&1
 grp() { grep "^## [A-Z0-9-]* $1: " "$_t/cards"; }
 check 'one gh call' 'test "$(grep -c "api graphql" "$FAKE/calls")" = 1'
 touch "$FAKE/open-only"
-head-status > "$_t/out2" 2>&1
+head-status --view > "$_t/out2" 2>&1
 rm "$FAKE/open-only"
 check 'closed PRs are kept: a run gh gives only open ones says the same' \
   'cmp -s "$_t/out" "$_t/out2"'
@@ -157,8 +157,8 @@ git -C "$_h" update-ref refs/heads/feat/me/abc-1-head HEAD~
 git -C "$_h" update-ref -m 'head-status autoland' \
   refs/heads/feat/me/abc-1-head \
   "$_ht"
-head-status > "$_t/ready" 2>&1
-head-status -a > "$_t/every" 2>&1
+head-status --view > "$_t/ready" 2>&1
+head-status --view -a > "$_t/every" 2>&1
 check 'header: when head moved, how many ready and more' \
   'head -1 "$_t/ready" | grep -q \
    "^abc-1-head: moved 0m ago (autoland); 1 ready to try, 1 more on head (-a)$"'
@@ -169,6 +169,26 @@ check '-a: ABC-6 too, marked moved' \
   'grep -q "^ ABC-6 .*\[moved\]" "$_t/every" &&
    grep -q "^ ABC-3 " "$_t/every" &&
    ! head -1 "$_t/every" | grep -q "(-a)"'
+# Piped: the refs of the rows the text lists, in its order; wt a fake
+# minting `wt1:app/<slug>` refs.
+mkdir -p "$_t/wtf"
+cat > "$_t/wtf/wt" <<'EOF'
+#!/bin/sh
+case "$1 $*" in
+  "ls "*--refs*) sed 's,^,wt1:app/,' "$LOCAL_CONFIG/worktrees/app.children" ;;
+  "ref "*) sed 's,^wt1:app/,,' ;;
+esac
+EOF
+chmod +x "$_t/wtf/wt"
+PATH="$_t/wtf:$PATH" head-status > "$_t/p1" 2>&1
+PATH="$_t/wtf:$PATH" head-status -a > "$_t/p2" 2>&1
+PATH="$_t/wtf:$PATH" head-status abc-6 abc-3 > "$_t/p3" 2>&1
+check 'piped: the refs of the rows it lists, in order; -a and selectors' \
+  'test "$(cat "$_t/p1")" = wt1:app/abc-3-ready &&
+   test "$(grep -c . "$_t/p2")" = 2 && grep -qx wt1:app/abc-6-hung "$_t/p2" &&
+   test "$(tr "\n" " " < "$_t/p3")" = "wt1:app/abc-6-hung wt1:app/abc-3-ready "'
+check 'piped with --view: the text' \
+  'PATH="$_t/wtf:$PATH" head-status --view | head -1 | grep -q "ready to try"'
 rm "$_lf"
 for s in abc-3-ready abc-6-hung; do
   git -C "$_r" worktree remove --force "$_r/.worktrees/$s"
@@ -176,7 +196,7 @@ for s in abc-3-ready abc-6-hung; do
   mv "$_t/$s" "$_r/.worktrees/$s"
 done
 
-head-status abc-11 > "$_t/lost" 2>&1
+head-status --view abc-11 > "$_t/lost" 2>&1
 check 'a subject without its ticket takes it from its PR title' \
   'grep -q "^## ABC-11: no live child; 1 head commits" "$_t/lost"'
 check 'squash-merged ABC-2 and ABC-4 v1 count as in base' \
@@ -184,33 +204,33 @@ check 'squash-merged ABC-2 and ABC-4 v1 count as in base' \
    "$_t/out"'
 check 'the head ticket is no child' '! grep -q "ABC-1 " "$_t/out"'
 
-head-status abc-3 > "$_t/card" 2>&1
+head-status --view abc-3 > "$_t/card" 2>&1
 check 'card header from the doc' \
   'grep -q "What: shows a ready thing" "$_t/card"'
 check 'card shows the PR and CI' 'grep -q "PR #3 open draft, green" "$_t/card"'
 check 'no overview without --full' '! grep -q "ready to try" "$_t/card"'
-head-status 3 > "$_t/amb" 2>&1 && _rc=0 || _rc=$?
+head-status --view 3 > "$_t/amb" 2>&1 && _rc=0 || _rc=$?
 check 'bare 3 is ambiguous, naming both' \
   'test "$_rc" != 0 && grep -q "ABC-3" "$_t/amb" && grep -q "XYZ-3" "$_t/amb"'
-head-status 6 > "$_t/six" 2>&1
+head-status --view 6 > "$_t/six" 2>&1
 check 'bare 6 resolves to ABC-6' 'grep -q "^## ABC-6" "$_t/six"'
-head-status ip,rd > "$_t/grp" 2>&1
+head-status --view ip,rd > "$_t/grp" 2>&1
 check 'group selectors, comma-joined, wt short forms' \
   'grep -q "^## ABC-6" "$_t/grp" && grep -q "^## ABC-3" "$_t/grp"'
-head-status prod-review to-announce > "$_t/sec" 2>&1
+head-status --view prod-review to-announce > "$_t/sec" 2>&1
 check 'board section names select' \
   'test "$(grep "^## " "$_t/sec" | cut -d" " -f2 | tr "\n" " ")" = \
    "ABC-5 ABC-9 "'
-head-status @beta touches:f.txt > "$_t/at" 2>&1
+head-status --view @beta touches:f.txt > "$_t/at" 2>&1
 check '@area and touches:' \
   'grep -q "^## ABC-3" "$_t/at" && grep -q "^## ABC-6" "$_t/at" &&
    test "$(grep -c "^## " "$_t/at")" = 2'
 mkdir -p "$_r/.worktrees/xyz-3-key"
 printf 'xyz-3-key\n' >> "$_w/app.children"
-head-status --full abc-5 > "$_t/full" 2>&1
+head-status --view --full abc-5 > "$_t/full" 2>&1
 check '--full prints overview and cards' \
   'grep -q "ready to try" "$_t/full" && grep -q "^## ABC-5" "$_t/full"'
-(cd "$_h" && head-status --full all) > "$_t/all" 2>&1
+(cd "$_h" && head-status --view --full all) > "$_t/all" 2>&1
 _ov="$(awk '/^## /{exit} {print}' "$_t/all")"
 check 'all: a card per child, the overview'"'"'s in its order' \
   'test "$(grep "^## " "$_t/all" | cut -d" " -f2 | while read -r x; do
@@ -329,7 +349,7 @@ check 'one log line names the drop' \
      "$_t/sync.err")" = 1 &&
    grep -qE "^head-status restack abc-1-head: dropped [0-9a-f]+ [0-9a-f]+ \
 [0-9a-f]+ \(refs/restack/abc-1-head/\)$" "$_t/sync.err"'
-head-status > "$_t/after" 2>&1
+head-status --view > "$_t/after" 2>&1
 check 'nothing in base left on head' '! grep -q "^IN BASE" "$_t/after"'
 
 git -C "$_r" checkout -q main
@@ -341,7 +361,7 @@ git -C "$_r" update-ref refs/remotes/origin/main main
 _old="$(git -C "$_h" rev-parse HEAD)"
 echo dirt >> "$_h/f.txt"
 head-status restack
-head-status > "$_t/dirty" 2>&1
+head-status --view > "$_t/dirty" 2>&1
 check 'a dirty head is left alone, and says why' \
   'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
    grep -q "^IN BASE, STILL ON HEAD: 1 commits, code restack: skipped \
@@ -349,7 +369,7 @@ check 'a dirty head is left alone, and says why' \
 git -C "$_h" checkout -q f.txt
 head-status restack
 head-status restack
-head-status > "$_t/told" 2>&1
+head-status --view > "$_t/told" 2>&1
 check 'a conflict leaves head, pings my inbox on the child row, once' \
   'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
    test -z "$(git -C "$_h" status --porcelain -uno)" &&

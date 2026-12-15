@@ -110,12 +110,19 @@ for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 children), `pr:merged` (open, closed, `none`: no PR, or a number:
 `pr:625`), `linear:done` (a state by prefix: `linear:in-r`,
 `linear:none`: no ticket, `linear:?`: not cached yet),
-`slot:busy` (run-slot's view per session: busy, starting, parked, queued, idle, closed; `load` explains them); a dim
-takes any prefix (`t:Threads`). Values ignore
+`slot:busy` (run-slot's view per session: busy, starting, parked, queued, idle, closed; `load` explains them),
+`name:ghost` (its title, as head-status names a child: its
+.jrb/doc.md's first `#` header less a leading `TICKET-1:`, else its
+PR's title less a `[..]` prefix and `(TICKET)` suffix, else its last
+commit's subject, else its session; read only when a name: filter is
+given), `id:2188` (its session, its ticket, the ticket's number, its
+PR's number); a dim takes any prefix (`t:Threads`, `n:ghost`, `i:2188`). Values ignore
 case, and space, `-` and `_` match alike: `board:in-progress` =
 `board:"IN PROGRESS"`. A board or topic value picks by the first
 of: exact, prefix or word initials (`b:ip`), a word's prefix
-(`t:errors`), a substring, its letters in order (`t:thrd`). A bare
+(`t:errors`), a substring, its letters in order (`t:thrd`); so do
+name: and id: values, a name: value of several words each word
+(`n:'drag ghost'`: both). A bare
 word is a board, else a topic, by exact, prefix or initials. Filters of one kind
 widen, of different kinds narrow, so a wc line drills down as
 `wt ls dormant board:SHIPPING`. `-FILTER` excludes what it alone
@@ -415,7 +422,8 @@ def later(lock, *args):
 
 def fetch_prs(repo, root):
     out = run(["gh", "pr", "list", "--state", "all", "--limit", "1000",
-               "--json", "number,state,headRefName,mergeCommit"], cwd=root,
+               "--json", "number,state,headRefName,mergeCommit,title"],
+              cwd=root,
                timeout=40)
     try:
         data = json.loads(out)
@@ -424,7 +432,8 @@ def fetch_prs(repo, root):
     m = {}
     for p in sorted(data, key=lambda p: p["number"]):
         m[p["headRefName"]] = [p["number"], p["state"],
-                               (p.get("mergeCommit") or {}).get("oid", "")]
+                               (p.get("mergeCommit") or {}).get("oid", ""),
+                               p.get("title") or ""]
     os.makedirs(PRS, exist_ok=True)
     tmp = f"{os.path.join(PRS, repo)}.{os.getpid()}.tmp"
     with open(tmp, "w") as fh:
@@ -540,6 +549,7 @@ def unstarted(units, issues):
             "saved": [], "agents": [], "closed": None, "main": False,
             "touched": t, "slot": [], "hold": "-", "eta": "-", "moves": None,
             "url": i.get("url") or "-", "linear": st.get("name") or "?",
+            "title": i.get("title") or "",
             "age": ago(t) if t else "-"})
     return out
 
@@ -784,7 +794,7 @@ def collect(offline, moving=True):
             "status": None, "up": sess in live_panes,
             "saved": saved.get(sess, []), "agents": agents.get(sess, []),
             "closed": closed.get(sess), "main": False, "touched": None,
-            "slot": [], "hold": "-", "eta": "-"})
+            "slot": [], "hold": "-", "eta": "-", "title": ""})
 
     for root, repo, wts, bd, (hs, kids), pr, gone in info:
         etas = eta_m.labels(repo)
@@ -804,6 +814,7 @@ def collect(offline, moving=True):
             if branch in pr:
                 n, st = pr[branch][:2]
                 u["pr"] = f"#{n}:{st.lower()}"
+                u["title"] = pr[branch][3] if len(pr[branch]) > 3 else ""
             if branch in gone:
                 u["why"].append("branch gone")
             if u["board"] in SHIP_ETA and slug in etas:
@@ -897,7 +908,54 @@ def collect(offline, moving=True):
     return units
 
 
-FILTER_DIMS = ["board", "topic", "repo", "head", "pr", "slot", "linear"]
+FILTER_DIMS = ["board", "topic", "repo", "head", "pr", "slot", "linear",
+               "name", "id"]
+
+
+def name_of(u, hs):
+    """The unit's title, as head-status's what_of names a child."""
+    if "name" not in u:
+        d = u["path"] if u["path"] != "-" and os.path.isdir(u["path"]) \
+            else None
+        header = hs.doc_header(d)[0] if d else []
+        subj = run(["git", "-C", d, "log", "-1", "--format=%s"]).strip() \
+            if d and not header and not u["title"] else ""
+        u["name"] = hs.what_of({
+            "header": header, "subj": subj, "slug": u["session"],
+            "pr": u["title"] and {"title": u["title"]}})
+    return u["name"]
+
+
+def ids_of(u):
+    t, n = tid(u), u["pr"].partition(":")[0].lstrip("#")
+    return {norm(x) for x in (u["session"], t, t.rpartition("-")[2], n)
+            if x and x != "-"}
+
+
+def unit_keys(dim, units, _c={}):
+    """unit session -> its normed names for a name: or id: filter, all
+    units' read once (names in parallel)."""
+    if dim not in _c:
+        if dim == "name":
+            hs = module("head-status")
+            with ThreadPoolExecutor(16) as ex:
+                ns = ex.map(lambda u: name_of(u, hs), units.values())
+            _c[dim] = {s: {norm(n)} for s, n in zip(units, ns)}
+        else:
+            _c[dim] = {s: ids_of(u) for s, u in units.items()}
+    return _c[dim]
+
+
+def keyed(dim, v, u, units, _c={}):
+    """Whether the name: or id: value v picks the unit: each word of a
+    name: value picks among every unit's names, best tier wins."""
+    ks = unit_keys(dim, units)
+    for w in v.split() if dim == "name" else [v]:
+        if (dim, w) not in _c:
+            _c[dim, w] = lf.pick(w, set().union(*ks.values()), True)
+        if not ks[u["session"]] & _c[dim, w]:
+            return False
+    return True
 
 
 def names(dim, units):
@@ -1067,6 +1125,8 @@ def test(u, units, f):
             ok = norm(topic_of(u)) in named("topic", v, units, loose=True)
         elif d == "slot":
             ok = any(x.startswith(v) for x in u["slot"])
+        elif d in ("name", "id"):
+            ok = keyed(d, v, u, units)
         elif d == "linear":
             ok = norm(u["linear"] if u["linear"] != "-" else "none") \
                 .startswith(v)
