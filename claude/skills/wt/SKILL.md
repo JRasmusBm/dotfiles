@@ -188,10 +188,11 @@ filter grammar as `wt ls` (`nlc fail`, `nls bl -recent`, `age:>1h`,
 wt ref then its row id, so `nlc F | nls` = `nls F`, `nlc fail | wls`,
 `wls ras | nls`. `nld` (notif do) acts on piped rows: `nls F | nld
 clear` clears exactly those, `open` opens them as a toast click,
-`task` makes them one started ticket, `tasks` one each, `sel VERB`
-picks some in fzf first. A reply whose worktree is gone is a
-`stray` row (no unit): `nls class:stray | nld tasks|resume` turns
-them into tickets or tells their old worktree.
+`task` makes them one started ticket, `tasks` one each, `forward
+[TARGET]` tells a unit's agent (wt target grammar) and clears what
+it took, `sel VERB` picks some in fzf first. A reply whose
+worktree is gone is a `stray` row (no unit): `nls class:stray | nld
+tasks|resume` turns them into tickets or tells their old worktree.
 
 Priorities: `$LOCAL_CONFIG/priorities` (`prio`, `prio add`). Their
 tickets come from Linear groupings (project, parent, label).

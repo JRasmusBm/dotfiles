@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nld [clear|open|task|tasks|resume|sel|add|ls|show] [-n] [REF...]
+"""nld [clear|open|task|tasks|resume|forward|sel|add|ls|show] [-n] [REF...]
 (notif do)
 
 Acts on inbox rows `nls F` pipes in (the selection), or on refs. A
@@ -29,6 +29,17 @@ $LOCAL_CONFIG/strays/. Its ref is `stray:<source ref>`, its source
   nld resume     `wt resume` its old worktree, tell its agent the
                  replies and a short thread (wt-tell key
                  nld:<day>:<ref>); cleared
+  nld forward [TARGET]
+                 tell the agent in TARGET's worktree each row (its
+                 title, text and link; a stray's replies and thread),
+                 one wt-tell each (key nld:fwd:<row id>, a stray's
+                 nld:fwd:stray:<ref>:<replies>); cleared once sent,
+                 queued or held, kept when wt-tell says `not sent` or
+                 not delivered. TARGET: none or `.` the cwd's
+                 worktree, `:` picked in fzf, else a path, a `wt ls`
+                 ref, a slug or branch, a ticket (ABC-12) or its URL,
+                 or words prefixing the slug's (`thr head`), as `wt`
+                 takes one; refs or row ids follow it
   nld sel [VERB [ARG...]]
                  pick rows in fzf: the piped ones (none piped:
                  every pending one), each its `nls` line, its
@@ -50,6 +61,7 @@ $LOCAL_CONFIG/strays/. Its ref is `stray:<source ref>`, its source
   nls fail | nld sel task
   nld ls | grep alice | nld tasks -n
   nls stray | nld sel resume
+  nls s:slack | nld sel forward abc-12
 
 Refs or row ids from args, else a piped stdin: a line whose second
 TAB field is a row's id (`nls` piped) is that row, any other its
@@ -444,6 +456,79 @@ def do_resume(s, dry):
     return do_clear(s, False)
 
 
+def do_forward(s, path, dry):
+    slug = os.path.basename(path)
+    key = "nld:fwd:" + (s["row"]["id"] if "row" in s else
+                        f"stray:{s['ref']}:{len(s['replies'])}")
+    msg = ("Forwarded to you from Rasmus's inbox (`nld forward`)"
+           + (f", about {s['ticket']}" if s.get("ticket") else "")
+           + ":\n" + told(s)
+           + "\nPick it up as the flow skill says; draft any answer "
+           "for Rasmus to send, never post it yourself.")
+    if dry:
+        print(f"would tell {slug} ({key}): {msg}")
+        print(f"would clear {name(s)}")
+        return True
+    p = run(["wt-tell", path, key, "", msg],
+            env=dict(os.environ, CLAUDE_MSG_FROM="nld forward (jrb)"))
+    if p.returncode or re.search(r"^(not sent|wt-tell: not delivered)",
+                                 p.stderr, re.M):
+        say(f"{name(s)}: not told {slug}: {last_err(p)}")
+        return False
+    print(f"{name(s)}: {first(p.stdout) or 'told ' + slug}")
+    return do_clear(s, False)
+
+
+def worktree(arg):
+    """The path of the worktree TARGET names, as _wt_resolve in bin/wt
+    takes one, across every repo `wt ls` knows; None and a stderr line
+    when none or several match."""
+    if arg in ("", "."):
+        p = run(["git", "rev-parse", "--show-toplevel"])
+        if p.returncode:
+            say("forward: not in a worktree")
+            return None
+        return p.stdout.strip()
+    if os.path.isdir(arg):
+        return os.path.realpath(arg)
+    wl = module("wt-ls")
+    us = [u for u in wl.collect(True, moving=False).values()
+          if u["path"] != "-" and os.path.isdir(u["path"])]
+    if arg == ":":
+        p = subprocess.run(
+            ["fzf", "--reverse", "--exact", "-i", "--prompt",
+             "forward to> ", "--with-nth", "2.."],
+            input="".join(f"{n}\t{u['session']}  {u['repo']}  {u['board']}\n"
+                          for n, u in enumerate(us)),
+            stdout=subprocess.PIPE, text=True)
+        return us[int(p.stdout.split("\t")[0])]["path"] \
+            if p.returncode == 0 and p.stdout else None
+    k = wl.unref(arg)
+    hits = [u for u in us if k and (u["repo"], u["session"]) == k] \
+        or [u for u in us if arg in (u["session"], u["branch"])
+            or arg.rsplit("/", 1)[-1] == u["session"]]
+    m = re.search(r"linear\.app/.*/issue/([A-Za-z]+-\d+)", arg)
+    tk = (m.group(1) if m else arg if TICKET.match(arg) else "").lower()
+    if not hits and tk:
+        hits = [u for u in us if u["session"].lower() == tk
+                or u["session"].lower().startswith(tk + "-")]
+    elif not hits:
+        hits = [u for u in us if words_in(arg, u["session"])]
+    if len(hits) == 1:
+        return hits[0]["path"]
+    say(f"forward: '{arg}' matches "
+        + ("several worktrees:" if hits else "no worktree; there are:")
+        + "".join("\n  " + u["session"] for u in hits or us))
+    return None
+
+
+def words_in(q, slug):
+    """Each word of q prefixes a word of slug, in order."""
+    ws = iter(slug.lower().split("-"))
+    return all(any(w.startswith(x) for w in ws)
+               for x in re.split(r"[- ]+", q.lower()) if x)
+
+
 def do_clear(s, dry):
     if "row" in s:
         return s["row"]["state"] != "pending" or clear_line(s["row"], dry)
@@ -532,7 +617,7 @@ def do_open(rows, dry):
 
 ACTS = {"tasks": lambda s, dry: do_task([s], dry), "resume": do_resume,
         "clear": do_clear}
-VERBS = list(ACTS) + ["task", "open"]
+VERBS = list(ACTS) + ["task", "open", "forward"]
 
 
 def targets(verb, pairs):
@@ -550,7 +635,7 @@ def targets(verb, pairs):
         if not e:
             tagged = [x for x in rows if x["ref"] == r
                       and x["state"] == "pending"]
-            if verb in ("task", "tasks") and load(strip(r)) \
+            if verb in ("task", "tasks", "forward") and load(strip(r)) \
                     or verb in ("clear", "resume") or not tagged:
                 out[r] = r
             for x in tagged if r not in out else []:
@@ -566,7 +651,7 @@ def strip(r):
     return r[6:] if r.startswith("stray:") else r
 
 
-def act(verb, refs, dry):
+def act(verb, refs, dry, to=None):
     rc, items = 0, []
     for r in refs:
         s = as_item(r) if isinstance(r, dict) else load(strip(r))
@@ -587,7 +672,8 @@ def act(verb, refs, dry):
         ok = do_task(items, dry) if items else True
         return rc or (0 if ok else 1)
     for s in items:
-        ok = ACTS[verb](s, dry)
+        ok = do_forward(s, to, dry) if verb == "forward" \
+            else ACTS[verb](s, dry)
         rc = rc or (0 if ok else 1)
     return rc
 
@@ -643,13 +729,17 @@ def main(argv):
         say(f"no {cmd} (nld --help)")
         return 2
     dry = any(a in ("-n", "--dry-run") for a in rest)
-    pairs = [(a, a) for a in rest if a not in ("-n", "--dry-run")]
-    if not pairs:
-        pairs = module("ls-filter").piped() or []
+    args = [a for a in rest if a not in ("-n", "--dry-run")]
+    to = args.pop(0) if cmd == "forward" and args else "."
+    pairs = [(a, a) for a in args] or module("ls-filter").piped() or []
     if not pairs:
         print(__doc__.strip())
         return 0
-    return act(cmd, targets(cmd, pairs), dry)
+    if cmd == "forward":
+        to = worktree(to)
+        if not to:
+            return 1
+    return act(cmd, targets(cmd, pairs), dry, to)
 
 
 if __name__ == "__main__":
