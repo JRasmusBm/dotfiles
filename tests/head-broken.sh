@@ -1,17 +1,16 @@
 #!/bin/sh
 #
-# tests/head-broken.sh [BIN] — `head-status broken` finds the child
-# that breaks head from its stack's logs, offline: the commit that
-# wrote an error's file:line, a name one child uses and another
-# removes (blamed on the user, the remover the clash), a module one
-# child imports and another deletes, the symptom's words; it acts only
-# on one clear suspect with commits on head, else prints a brief
-# (stdout and head's .jrb/, its path last). Acting pulls the child's
-# commits off head, records the tip that was on head broken (land dim,
-# card, -a), tells it once and queues its note; autoland skips it
-# until its tip moves, then lands it; a tip already past head's is
-# only pulled off, then lands; `unbroken` clears it. A number no live
-# child has is a symptom word. When a later commit on head leans on
+# tests/head-broken.sh [BIN] — `head-status broken <ticket>` with no
+# why finds it from head's stack logs, offline: the commit that wrote
+# an error's file:line, a name one child uses and another removes (the
+# remover the clash), a module one child imports and another deletes;
+# with no ticket it only undoes a restack (head-restack-after.sh), so
+# with none to undo it refuses, a number no live child has included.
+# Acting pulls the child's commits off head, records the tip that was
+# on head broken (land dim, card, -a), tells it once and queues its
+# note; autoland skips it until its tip moves, then lands it; a tip
+# already past head's is only pulled off, then lands; `unbroken`
+# clears it. When a later commit on head leans on
 # it: reverts stacked, else the lines of its the error points at
 # reverted, else its own diff to the error's files reverse-applied
 # (one that conflicts kept, never restored), else head as is with a
@@ -142,10 +141,10 @@ ERROR FooSchema is not defined {
 }
 EOF2
 _start="$(python3 -c 'import time; print(time.time())')"
-br -n
+br -n 3
 _took="$(python3 -c "import time; print(time.time() - $_start)")"
-check 'blame + name: it names the user, the remover as the clash' \
-  'tail -1 "$_t/out" | grep "^would pull ABC-3 off head: heads broken" |
+check 'no why: blame + name, the remover named as the clash' \
+  'tail -1 "$_t/out" | grep "^would pull ABC-3 off head: " |
    grep -q "src/post.ts:3: .* uses FooSchema, which ABC-2 .* removes"'
 check 'under a second on a 150-commit head' \
   'python3 -c "import sys; sys.exit($_took >= 1)"'
@@ -156,45 +155,33 @@ check '-n changes nothing' \
 logs <<EOF2
 ReferenceError: FooSchema is not defined
 EOF2
-br -n
-check 'a name alone: the child adding the use, not the remover' \
+br -n 3
+check 'no why, a name alone: the remover named' \
   'tail -1 "$_t/out" | grep -q "^would pull ABC-3 .*which ABC-2"'
 
 logs <<EOF2
 Error: Cannot find module './gone'
 EOF2
-br -n
-check 'a module one child deletes, another imports: the importer' \
-  'tail -1 "$_t/out" | grep -q "^would pull ABC-5 " &&
-   grep -q "^ABC-4 .*removes ./gone" "$_t/out"'
+br -n 5
+check 'no why, a module one child deletes: the deleter named' \
+  'tail -1 "$_t/out" | grep -q "^would pull ABC-5 .*ABC-4"'
 
 logs <<EOF2
 2026-12-15T10:00:00Z TypeError: total.toFixed is not a function
     at footer ($_h/src/invoice.ts:2:28)
 EOF2
-br -n
-check 'a stack frame alone: the commit that wrote that line' \
+br -n 6
+check 'no why, a stack frame alone: the line it wrote' \
   'tail -1 "$_t/out" | grep -q "^would pull ABC-6 .*src/invoice.ts:2"'
 
 : > "$FAKE/devls"
-br -n invoice totals footer
-check 'no stack, a symptom well ahead: that child' \
-  'tail -1 "$_t/out" | grep "^would pull ABC-6 off head" |
-   grep -q "heads broken ABC-6 .invoice totals footer.$"'
-
 put abc-6-inv src/invoice.ts 'export const total = 1;' \
   'fix(invoice): one (ABC-6)'
 (cd "$_h" && head-status autoland) 2> /dev/null
 br
-_b="$_h/.jrb/broken-brief.txt"
-check 'only timing: no action, a brief, its file path last' \
-  'test "$(tail -1 "$_t/out")" = "$_b" &&
-   grep -q "no head stack running (dev up)" "$_b" &&
-   grep -q "ABC-6 score 1: landed" "$_b" &&
-   grep -q "heads broken ABC-6 " "$_b" &&
-   grep -q "Never fix it on head" "$_b" &&
-   test "$(wc -l < "$_b")" -le 60 &&
-   test "$(awk "length > 80" "$_b" | wc -l)" -eq 0 &&
+check 'no ticket and no restack to undo: refused, nothing pulled' \
+  'grep -q "no restack to undo" "$_t/err" &&
+   test "$(git -C "$_h" rev-list --count "$_base"..HEAD)" = 151 &&
    test ! -f "$FAKE/tell"'
 
 logs <<EOF2
@@ -203,10 +190,9 @@ ReferenceError: FooSchema is not defined
 EOF2
 _t3="$(git -C "$(wt abc-3-use)" rev-parse HEAD)"
 _was="$(git -C "$_h" rev-parse HEAD)"
-br
-check 'plain: it pulls the one clear suspect off head' \
-  'grep -q "^blamed ABC-3" "$_t/out" &&
-   grep -q "^ABC-3: pulled 1 commits off head" "$_t/out" &&
+br 3
+check 'no why: it pulls the child off head, the why from its logs' \
+  'grep -q "^ABC-3: pulled 1 commits off head" "$_t/out" &&
    ! git -C "$_h" log --format=%s "$_base"..HEAD | grep -q ABC-3 &&
    test ! -f "$_h/src/post.ts" &&
    test "$(git -C "$_h" rev-list --count "$_base"..HEAD)" = 150'
@@ -301,21 +287,19 @@ export const show = (u) => u.name + Baz;" 'feat(show): show names (ABC-10)'
 logs <<EOF2
 TypeError: Cannot read properties of undefined (reading 'name')
 EOF2
-br -n
+br -n 10
 check "reading 'x' names a property, not a removed name: no name clash" \
-  '! grep -q "(name)" "$_t/out" && ! grep -q "^would pull" "$_t/out"'
+  'grep -q "^would pull ABC-10 " "$_t/out" && ! grep -q "removes" "$_t/out"'
 logs <<EOF2
 ReferenceError: Baz is not defined
 EOF2
-br -n
+br -n 10
 check 'a child adding then renaming a name is no remover of it' \
-  '! grep -q "removes Baz" "$_t/out" &&
-   grep -q "^ABC-10 .*adds a use of Baz" "$_t/out"'
+  'grep -q "^would pull ABC-10 " "$_t/out" && ! grep -q "removes Baz" "$_t/out"'
 
 br -n 404 on settings
-check 'a number no live child has: a symptom word' \
-  '! grep -q "no live child" "$_t/err" &&
-   grep -q "^Symptom: 404 on settings" "$_h/.jrb/broken-brief.txt"'
+check 'a number no live child has: a why, not a ticket' \
+  '! grep -q "no live child" "$_t/err" && grep -q "no restack to undo" "$_t/err"'
 
 # Head's copy of a later child's commit can depend on the blamed one
 # (a rerere-resolved landing): ABC-12's tweak and untweak of pay.ts,
