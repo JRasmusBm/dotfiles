@@ -18,7 +18,8 @@ _skip=0
 for _a in "$@"; do
   if test "$_skip" = 1; then _skip=0; continue; fi
   case "$_a" in
-    -c|--cmd|-S|-u|-i|-s|-w|-W|-t|-q|--listen|--server) _skip=1 ;;
+    -c|--cmd|-S|-u|-i|-s|-w|-W|-t|--listen|--server) _skip=1 ;;
+    -q) _skip=1; _files=1 ;;
     -*|+*) ;;
     *) _files=1 ;;
   esac
