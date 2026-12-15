@@ -259,7 +259,7 @@ git -C "$_h" push -q --no-verify origin feat/me/abc-1-head
 (cd "$_h" && head-status --view) > "$_t/ov" 2>/dev/null
 check 'a hook fix on head: the overview names it' \
   'grep -q "^HOOK FIXES ON HEAD: 1 pre-push commits" "$_t/ov"'
-(cd "$_h" && head-status restack)
+(cd "$_h" && head-status restack --auto)
 check 'the restack folds it into the commit before, keeps the rest, pushes' \
   'test "$(git -C "$_h" log -1 --format=%s)" = "feat(zeta): add w (ABC-7)" &&
    test "$(git -C "$_h" rev-parse HEAD^)" = "$_pre" &&
@@ -277,11 +277,11 @@ check 'a refused push says so and stays in the overview' \
   'grep -q ", push failed" "$_t/err" && test "$(tip)" != "$(remote)" &&
    grep -q "^NOT PUSHED: head .*push failed: pre-push: lint found \
 problems; retries every minute" "$_t/ov"'
-(cd "$_h" && head-status restack)
+(cd "$_h" && head-status restack --auto)
 check 'a retry still refused keeps head unpushed' \
   'test "$(tip)" != "$(remote)"'
 rm "$_t/refuse"
-(cd "$_h" && head-status restack)
+(cd "$_h" && head-status restack --auto)
 (cd "$_h" && head-status --view) > "$_t/ov" 2>/dev/null
 check 'the next restack pushes it and NOT PUSHED is gone' \
   'test "$(tip)" = "$(remote)" && ! grep -q "^NOT PUSHED" "$_t/ov"'
