@@ -6,7 +6,11 @@
 # Autoland keeps each child that loads and leaves one that breaks head
 # off it as noload (land dim, a note for its agent, no recheck until
 # its tip or head moves); `head-status check` names the errors and the
-# commits touching their files; a check that fails holds head; a
+# commits touching their files; a check that fails holds head, and so
+# does a hook that never answers (none, untrusted, no head-check: fail
+# closed), the overview's HEAD HELD saying why; without
+# HEAD_STATUS_GATE_WAIT the check runs detached, so a check that hangs
+# holds only its own head while sync lands another repo's; a
 # restack whose result does not load (an orphan drop a later commit
 # needs) holds head, tells the commit's child once and shows HEAD HELD
 # in the overview; one whose orphan drop conflicts in a child's commit
@@ -19,11 +23,11 @@ set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
 _bin="${1:-$_root/bin}"
 _t="$(cd "$(mktemp -d /tmp/hlg.XXXX)" && pwd -P)"
-test -n "${KEEP:-}" || trap 'rm -rf "$_t"' EXIT
+test -n "${KEEP:-}" || trap 'rm -f "$FAKE/hang"; sleep 0.5; rm -rf "$_t"' EXIT
 export HOME="$_t/home" LOCAL_CONFIG="$_t/cfg" XDG_CACHE_HOME="$_t/cache" \
   FAKE="$_t/fake"
 mkdir -p "$HOME" "$LOCAL_CONFIG/worktrees" "$FAKE/bin"
-export PATH="$FAKE/bin:$_bin:$PATH"
+export PATH="$FAKE/bin:$_bin:$PATH" HEAD_STATUS_GATE_WAIT=1
 cat > "$FAKE/bin/gh" <<'EOF2'
 #!/bin/sh
 echo '{"data":{"o":{"issueCount":0,"nodes":[]},
@@ -56,6 +60,7 @@ case "$1" in
   head-check)
     echo "$2 $(git -C "$2" rev-parse HEAD)" >> "$FAKE/checks"
     test ! -f "$FAKE/down" || exit 9
+    while test -f "$FAKE/hang"; do sleep 0.2; done
     cd "$2" || exit 4
     _o=0
     for f in $(git ls-files); do
@@ -190,5 +195,98 @@ check "a drop that conflicts in a child's commit takes the child's branch" \
    grep -q "1 commits dropped, head.s ABC-4 taken from its branch" "$_m"'
 check "head's own copy is kept under refs/restack" \
   'git -C "$_h" rev-parse -q --verify "refs/restack/abc-1-head/$_copy" >/dev/null'
+
+# Fail closed: a hook that never answers holds head and says why.
+_hook="$_r/.jrb/wt-hook"
+cp "$_hook" "$_t/hook"
+held() {  # what the overview's HEAD HELD line for autoland says
+  (cd "$_h" && head-status --view) 2>/dev/null |
+    sed -n 's/^HEAD HELD: autoland //p'; }
+land
+echo '# edited' >> "$_hook"
+child abc-4-gamma o.txt untrusted 'feat(o): o untrusted (ABC-4)'
+_was="$(tip)"
+land
+check 'an untrusted hook holds head' 'test "$(tip)" = "$_was"'
+check 'the overview says head is held: the hook is untrusted' \
+  'held | grep -q "^no load check: skipped untrusted "'
+trust-digest "$_hook" >> "$HOME/..dev.digests"
+land
+check 'trusted, the child lands, and HEAD HELD is gone' \
+  'test "$(cat "$_h/o.txt")" = untrusted && test -z "$(held)"'
+rm "$_hook"
+child abc-4-gamma o.txt nohook 'feat(o): o no hook (ABC-4)'
+_was="$(tip)"
+land
+check 'no hook at all holds head, and says the repo has no check' \
+  'test "$(tip)" = "$_was" && held | grep -q "wt-hook has none"'
+printf '#!/bin/sh\nexit 1\n' > "$_hook"
+chmod +x "$_hook"
+trust-digest "$_hook" >> "$HOME/..dev.digests"
+land
+check 'a trusted hook with no head-check holds head too' \
+  'test "$(tip)" = "$_was" && test -n "$(held)"'
+check 'nobody is pinged for any of it, but the hook going untrusted' \
+  '! grep -v "hook untrusted" "$FAKE/notify" 2>/dev/null | grep -q .'
+cp "$_t/hook" "$_hook"
+
+# Detached: a check that hangs holds its own head only; sync lands a
+# second repo's child meanwhile, every line stamped.
+_r2="$_t/app2"
+git init -q -b main "$_r2"
+echo one > "$_r2/a.txt"
+mkdir "$_r2/.jrb"
+printf '#!/bin/sh\ntest "$1" = head-check || exit 1\n' > "$_r2/.jrb/wt-hook"
+chmod +x "$_r2/.jrb/wt-hook"
+trust-digest "$_r2/.jrb/wt-hook" >> "$HOME/..dev.digests"
+printf '.jrb\n' > "$_r2/.git/info/exclude"
+git -C "$_r2" add a.txt
+git -C "$_r2" commit -q -m init
+git -C "$_r2" update-ref refs/remotes/origin/main main
+git -C "$_r2" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git -C "$_r2" worktree add -q -b feat/me/abc-50-head \
+  "$_r2/.worktrees/abc-50-head"
+printf 'abc-50-head\n' > "$LOCAL_CONFIG/worktrees/app2.head"
+git -C "$_r2" worktree add -q -b fix/me/abc-51-x "$_r2/.worktrees/abc-51-x" main
+printf 'abc-51-x\n' > "$LOCAL_CONFIG/worktrees/app2.children"
+(cd "$_r2/.worktrees/abc-50-head" && env -u HEAD_STATUS_GATE_WAIT \
+  head-status autoland) 2>/dev/null
+echo x > "$_r2/.worktrees/abc-51-x/x.txt"
+git -C "$_r2/.worktrees/abc-51-x" add x.txt
+git -C "$_r2/.worktrees/abc-51-x" commit -q -m 'feat(x): x (ABC-51)'
+child abc-4-gamma o.txt hangs 'feat(o): o hangs (ABC-4)'
+_was="$(tip)"
+touch "$FAKE/hang"
+_s0="$(date +%s)"
+sync2() {
+  WT_SYNC_REPOS="$_r $_r2" env -u HEAD_STATUS_GATE_WAIT head-status sync \
+    2>> "$_t/sync.log"; }
+sync2
+for _i in 1 2 3 4 5 6 7 8 9 10; do
+  test -f "$XDG_CACHE_HOME/head-status/app/.gate-abc-1-head/running" &&
+    break; sleep 0.2; done
+sync2
+_s1="$(date +%s)"
+check 'two syncs return while the check hangs' 'test $((_s1 - _s0)) -lt 60'
+check "the other repo's child lands meanwhile" \
+  'test -f "$_r2/.worktrees/abc-50-head/x.txt"'
+check 'head is held, the overview saying its check still runs' \
+  'test "$(tip)" = "$_was" &&
+   held | grep -q "load check of $(ctip abc-4-gamma | cut -c1-11) running"'
+check 'every sync log line is stamped' \
+  'test -s "$_t/sync.log" && ! grep -vE \
+     "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} " "$_t/sync.log"'
+rm "$FAKE/hang"
+for _i in $(seq 50); do
+  test -f "$XDG_CACHE_HOME/head-status/app/.gate-abc-1-head/running" ||
+    break; sleep 0.2; done
+sync2
+check 'once the check answers, the next sync lands it' \
+  'test "$(cat "$_h/o.txt")" = hangs && test -z "$(held)"'
+check 'the check ran once for all those passes' \
+  'test "$(grep -c " $(ctip abc-4-gamma)$" "$FAKE/checks")" = 1'
+check "the gate's log has the check's outcome, stamped" \
+  'grep -qE "^[0-9-]{10} [0-9:]{8} abc-1-head [0-9a-f]{11}: clean$" \
+     "$XDG_CACHE_HOME/head-status/app/.gate-abc-1-head/log"'
 
 exit "$_fail"

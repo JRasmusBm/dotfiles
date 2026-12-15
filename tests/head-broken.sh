@@ -64,6 +64,12 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; _fail=1; fi; }
 
 _r="$_t/app"
 git init -q -b main "$_r"
+mkdir -p "$_r/.jrb" "$HOME"  # no load check: its hook answers clean
+printf '#!/bin/sh\ntest "$1" = head-check || exit 1\n' > "$_r/.jrb/wt-hook"
+chmod +x "$_r/.jrb/wt-hook"
+trust-digest "$_r/.jrb/wt-hook" >> "$HOME/..dev.digests"
+printf '.jrb\n' >> "$_r/.git/info/exclude"
+export HEAD_STATUS_GATE_WAIT=1
 mkdir -p "$_r/src"
 printf 'export const FooSchema = z.object({});\nexport const Bar = 1;\n' \
   > "$_r/src/types.ts"

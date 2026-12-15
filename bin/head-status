@@ -201,18 +201,26 @@ Load gate: before autoland or restack moves head, the repo's `jrb-hook
 own gate worktree (<cache>/.gate-<head>/tree, kept between runs so an
 incremental check rechecks only what changed; never head's worktree).
 It prints one error per line, `<file>...: <message>`, exit 0 clean, 3
-errors; exit 1 with no output: the repo has none, head moves as
-before. Head moves only when the candidate adds no error (line numbers
-aside) to the tip it replaces; results cached per commit. Autoland
-then lands the pass's children again one at a time, keeping each that
-loads; one that breaks head is left out as `noload` (its card, `wls
-land.state:noload`, a note to its agent at its next turn), retried
-when its tip or head moves. A restack that does not load leaves head
-alone: the agent of each live child whose ticket has a kept commit
-touching an error's file is told, once per tip. A held restack (a
-conflict, a result that does not load, a check that fails or runs
-past 30 min) pings nobody: the overview's HEAD HELD line says why,
-naming any ticket with no live child, whose commits are head's own.
+errors. It fails closed: anything else (no hook, an untrusted one, one
+without head-check: exit 1, no output; another exit, 30 min) fails the
+check and head holds; a repo with no check answers exit 0 from its
+hook. The check runs detached (`head-status gate-run SHA`, one at a
+time per head, its outcome stamped in .gate-<head>/log), so a slow one
+never holds up sync, nor another repo's head: head holds until it
+answers, at most one per pass. HEAD_STATUS_GATE_WAIT=1 runs it in the
+foreground, as `check` does. A failure is retried 10 min on (one that
+took under 30 s: next pass). Head moves only when the candidate adds no
+error (line numbers aside) to the tip it replaces; results cached per
+commit. Autoland then lands the pass's children again one at a time,
+keeping each that loads; one that breaks head is left out as `noload`
+(its card, `wls land.state:noload`, a note to its agent at its next
+turn), retried when its tip or head moves. A restack that does not
+load leaves head alone: the agent of each live child whose ticket has
+a kept commit touching an error's file is told, once per tip. A held
+autoland or restack (a conflict, a result that does not load, a check
+that fails or still runs) pings nobody: the overview's HEAD HELD line
+says why, naming any ticket with no live child, whose commits are
+head's own. Sync's log (launchd's) stamps each line with the time.
 
 Selectors, comma-joined or as separate args, mean "any of":
   ABC-12, abc-12   a ticket; a bare 12 is the one ticket on head with
@@ -237,10 +245,10 @@ board/PR state, what it does. -a adds the other children with a
 landing on head, the reason in brackets: working, moved (its tip
 moved since it landed), broken (pulled off, `heads broken`),
 conflict, live. Then, when there are any: HEAD HELD (the restack
-holds head: a conflict, a result that does not load, a failing
-check); IN BASE, STILL ON HEAD (commits base has, with the restack's
-state); HOOK FIXES ON HEAD; NOT PUSHED while origin's head is behind
-head's tip.
+holds head: a conflict, a result that does not load; or autoland or
+restack wait on a load check that fails or still runs); IN BASE, STILL
+ON HEAD (commits base has, with the restack's state); HOOK FIXES ON
+HEAD; NOT PUSHED while origin's head is behind head's tip.
 
 Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.head (the repo's
 one head) and <repo>.children (its children, one slug each), the
@@ -287,6 +295,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -960,6 +969,7 @@ def collect():
             'folds': sum(bool(c.get('fold')) for c in commits),
             'tip': sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip(),
             'mark': read(cache_path(repo, f'.restack-{head}')),
+            'amark': read(cache_path(repo, f'.autoland-{head}')),
             'unpushed': owed_push(hpath, branch),
             'pushmark': read(cache_path(repo, f'.push-{head}'))}
 
@@ -1065,6 +1075,9 @@ def overview(st, every=False):
     if mark[0] in ('conflict', 'noload', 'held') and \
             mark[1:2] == [st['tip']]:
         print(cut(f'HEAD HELD: code restack {why}'))
+    amark = st['amark'].split(' ', 2)
+    if amark[0] == 'held' and amark[1:2] == [st['tip']]:
+        print(cut(f'HEAD HELD: autoland {amark[2]}'))
     if st['inbase']:
         print(cut(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
                   f'restack: {why}'))
@@ -1188,6 +1201,33 @@ def write(fn, text):
     with open(f'{fn}.{os.getpid()}', 'w') as fh:
         fh.write(text)
     os.replace(f'{fn}.{os.getpid()}', fn)
+
+
+def rm(fn):
+    try:
+        os.remove(fn)
+    except FileNotFoundError:
+        pass
+
+
+class Stamped:
+    """A stream whose every line starts with the local time (the sync
+    and gate logs); lines from threads never interleave."""
+
+    def __init__(self, f):
+        self.f, self.lock, self.bufs = f, threading.Lock(), {}
+
+    def write(self, s):
+        k = threading.get_ident()
+        *done, self.bufs[k] = (self.bufs.get(k, '') + s).split('\n')
+        with self.lock:
+            for ln in done:
+                self.f.write(f'{time.strftime("%F %T")} {ln}\n')
+            self.f.flush()
+        return len(s)
+
+    def flush(self):
+        self.f.flush()
 
 
 def cache_path(repo, head):
@@ -1799,6 +1839,7 @@ def land(root, repo, head, base, kids):
         todo.append((sh('git', '-C', hpath, 'log', '-1', '--format=%ct',
                         cur).strip(), t, slug, cur))
     tip, moved, bads = old, [], {}
+    amark = cache_path(repo, f'.autoland-{head}')
     todo.sort()
     while todo:
         left = []
@@ -1826,13 +1867,17 @@ def land(root, repo, head, base, kids):
                 tip, moved = sift(repo, head, base, hpath, old, moved, rec,
                                   was, {s: t for t, s in live.items()})
         except GateDown as e:
-            gate_down(head, str(e))
+            hold(amark, 'autoland', head, old, str(e))
             for slug in moved:
                 rec[slug] = was.get(slug, {})
             tip, moved = old, []
+        else:
+            rm(amark)
         for r in rec.values():
             if r.get('noload'):
                 r['head_tip'] = tip
+    else:
+        rm(amark)
     for slug, (cur, bad) in bads.items():
         r = rec.get(slug, {})
         rec[slug] = {'tip': r.get('tip'), 'bad': cur,
@@ -2080,8 +2125,7 @@ def restack():
             return
         ok, errs = gate(repo, head, hpath, old, new)
         if ok is None:
-            gate_down(head, errs[0])
-            write(mark, f'held {old} load check failed: {cut(errs[0], 80)}')
+            hold(mark, 'restack', head, old, errs[0])
             return
         if not ok:
             if not read(mark).startswith(f'noload {old} '):
@@ -2152,13 +2196,16 @@ def busy(hpath):
                                     '--porcelain', '-uno').strip() else ''
 
 
-@contextlib.contextmanager
 def head_lock(repo, head, wait):
-    """The per-head lock autoland and restack share: yields whether
-    it was taken within `wait` seconds."""
-    fn = cache_path(repo, f'.lock-{head}')
+    """The per-head lock autoland and restack share."""
+    return flock_at(cache_path(repo, f'.lock-{head}'), wait)
+
+
+@contextlib.contextmanager
+def flock_at(fn, wait):
+    """Yields whether fn's lock was taken within `wait` seconds."""
     os.makedirs(os.path.dirname(fn), exist_ok=True)
-    with open(fn, 'w') as fh:
+    with open(fn, 'a') as fh:
         end = time.time() + wait
         while True:
             try:
@@ -2207,6 +2254,7 @@ def move_head(hpath, branch, old, new, why, wait=False):
 # --- load gate --------------------------------------------------------
 
 GATE_TIMEOUT = 1800
+GATE_RETRY = 600
 LINE_COL = re.compile(r'\(\d+,\d+\)|:\d+:\d+|:\d+(?=:)')
 
 
@@ -2214,15 +2262,94 @@ class GateDown(Exception):
     """The repo's head-check could not say: head must not move."""
 
 
+def gate_dir(repo, head):
+    return cache_path(repo, f'.gate-{head}')
+
+
+def gate_lock(repo, head, wait):
+    """Head's gate worktree, one check at a time."""
+    return flock_at(os.path.join(gate_dir(repo, head), 'lock'), wait)
+
+
+def hhmm(t):
+    return time.strftime('%H:%M', time.localtime(t))
+
+
 def gate_errors(repo, head, hpath, sha):
     """The repo's `jrb-hook head-check <tree>` errors of sha, one line
-    each, run in head's gate worktree checked out at sha and cached
-    per sha; None when the repo has no head-check."""
-    d = cache_path(repo, f'.gate-{head}')
-    fn = os.path.join(d, 'errors', sha)
+    each, cached per tree (a replay of the same code has a new sha, the
+    same tree). Not cached: run in a detached `gate-run`
+    (HEAD_STATUS_GATE_WAIT: here, waiting), raising GateDown while it
+    runs; a failed check raises GateDown with why, retried once
+    GATE_RETRY old (a quick failure: at once)."""
+    d = gate_dir(repo, head)
+    key = gate_key(hpath, sha)
+    fn = os.path.join(d, 'errors', key)
     if os.path.exists(fn):
         return read(fn).splitlines()
-    tree = os.path.join(d, 'tree')
+    try:
+        f = json.loads(read(os.path.join(d, 'failed', key)) or 'null')
+    except ValueError:
+        f = None
+    if f and f.get('dur', 0) >= 30 and \
+            f.get('at', 0) > NOW - GATE_RETRY:
+        raise GateDown(f['why'])
+    if os.environ.get('HEAD_STATUS_GATE_WAIT'):
+        with gate_lock(repo, head, GATE_TIMEOUT) as got:
+            if not got:
+                raise GateDown('load check failed: the gate worktree '
+                               f'stayed busy {GATE_TIMEOUT // 60} min')
+            return run_gate(repo, head, hpath, sha)
+    with gate_lock(repo, head, 0) as got:
+        if got:
+            subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), 'gate-run',
+                 sha], cwd=hpath, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+            raise GateDown(f'load check of {sha[:11]} started')
+    try:
+        r = json.loads(read(os.path.join(d, 'running')) or 'null') or {}
+    except ValueError:
+        r = {}
+    since = f' since {hhmm(r["since"])}' if r.get('since') else ''
+    if r.get('tree') == key:
+        raise GateDown(f'load check of {sha[:11]} running{since}')
+    raise GateDown(f'load check of {sha[:11]} waits on the one of '
+                   f'{(r.get("sha") or "another commit")[:11]}{since}')
+
+
+def gate_key(hpath, sha):
+    return sh('git', '-C', hpath, 'rev-parse', f'{sha}^{{tree}}').strip()
+
+
+def run_gate(repo, head, hpath, sha):
+    """gate_errors' check of sha, the gate lock held: the commit
+    checked out in head's gate worktree (kept between runs, never
+    head's), the hook run there. A hook that does not answer (none,
+    untrusted, no head-check) fails it: head never moves unchecked."""
+    d = gate_dir(repo, head)
+    key = gate_key(hpath, sha)
+    t0 = time.time()
+    try:
+        lines = hook_check(repo, hpath, sha, os.path.join(d, 'tree'))
+    except GateDown as e:
+        write(os.path.join(d, 'failed', key),
+              json.dumps({'why': str(e), 'at': int(time.time()),
+                          'dur': int(time.time() - t0)}))
+        raise
+    write(os.path.join(d, 'errors', key), '\n'.join(lines))
+    for sub in ('errors', 'failed'):
+        sd = os.path.join(d, sub)
+        for f in os.listdir(sd) if os.path.isdir(sd) else []:
+            f = os.path.join(sd, f)
+            if os.path.getmtime(f) < NOW - 7 * 86400 or \
+                    sub == 'failed' and f.endswith(key):
+                os.remove(f)
+    return lines
+
+
+def hook_check(repo, hpath, sha, tree):
     g = ['git', '-c', 'core.hooksPath=/dev/null']
     if os.path.exists(os.path.join(tree, '.git')):
         p = subprocess.run([*g, '-C', tree, 'checkout', '-q', '--detach',
@@ -2235,7 +2362,7 @@ def gate_errors(repo, head, hpath, sha):
                             '--detach', '-f', tree, sha],
                            capture_output=True, text=True)
     if p.returncode:
-        raise GateDown(f'gate checkout of {sha[:11]} failed: '
+        raise GateDown(f'load check failed: gate checkout of {sha[:11]}: '
                        f'{(p.stderr.strip().splitlines() or ["?"])[-1]}')
     env = dict(os.environ)
     env.pop('TMUX_PANE', None)
@@ -2244,39 +2371,71 @@ def gate_errors(repo, head, hpath, sha):
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, env=env, start_new_session=True)
     except OSError as e:
-        raise GateDown(f'head-check: {e}')
+        raise GateDown(f'load check failed: head-check: {e}')
     try:
         out, err = h.communicate(timeout=GATE_TIMEOUT)
     except subprocess.TimeoutExpired:
         os.killpg(h.pid, 9)
         h.communicate()
-        raise GateDown(f'head-check ran past {GATE_TIMEOUT // 60} min')
+        raise GateDown(f'load check failed: head-check ran past '
+                       f'{GATE_TIMEOUT // 60} min')
     lines = [ln for ln in out.splitlines() if ln.strip()] \
         if h.returncode == 3 else []
+    last = (err.strip().splitlines() or [''])[-1]
     if h.returncode == 1 and not out.strip():
-        return None
+        raise GateDown('no load check: ' + (
+            last.removeprefix('jrb-hook: ') or f"{repo}'s .jrb/wt-hook has "
+            'none (a repo with no check answers exit 0)'))
     if h.returncode not in (0, 3) or h.returncode == 3 and not lines:
-        raise GateDown(f'head-check exited {h.returncode}: '
-                       f'{(err.strip().splitlines() or ["no output"])[-1]}')
-    write(fn, '\n'.join(lines))
-    for f in os.listdir(os.path.dirname(fn)):
-        f = os.path.join(os.path.dirname(fn), f)
-        if os.path.getmtime(f) < NOW - 7 * 86400:
-            os.remove(f)
+        raise GateDown(f'load check failed: head-check exited '
+                       f'{h.returncode}: {last or "no output"}')
     return lines
+
+
+def gate_run(args):
+    """`head-status gate-run SHA`, detached by gate_errors: the check
+    of SHA under the gate lock, its start and outcome stamped in the
+    gate's log (rotated to log.old past 1 MB)."""
+    root, repo, head, base, _ = locate()
+    hpath = os.path.join(root, '.worktrees', head)
+    d = gate_dir(repo, head)
+    sha = args[0]
+    key = gate_key(hpath, sha)
+    with gate_lock(repo, head, 0) as got:
+        if not got or os.path.exists(os.path.join(d, 'errors', key)):
+            return
+        run = os.path.join(d, 'running')
+        write(run, json.dumps({'sha': sha, 'tree': key,
+                               'since': int(time.time()),
+                               'pid': os.getpid()}))
+        fn = os.path.join(d, 'log')
+        if os.path.exists(fn) and os.path.getsize(fn) > 1 << 20:
+            os.replace(fn, f'{fn}.old')
+        with open(fn, 'a') as log:
+            out = Stamped(log)
+            print(f'{head} {sha[:11]}: check started', file=out)
+            try:
+                errs = run_gate(repo, head, hpath, sha)
+                print(f'{head} {sha[:11]}: '
+                      + (f'{len(errs)} errors' if errs else 'clean'),
+                      file=out)
+            except GateDown as e:
+                print(f'{head} {sha[:11]}: {e}', file=out)
+            finally:
+                os.remove(run)
 
 
 def gate(repo, head, hpath, old, new):
     """Whether head may move old → new: (True, []) when new loads as
     well as old does (the head-check errors new has and old hasn't,
     line numbers aside, are none), (False, those errors), (None,
-    [why]) when the check itself failed."""
+    [why]) when the check failed or still runs."""
     try:
         now = gate_errors(repo, head, hpath, new)
         if not now:
             return True, []
         was = {LINE_COL.sub('', ln)
-               for ln in gate_errors(repo, head, hpath, old) or []}
+               for ln in gate_errors(repo, head, hpath, old)}
     except GateDown as e:
         return None, [str(e)]
     bad = [ln for ln in now if LINE_COL.sub('', ln) not in was]
@@ -2288,9 +2447,14 @@ def gate_files(errs):
                    for m in [re.match(r'([^\s(:]+)', ln)] if m})
 
 
-def gate_down(head, why):
-    """The check failed: head holds, logged; never a ping."""
-    print(f'head-status gate {head}: {why}; head held', file=sys.stderr)
+def hold(mark, step, head, old, why):
+    """The gate holds head (its check failed or still runs): the step's
+    mark says why, for the overview's HEAD HELD line; logged when that
+    changes; never a ping."""
+    if read(mark) != f'held {old} {why}':
+        print(f'head-status {step} {head}: {why}; head held',
+              file=sys.stderr)
+        write(mark, f'held {old} {why}')
 
 
 def sift(repo, head, base, hpath, old, moved, rec, was, tickets):
@@ -2366,6 +2530,7 @@ def blame_noload(root, repo, head, base, kids, hpath, old, keep, errs):
 
 def check(args):
     """`head-status check [OLD [NEW]]`: the load gate by hand."""
+    os.environ['HEAD_STATUS_GATE_WAIT'] = '1'
     root, repo, head, base, _ = locate()
     hpath = os.path.join(root, '.worktrees', head)
     new = sh('git', '-C', hpath, 'rev-parse', '--verify', '-q',
@@ -2460,6 +2625,7 @@ def push(hpath, branch):
 
 
 def sync():
+    sys.stderr = Stamped(sys.stderr)
     repos = os.environ.get('WT_SYNC_REPOS')
     if repos is None:
         try:
@@ -3421,6 +3587,9 @@ def main():
         return
     if args[:1] == ['check']:
         check(args[1:])
+        return
+    if args[:1] == ['gate-run'] and len(args) == 2:
+        gate_run(args[1:])
         return
     full, refs = '--full' in args, '--refs' in args
     every = bool({'-a', '--all'} & set(args))
