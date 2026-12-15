@@ -5,12 +5,15 @@
 # wrote an error's file:line, a name one child uses and another
 # removes (blamed on the user, the remover the clash), a module one
 # child imports and another deletes, the symptom's words; it acts only
-# on one clear suspect, else prints a brief (stdout and head's .jrb/,
-# its path last). Acting pulls the child's commits off head, records
-# it broken (land dim, card, -a), tells it once and queues its note;
-# autoland skips it until its tip moves, then lands it; `unbroken`
-# clears it. Under a second on a head of 150 commits. Temp repo, HOME
-# and LOCAL_CONFIG; dev, tmux and wt-tell faked.
+# on one clear suspect with commits on head, else prints a brief
+# (stdout and head's .jrb/, its path last). Acting pulls the child's
+# commits off head, records the tip that was on head broken (land dim,
+# card, -a), tells it once and queues its note; autoland skips it
+# until its tip moves, then lands it; a tip already past head's is
+# only pulled off, then lands; `unbroken` clears it. A number no live
+# child has is a symptom word. Under a second on a head of 150
+# commits. Temp repo, HOME and LOCAL_CONFIG; dev, tmux and wt-tell
+# faked.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -189,7 +192,8 @@ check 'recorded broken: why, clash, head tip, its tip' \
      .bad == \$c and .head_tip == \$h and (.clash | startswith(\"ABC-2 \"))
      and (.reason | test(\"FooSchema\")) and .tip == null" "$_j" > /dev/null'
 _k="heads-broken:$(date +%F):$(printf %s "$_t3" | cut -c1-11)"
-check 'told once: heads broken (jrb), key heads-broken:<day>:<tip>' \
+_k="$_k:$(printf %s "$_was" | cut -c1-11)"
+check 'told once: heads broken (jrb), key heads-broken:<day>:<tip>:<head>' \
   'test "$(wc -l < "$FAKE/tell" | tr -d " ")" = 1 &&
    grep -qF "heads broken (jrb)|$(wt abc-3-use)|$_k||" "$FAKE/tell" &&
    grep -q "ABC-2.*own branch, off origin/main" "$FAKE/tell" &&
@@ -231,5 +235,60 @@ check 'a bare number and a why: that child, that why' \
 (cd "$_h" && head-status autoland) 2> /dev/null
 check 'unbroken: the next autoland lands it' \
   'grep -q "^ABC-5: unbroken" "$_t/out" && test -f "$_h/src/imp.ts"'
+(cd "$_h" && head-status broken 5 'still imports ./gone') > "$_t/out" 2>&1
+check 'unbroken, the same tip blamed again the same day: a new tell key' \
+  'test "$(grep -F "|$(wt abc-5-imp)|" "$FAKE/tell" | cut -d"|" -f3 |
+     sort -u | wc -l | tr -d " ")" = 2'
+
+new abc-8-idle
+mkdir -p "$(wt abc-8-idle)/.jrb"
+printf '# ABC-8: Checkout totals footer rounding\nWhat: x\n' \
+  > "$(wt abc-8-idle)/.jrb/doc.md"
+: > "$FAKE/devls"
+br checkout rounding wrong
+(cd "$_h" && head-status broken 8 'rounds wrong') > "$_t/o8" 2>&1
+check 'a child with no commits on head: no suspect, nothing pulled or told' \
+  '! grep -q "ABC-8" "$_t/out" &&
+   grep -q "ABC-8 has no commits on head; nothing to pull off" "$_t/o8" &&
+   test "$(jq ".[\"abc-8-idle\"]" "$_j")" = null &&
+   ! grep -q abc-8-idle "$FAKE/tell"'
+
+put abc-6-inv src/invoice.ts 'export const total = 2;' \
+  'fix(invoice): two (ABC-6)'
+(cd "$_h" && head-status broken 6 'footer crashes') > "$_t/out" 2>&1
+(cd "$_h" && head-status autoland) 2> /dev/null
+check 'its tip past the one on head: pulled off, not marked, it lands' \
+  'grep -q "^ABC-6: pulled 2 commits .*newer tip .* next autoland" \
+     "$_t/out" && ! grep -q abc-6-inv "$FAKE/tell" &&
+   test "$(cat "$_h/src/invoice.ts")" = "export const total = 2;" &&
+   jq -e ".[\"abc-6-inv\"] | .broken | not" "$_j" > /dev/null'
+
+new abc-9-cfg
+put abc-9-cfg src/cfg.ts "export const Baz = { name: 'x' };" \
+  'feat(cfg): cfg (ABC-9)'
+put abc-9-cfg src/cfg.ts "export const Qux = { label: 'x' };" \
+  'refactor(cfg): Qux, a label (ABC-9)'
+new abc-10-show
+put abc-10-show src/show.ts "import { Baz } from './base';
+export const show = (u) => u.name + Baz;" 'feat(show): show names (ABC-10)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+logs <<EOF2
+TypeError: Cannot read properties of undefined (reading 'name')
+EOF2
+br -n
+check "reading 'x' names a property, not a removed name: no name clash" \
+  '! grep -q "(name)" "$_t/out" && ! grep -q "^would pull" "$_t/out"'
+logs <<EOF2
+ReferenceError: Baz is not defined
+EOF2
+br -n
+check 'a child adding then renaming a name is no remover of it' \
+  '! grep -q "removes Baz" "$_t/out" &&
+   grep -q "^ABC-10 .*adds a use of Baz" "$_t/out"'
+
+br -n 404 on settings
+check 'a number no live child has: a symptom word' \
+  '! grep -q "no live child" "$_t/err" &&
+   grep -q "^Symptom: 404 on settings" "$_h/.jrb/broken-brief.txt"'
 
 exit $_fail

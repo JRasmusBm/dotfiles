@@ -86,11 +86,15 @@ head.
                                  record it broken in .landed-<head>.json
                                  (WHY, head's tip, its tip) and tell its
                                  agent once (wt-tell, key
-                                 heads-broken:<day>:<tip>; its note
-                                 queues too). Autoland skips it until
-                                 its tip moves, then lands it again.
-                                 <sel>, a ticket or bare number, names
-                                 it. Without one it is found offline,
+                                 heads-broken:<day>:<tip>:<head tip>;
+                                 its note queues too). Autoland skips
+                                 it until its tip moves, then lands it
+                                 again. Its tip already past the one on
+                                 head: pulled off only, the newer tip
+                                 lands. Only children with commits on
+                                 head are suspects. <sel>, a ticket or
+                                 a live child's number, names it.
+                                 Without one it is found offline,
                                  from one `git log -p` of head and the
                                  tails of the logs `dev ls` lists for
                                  head's stack: the commit that wrote an
@@ -1842,9 +1846,7 @@ NAMES = [re.compile(p) for p in (
     r"Cannot find name '([\w$]+)'",
     r"has no exported member(?: named)? '([\w$]+)'",
     r"Property '([\w$]+)' does not exist", r"'([\w$]+)' is not exported",
-    r"does not provide an export named '([\w$]+)'",
-    r"\b([A-Za-z_$][\w$]*) is not a function",
-    r"Cannot read propert(?:y|ies) of \w+ \(reading '([\w$]+)'\)")]
+    r"does not provide an export named '([\w$]+)'")]
 MODULE = re.compile(r"(?:Cannot find module|Can't resolve|Failed to resolve "
                     r"import|Could not resolve)\s+['\"]([^'\"]+)['\"]")
 QUOTED = re.compile(r"['\"`]([A-Za-z_$][\w$]{2,})['\"`]")
@@ -2086,23 +2088,34 @@ def words_of(c):
     return c['words']
 
 
-def defines(x):
+def defines(x, prop=False):
+    """x's declaration, export or top-level assignment; with prop also
+    a key or field `x:` (a missing property)."""
+    e = re.escape(x)
     return re.compile(
         r'\b(?:const|let|var|function\*?|class|type|interface|enum|def|'
-        rf'async function)\s+{re.escape(x)}\b|^\s*{re.escape(x)}\s*[:=(]|'
-        rf'export\s*\{{[^}}]*\b{re.escape(x)}\b', re.M)
+        rf'async function)\s+{e}\b|^{e}\s*=(?!=)|'
+        rf'export\s*\{{[^}}]*\b{e}\b'
+        + (rf'|^\s*(?:readonly\s+)?{e}\??\s*:' if prop else ''), re.M)
 
 
-def removers(cs, x):
-    """Head commits that removed x's definition or export."""
-    d = defines(x)
-    return [c for c in cs if d.search(c['mtext']) and not d.search(
-        c['ptext'])]
+def removers(cs, x, prop=False):
+    """Per child that removed x's definition or export, net over its
+    commits on head (more definitions removed than added), its last
+    commit removing one."""
+    d, by = defines(x, prop), {}
+    for c in cs:
+        by.setdefault(c['ticket'], []).append(c)
+    return [[c for c in mine if d.search(c['mtext'])][-1]
+            for mine in by.values()
+            if sum(len(d.findall(c['mtext'])) for c in mine)
+            > sum(len(d.findall(c['ptext'])) for c in mine)]
 
 
-def users(cs, x):
+def users(cs, x, prop=False):
     """Head commits that added a use of x (not its definition)."""
-    w, d = re.compile(rf'(?<![\w$]){re.escape(x)}(?![\w$])'), defines(x)
+    w = re.compile(rf'(?<![\w$]){re.escape(x)}(?![\w$])')
+    d = defines(x, prop)
     return [c for c in cs if any(w.search(ln) and not d.search(ln)
                                  for ln in c['plus'])]
 
@@ -2135,6 +2148,8 @@ def symptom_scores(st, symptom):
 
     out = {}
     for t, c in st['chs'].items():
+        if not c['commits']:
+            continue
         parts = [(2, words(what_of(c))),
                  (1.5, words(' '.join(x['subj'] for x in c['commits']))),
                  (1, words(' '.join(f for x in c['commits']
@@ -2209,7 +2224,7 @@ def suspects(st, errs, symptom):
 
     def add(c_or_t, pts, ev, how, why=None, clash=''):
         t = c_or_t if isinstance(c_or_t, str) else c_or_t['ticket']
-        if t not in chs:
+        if t not in chs or not chs[t]['commits']:
             return
         s = acc.setdefault(t, {'ticket': t, 'score': 0, 'evidence': [],
                                'why': None, 'clash': '', 'how': how,
@@ -2233,8 +2248,9 @@ def suspects(st, errs, symptom):
         at = f' at {loc}' if loc else ''
         x = e['name'] or e['module']
         if x:
-            rm, use = (removers(cs, x), users(cs, x)) if e['name'] \
-                else module_moves(cs, x)
+            prop = f"Property '{x}'" in e['msg']
+            rm, use = (removers(cs, x, prop), users(cs, x, prop)) \
+                if e['name'] else module_moves(cs, x)
             for u in use:
                 other = next((r for r in rm if r['ticket'] != u['ticket']),
                              None)
@@ -2308,9 +2324,11 @@ def broken_msg(head, base, why, clash, tip):
 
 
 def pull_off(st, t, why, clash='', commit=''):
-    """Record the child broken and take its commits off head now: the
-    rest replayed, head moved (compare-and-swap), reset, pushed with
-    lease and its stack restarted (move_head), the child told."""
+    """Take the child's commits off head now: the rest replayed, head
+    moved (compare-and-swap), reset, pushed with lease and its stack
+    restarted (move_head); record the tip that was on head broken and
+    tell the child, unless its tip has moved past it since (that newer
+    tip lands at the next autoland). None on head: nothing done."""
     hpath, head, base = st['hpath'], st['head'], st['base']
     branch, slug = st['branch'], st['chs'][t]['slug']
     if not branch:
@@ -2328,34 +2346,44 @@ def pull_off(st, t, why, clash='', commit=''):
         old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
         hc = log_of(hpath, f'{base}..{old}')
         first = next((i for i, c in enumerate(hc) if c['ticket'] == t), None)
-        done = f'{t} had no commits on head'
-        if first is not None:
-            onto = sh('git', '-C', hpath, 'rev-parse',
-                      f'{hc[first]["sha"]}^').strip()
-            rest = [c for c in hc[first:] if c['ticket'] != t]
-            new, bad = replay(hpath, onto, rest, rerere=True)
-            if bad:
-                sys.exit(f'heads broken: without {t}, {bad["short"]} '
-                         f'"{bad["subj"]}" conflicts; head left as is')
-            note = move_head(hpath, branch, old, new, 'head-status broken')
-            if note is None:
-                sys.exit('heads broken: head moved meanwhile; run it again')
-            done = (f'pulled {len(hc) - first - len(rest)} commits of {t} '
-                    f'off head{note}')
+        if first is None:
+            sys.exit(f'heads broken: {t} has no commits on head; nothing '
+                     'to pull off')
+        onto = sh('git', '-C', hpath, 'rev-parse',
+                  f'{hc[first]["sha"]}^').strip()
+        rest = [c for c in hc[first:] if c['ticket'] != t]
+        new, bad = replay(hpath, onto, rest, rerere=True)
+        if bad:
+            sys.exit(f'heads broken: without {t}, {bad["short"]} '
+                     f'"{bad["subj"]}" conflicts; head left as is')
+        note = move_head(hpath, branch, old, new, 'head-status broken')
+        if note is None:
+            sys.exit('heads broken: head moved meanwhile; run it again')
+        done = (f'pulled {len(hc) - first - len(rest)} commits of {t} off '
+                f'head{note}')
         rec = landings(st['repo'], head)
-        rec[slug] = {'tip': None, 'bad': cur, 'broken': True,
-                     'why': f'broken: {why}', 'reason': why, 'clash': clash,
-                     'commit': commit, 'head_tip': old, 'since': int(NOW)}
+        tip = rec.get(slug, {}).get('tip') or cur
+        if cur and cur != tip:
+            rec[slug] = {'tip': None}
+            done += f'; its newer tip {cur[:11]} lands at the next autoland'
+        else:
+            rec[slug] = {'tip': None, 'bad': tip, 'broken': True,
+                         'why': f'broken: {why}', 'reason': why,
+                         'clash': clash, 'commit': commit, 'head_tip': old,
+                         'since': int(NOW)}
         write(cache_path(st['repo'], f'.landed-{head}.json'),
               json.dumps(rec))
     print(f'{t}: {done}')
+    if not rec[slug].get('broken'):
+        return
     env = dict(os.environ, CLAUDE_MSG_FROM='heads broken (jrb)',
                HEAD_STATUS_NOTE_SEEN='1')
     env.pop('TMUX_PANE', None)
     try:
         p = subprocess.run(
             ['wt-tell', path, f'heads-broken:{time.strftime("%F")}:'
-             f'{cur[:11]}', '', broken_msg(head, base, why, clash, cur)],
+             f'{tip[:11]}:{old[:11]}', '',
+             broken_msg(head, base, why, clash, tip)],
             cwd=path, env=env, capture_output=True, text=True, timeout=120,
             stdin=subprocess.DEVNULL)
         said = [ln for ln in (p.stdout + p.stderr).splitlines() if ln]
@@ -2430,10 +2458,12 @@ def broken(args):
     """`head-status broken` (see the header)."""
     dry = bool({'-n', '--dry-run'} & set(args))
     args = [a for a in args if a not in ('-n', '--dry-run')]
-    sel = args[0] if args and (re.fullmatch(r'\d+', args[0]) or
-                               TICKET.fullmatch(args[0].upper())) else None
-    text = ' '.join(args[1:] if sel else args).strip()
     st = light()
+    sel = args[0] if args and (TICKET.fullmatch(args[0].upper()) or
+                               re.fullmatch(r'\d+', args[0]) and any(
+                                   tnum(t) == int(args[0])
+                                   for t in st['chs'])) else None
+    text = ' '.join(args[1:] if sel else args).strip()
     logs = st['logs']
     last = st['moves'][0]['at'] if st['moves'] else 0
     errs = dedupe([e for tag, cwd, log in logs
