@@ -175,7 +175,9 @@ picker: `notif ls` (`nls`) rows, pending then recent; `notif wc`
 (`nlc`) counts per state, class, repo, board (`--by day` too). Same
 filter grammar as `wt ls` (`nlc fail`, `nls bl -recent`, `age:>1h`,
 `b:nf`, `sticky`); piped they are wt refs both ways: `nlc fail | wls`,
-`wls ras | nls`.
+`wls ras | nls`. A reply whose worktree is gone is a `stray` row (ref
+`stray:…`, no unit): `wd stray` picks them, `nls class:stray | wd stray
+new|resume|drop` acts in bulk.
 
 Priorities: `$LOCAL_CONFIG/priorities` (`prio`, `prio add`). Their
 tickets come from Linear groupings (project, parent, label).

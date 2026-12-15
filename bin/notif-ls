@@ -22,7 +22,7 @@ collapse a pane's rows into one). Rows: `notif`'s header; a line
 that is no row is skipped and a pane `%N@default` is `%N`, as there.
 
 FILTER: a state (pending, recent), a class (env, blocked,
-slack, fail, check, unset, stalled, step, fyi; any prefix, `unset`
+slack, stray, fail, check, unset, stalled, step, fyi; any prefix, `unset`
 for none), `sticky`, a repo, a board section (exact, prefix or
 initials), a session (glob), `all`, or `dim:value` for `class:`,
 `repo:` (`none`: no repo), `board:` (`none`: no board row), `state:`,
@@ -38,7 +38,9 @@ Units: a row's unit is the `wt ls` unit of its pane's tmux session
 (else the session in its ctx, else its path's): its repo and board
 come from there, a row with none takes its path's repo and board
 `none`. A ctx `tm:NAME REF...` (a reply to a `wd tmsend` post) names
-its units itself, Done ones too: its session is `tm:NAME`. Refs piped
+its units itself, Done ones too: its session is `tm:NAME`. A `stray`
+row (`wd stray`) has no unit: its session is its ctx (`stray:<old
+slug>`) and its ref (`stray:<source ref>`) is what it pipes. Refs piped
 in (`wls ras | nls`): only rows of those units.
 Piped (stdout not a terminal, no --tsv/--view) or --refs: the wt ref
 of each kept row's units, once each, in order, so `nlc fail | wls`
@@ -75,8 +77,8 @@ CFG = os.environ.get("LOCAL_CONFIG") or os.path.expanduser(
     "~/.config/jrasmusbm")
 INBOX = os.path.join(CFG, "notifications")
 STATES = ["pending", "recent"]
-CLASSES = ["env", "blocked", "slack", "fail", "check", "unset",
-           "stalled", "step", "fyi"]
+CLASSES = ["env", "blocked", "slack", "stray", "fail", "check",
+           "unset", "stalled", "step", "fyi"]
 DIMS = ["class", "repo", "board", "day"]
 FILTER_DIMS = ["class", "repo", "board", "state", "mode", "tm", "day",
                "age"]
@@ -131,6 +133,13 @@ def place(es):
                      session=name)
             continue
         e["tm"] = "-"
+        if e["class"] == "stray":
+            root = wl.main_root(e["path"]) if os.path.isdir(e["path"]) \
+                else None
+            e.update(unit="-", refs=[e["ref"]] if e["ref"] != "-" else [],
+                     repo=os.path.basename(root) if root else "none",
+                     board="none", session=e["ctx"])
+            continue
         ctx = e["ctx"].split(":")[0] if ":" in e["ctx"] else ""
         path = e["path"] if e["path"] not in ("", "/") else ""
         cands = [panes.get(e["pane"]), ctx,

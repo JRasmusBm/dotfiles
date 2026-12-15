@@ -4,7 +4,9 @@
 #
 # NOTIFY_CLASS ranks it for `notif next` (M-i), most valuable stop
 # first: env (machine-wide: VPN, disk; one fix unblocks many
-# agents), blocked (an agent waits on my answer), fail, check (verify after deploy), unset
+# agents), blocked (an agent waits on my answer), slack and stray (a
+# person wrote; stray: to a thread whose worktree is gone, `wd
+# stray`), fail, check (verify after deploy), unset
 # (git-w8, bw8, ...), stalled (`wt-cold`: a work item stopped moving;
 # inbox only, no toast, sound or bell), step (`prio sync`: a
 # priority's current step that no worktree carries; inbox only, and
