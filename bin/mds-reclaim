@@ -29,7 +29,7 @@ _now=$(date '+%F %T')
 if $_kill >/dev/null 2>&1; then
   rm -f "$_flag"
   echo "### $_now mds-reclaim killed mds ${_mb}MB" >>"$_log"
-  notify "mds-reclaim" "killed Spotlight mds at ${_mb}MB" \
+  NOTIFY_SOURCE=env notify "mds-reclaim" "killed Spotlight mds at ${_mb}MB" \
     >/dev/null 2>&1 &
 elif [ ! -f "$_flag" ]; then
   : >"$_flag"

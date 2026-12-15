@@ -35,6 +35,10 @@ tmux -f /dev/null new-session -d -s x-10 -c "$_r/.worktrees/x-10" \
   'sleep 600'
 _p10="$(tmux display-message -p -t '=x-10:' '#{pane_id}')"
 
+# Private source rules, the overlay's seam: a title or a ref.
+printf '^RAS-[0-9]+$\tlinear\n^paper:|Paper thread\tpaper\n' \
+  > "$LOCAL_CONFIG/notif-sources"
+
 # Pending: x-10 by its live pane (keyed @default, ctx naming another
 # session), x-11 by its ctx, the main checkout by its path (no Claude
 # there: no unit), one with no unit, a junk line. Recent: cleared
@@ -42,7 +46,7 @@ _p10="$(tmux display-message -p -t '=x-10:' '#{pane_id}')"
 _n="$(date +%s)"
 _a() { echo $((_n - $1)); }
 {
-  printf '%s\tother:cli.0\tCI\tred\t/x\t%s@default\t\tfail\t\n' \
+  printf '%s\tother:cli.0\tCI\tred\t/x\t%s@default\t\tfail\t\t\tgithub\n' \
     "$(_a 60)" "$_p10"
   printf '%s\tx-11:cli.0\tClaude\tasks\t/x\t%%999\tsticky\tblocked\ts1\n' \
     "$(_a 7200)"
@@ -76,7 +80,7 @@ _check "ls: no class is unset, no mode -" \
     && test "$(_col 5 | cut -d" " -f1)" = -'
 _check "view: grouped by state with counts" \
   '_ls | grep -qx "# PENDING (4)" && _ls | grep -qx "# RECENT (2)" \
-    && _ls | grep -q "^  1m  fail     x-10 .* CI — red$"'
+    && _ls | grep -q "^  1m  github   x-10 .* CI — red$"'
 
 _check "filter: a state, a class by prefix, sticky" \
   'test "$(_col 13 recent)" = "PR done " \
@@ -98,7 +102,7 @@ _check "filter: age:>1h older, age:<2m newer, a bare amount older" \
     && test "$(_col 13 a:1d)" = "RAS-1 "'
 _check "filter: day: a date prefix, mode:, state:" \
   'test "$(_ls --tsv "day:$(date +%Y)" | wc -l | tr -d " ")" = 6 \
-    && test "$(_col 13 m:st s:rec)" = "done "'
+    && test "$(_col 13 m:st st:rec)" = "done "'
 _check "filter: a session glob" \
   'test "$(_col 13 "x-1*")" = "CI Claude PR done "'
 _check "filter: -FILTER excludes what it alone picks" \
@@ -106,18 +110,25 @@ _check "filter: -FILTER excludes what it alone picks" \
     && test "$(_col 13 -age:\>1h pending)" = "build CI "'
 _check "filter: an unknown dim and a bad age are refused" \
   '! notif-ls zz:1 2>/dev/null && ! notif-ls "age:soon" 2>/dev/null \
-    && notif-ls zz:1 2>&1 | grep -q "filter by class:, repo:"'
+    && notif-ls zz:1 2>&1 | grep -q "filter by source:, class:"'
 _check "filter: a class naming nothing lists the classes" \
   '_ls c:zzz | grep -q "no class; classes: blocked, check, env"'
 
-_check "wc: per state its total, per repo, then class and board" \
+_check "source: stored, else a rule, else derived; the view's column" \
+  'test "$(_col 18)" = "other github agent linear other other " \
+    && test "$(_col 13 s:a)" = "Claude " \
+    && test "$(_col 13 so:lin s:gh)" = "CI RAS-1 " \
+    && test "$(_col 13 -s:other)" = "CI Claude RAS-1 " \
+    && _ls | grep -q "^  2d  linear   linear-listener  RAS-1"'
+_check "wc: per state its total, per repo, then source and board" \
   'test "$(_ls --wc | head -1)" = "pending 4  (r 3, none 1)" \
-    && _ls --wc | grep -qx "  class  fail 2, blocked 1, unset 1" \
+    && _ls --wc | grep -qx "  source  agent 1, github 1, linear 1, other 1" \
+    && _ls --wc --by class | grep -qx "  class  fail 2, blocked 1, unset 1" \
     && _ls --wc | grep -qx "  board  none 2, IN PROGRESS 1, NEEDS FOCUS 1"'
 _check "wc: a filter narrows what is counted" \
   'test "$(_ls --wc fail | head -1)" = "pending 2  (none 1, r 1)"'
 _check "wc: --tsv is state dim value count" \
-  '_ls --wc --tsv | grep -qx "recent	class	merge	1" \
+  '_ls --wc --tsv | grep -qx "recent	source	other	2" \
     && ! _ls --wc --tsv | grep -q "	0$"'
 _check "wc: --by day counts per arrival date; --by rejects others" \
   '_ls --wc --by day pending "age:<1m" \
@@ -185,7 +196,17 @@ _check "stray: its session the ctx, no unit; piped its id, no ref" \
     && test "$(notif-ls class:stray | cut -f2)" = "$(_col 17 class:stray \
       | tr -d " ")" \
     && _same class:stray && _same \
-    && test -z "$(notif-ls class:stray | wt-ls --offline --tsv)"'
+    && test -z "$(notif-ls class:stray | wt-ls --offline --tsv)" \
+    && test "$(_col 18 class:stray)" = "watch "'
+
+# A product's watcher reply, its source by a private rule; s: picks it
+# as source, not state.
+printf '%s\t%s\tPeople replied in Paper thread T\thi\t%s\t\t\tstray\t\t%s\n' \
+  "$(_a 4)" "stray:p-1" "$_r" "stray:paper:t1" >> "$LOCAL_CONFIG/notifications"
+_check "source: s:p is the rule's source; piped, nlc s:p | nls = nls s:p" \
+  'test "$(_col 13 s:p)" = "People replied in Paper thread T " \
+    && test "$(_col 13 s:p)" = "$(_col 13 source:paper)" \
+    && _same s:p && _same s:sl && _same -s:p'
 
 # An env row whose message is a long command: wrapped on a terminal,
 # $HOME as ~; one line in a pipe.

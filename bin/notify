@@ -15,6 +15,9 @@
 # pane (default: the cwd's basename). NOTIFY_REF tags the row with an
 # id that survives a jump re-keying it to another pane, so its sender
 # can drop it later (`notif seen-ref`; `wt-cold` does).
+# NOTIFY_SOURCE names where it came from (slack, agent, wt, github,
+# env, linear, a watcher's name), for `nls s:NAME`; unset, `notif ls`
+# derives one.
 # NOTIFY_QUIET=1, or any LOCAL_CONFIG but the real one (a test's or
 # a live check's temp config), writes the row with no toast, sound
 # or bell.
@@ -99,14 +102,17 @@ _flat() {
     $0 !~ /^ *$/ { printf "%s%s", (n++ ? " \302\267 " : ""), $0 }'
 }
 # Row: epoch  ctx  title  message  path  pane  mode  class  sid
-# [ref]. NOTIFY_SID (a Claude session id) finds the chat again once
+# [ref [source]]. NOTIFY_SID (a Claude session id) finds the chat again once
 # its pane is gone (`claude-pane`); the path is the anchor `notif`
 # reopens from otherwise (e.g. after `wt rt`/`rm`).
+_tail="${NOTIFY_REF:+	$NOTIFY_REF}"
+test -z "${NOTIFY_SOURCE:-}" \
+  || _tail="	${NOTIFY_REF:-}	$(_flat "$NOTIFY_SOURCE")"
 _row="$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s%s' \
   "$(date +%s)" "$_ctx" "$(_flat "$_title")" "$(_flat "$_msg")" \
   "$_path" \
   "${TMUX_PANE:-}" "${NOTIFY_MODE:-}" "$_class" "${NOTIFY_SID:-}" \
-  "${NOTIFY_REF:+	$NOTIFY_REF}")"
+  "$_tail")"
 if [ "$_class" = fyi ]; then
   # Needs nothing from me: cleared on arrival, so it shows in the
   # recent list and the log but never waits in the inbox (RAS-21:

@@ -39,7 +39,7 @@ _ping() {
   echo "$1" >> "$_state/pinged"
   shift
   _log "$*"
-  NOTIFY_CLASS=env NOTIFY_CTX="$_name" \
+  NOTIFY_CLASS=env NOTIFY_SOURCE=env NOTIFY_CTX="$_name" \
     notify "$_name: merged PRs not live" "$*" >/dev/null 2>&1
 }
 _words() { tr '\n' ' ' | sed 's/ *$//'; }

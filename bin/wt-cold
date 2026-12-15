@@ -960,7 +960,7 @@ def last_clears(nd):
 
 def notify(cwd, ctx, ref, title, msg):
     env = dict(os.environ, NOTIFY_CLASS='stalled', NOTIFY_CTX=ctx,
-               NOTIFY_REF=ref)
+               NOTIFY_REF=ref, NOTIFY_SOURCE='wt')
     env.pop('TMUX_PANE', None)
     env.pop('NOTIFY_MODE', None)
     subprocess.run(['notify', title, msg], cwd=cwd, env=env,

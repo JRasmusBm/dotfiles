@@ -5,7 +5,8 @@
 Acts on inbox rows `nls F` pipes in (the selection), or on refs. A
 stray is a reply in a watched thread whose worktree is gone: a
 `stray` inbox row (`nls class:stray`) and its payload in
-$LOCAL_CONFIG/strays/. Its ref is `stray:<source ref>`.
+$LOCAL_CONFIG/strays/. Its ref is `stray:<source ref>`, its source
+(`nls s:NAME`) that ref's first segment.
 
   nld            this help
   nld clear      clear each row, any class, as a reply or a visit
@@ -245,6 +246,7 @@ def add(new):
         + (f" (was {s['ticket']})" if s.get("ticket") else "")
     env = {k: v for k, v in os.environ.items() if k != "TMUX_PANE"}
     env.update(NOTIFY_CLASS="stray", NOTIFY_REF=ref,
+               NOTIFY_SOURCE=s["ref"].split(":")[0],
                NOTIFY_CTX="stray:" + (s.get("slug") or s["ref"]))
     home = s.get("repo") if os.path.isdir(s.get("repo") or "") else DIR
     p = run(["notify", s["title"], msg], env=env, cwd=home)

@@ -1450,7 +1450,7 @@ def notify_guess(t, title, p):
     """An inbox row for a guess; with no p, one asking which."""
     k = guess_ref(p['outcome'] if p else '', t)
     env = dict(os.environ, NOTIFY_CLASS='step', NOTIFY_CTX=k,
-               NOTIFY_REF=k, NOTIFY_MODE='sticky')
+               NOTIFY_REF=k, NOTIFY_MODE='sticky', NOTIFY_SOURCE='wt')
     env.pop('TMUX_PANE', None)
     subprocess.call(['notify', f'P{p["rank"] - 1}?' if p else 'P?',
                      f"{t} {title} -> "

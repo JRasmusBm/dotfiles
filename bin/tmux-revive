@@ -171,7 +171,8 @@ if test "${1:-}" != start; then
     # A boot or restart starts quiet: no tell wakes an agent till
     # `wt quiet off` (its overrides stay).
     wt-quiet on >/dev/null 2>&1
-    test "$_ns" = 0 || TMUX_PANE='' NOTIFY_CLASS=env notify "tmux restarted" \
+    test "$_ns" = 0 || TMUX_PANE='' NOTIFY_CLASS=env \
+      NOTIFY_SOURCE=env notify "tmux restarted" \
       "${_why:+$_why. }saved $_ns session(s), $_nc chat(s), $_nw \
 mid-turn; nothing restarted: wt ls dormant, then \
 wt ls <filter> --revive [--agents]. Tells held: wt quiet off"

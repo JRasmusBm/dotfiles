@@ -332,7 +332,7 @@ def move(pane, d, target, msg):
     def fail(what):
         # A unit left with no Claude, or a chat out of view: ping.
         say(what)
-        env = dict(os.environ, NOTIFY_CLASS='fail',
+        env = dict(os.environ, NOTIFY_CLASS='fail', NOTIFY_SOURCE='agent',
                    NOTIFY_REF=f'move:{sid}')
         subprocess.run(['notify', session, f'chat {sid} did not move to '
                         f'{session}: {what} (claude-fresh move)'],
