@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+# wd-help: replies whose worktree is gone: ticket+agent, resume, drop
+"""wd stray [add|ls|show|new|resume|drop] [-n] [REF...]
+
+A stray is a reply in a watched thread whose worktree is gone: a
+`stray` inbox row (`nls class:stray`) and its payload in
+$LOCAL_CONFIG/strays/. Its ref is `stray:<source ref>`.
+
+  wd stray            pick strays (fzf --multi, preview the payload):
+                      enter new, ctrl-r resume, ctrl-x drop; no tty:
+                      this help
+  wd stray add        one JSON object on stdin: ref, title, text
+                      (required); url, who, ticket (the old one),
+                      slug (its worktree), repo (its main checkout),
+                      thread ([{who, text}]). Same ref again: its text
+                      joins the replies and the row is replaced
+  wd stray ls         ref TAB one-line summary, one per stray
+  wd stray show REF   its payload, readable
+  wd stray new        a Linear ticket per stray, in the old ticket's
+                      team (else $STRAY_TEAM), related to it, the
+                      replies, thread and link its description; then
+                      `wt feat` in its repo (payload repo, else
+                      ~/.private/bin/wt-start-repo, else the cwd's)
+                      and In Progress, as `wd start`; then dropped.
+                      A retry reuses the ticket, and the worktree a
+                      failed `wt feat` left
+  wd stray resume     `wt resume` its old worktree, tell its agent the
+                      replies and a short thread (wt-tell key
+                      wd-stray:<day>:<ref>); dropped
+  wd stray drop       its row and payload gone
+
+  nls class:stray | wd stray drop
+  wd stray ls | grep alice | wd stray new -n
+
+Refs from args, else a piped stdin (first TAB field). One that fails
+is its stderr line and exit 1, the others still go. -n: print what
+each would run, change nothing. A reply added while new or resume
+ran keeps its stray (a stderr line): run it again to pass it on.
+"""
+
+import importlib.util
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from datetime import date
+from importlib.machinery import SourceFileLoader
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+CFG = os.environ.get("LOCAL_CONFIG") or os.path.expanduser(
+    "~/.config/jrasmusbm")
+DIR = os.path.join(CFG, "strays")
+TICKET = re.compile(r"^([A-Za-z]+)-\d+$")
+
+
+def module(name):
+    ld = SourceFileLoader(name.replace("-", "_"), os.path.join(BIN, name))
+    m = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(ld.name, ld))
+    ld.exec_module(m)
+    return m
+
+
+def say(msg):
+    print("wd stray: " + msg, file=sys.stderr)
+
+
+def run(args, **kw):
+    return subprocess.run(args, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, **kw)
+
+
+def last_err(p):
+    err = (p.stderr or p.stdout).strip().splitlines()
+    return err[-1] if err else f"exit {p.returncode}"
+
+
+def path_of(ref):
+    return os.path.join(DIR, re.sub(r"[^A-Za-z0-9._-]", "_", ref)
+                        + ".json")
+
+
+def load(ref):
+    try:
+        with open(path_of(ref)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save(s):
+    os.makedirs(DIR, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=DIR, suffix=".tmp",
+                                     delete=False) as f:
+        json.dump(s, f, indent=2)
+    os.replace(f.name, path_of(s["ref"]))
+
+
+@contextmanager
+def locked(ref):
+    os.makedirs(DIR, exist_ok=True)
+    lk = path_of(ref)[:-len(".json")] + ".lock"
+    subprocess.run([os.path.join(BIN, "dirlock"), "take", lk], check=True)
+    try:
+        yield
+    finally:
+        subprocess.run([os.path.join(BIN, "dirlock"), "drop", lk])
+
+
+def update(s, **kw):
+    """Set kw on s and on its payload as it is now on disk."""
+    s.update(kw)
+    with locked(s["ref"]):
+        cur = load(s["ref"]) or dict(s)
+        cur.update(kw)
+        save(cur)
+
+
+def strays():
+    out = []
+    for n in sorted(os.listdir(DIR)) if os.path.isdir(DIR) else []:
+        if n.endswith(".json"):
+            try:
+                with open(os.path.join(DIR, n)) as f:
+                    out.append(json.load(f))
+            except (OSError, ValueError):
+                pass
+    return sorted(out, key=lambda s: s.get("at", 0))
+
+
+def first(text):
+    return (text or "").strip().splitlines()[0] if (text or "").strip() \
+        else ""
+
+
+def clip(s, n):
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def summary(s):
+    n = len(s.get("replies", []))
+    return (f"{s.get('who') or '?'}: {clip(first(s['text']), 60)}"
+            + (f"  [was {s['ticket']}]" if s.get("ticket") else "")
+            + (f" ({n} replies)" if n > 1 else ""))
+
+
+def show(s):
+    out = [s["title"]]
+    out += [f"{k}: {s[k]}" for k in ("ticket", "slug", "repo", "url",
+                                      "issue") if s.get(k)]
+    out += ["", "Replies:"]
+    out += [f"  {r.get('who') or '?'}: {r['text']}" for r in s["replies"]]
+    if s.get("thread"):
+        out += ["", "Thread:"]
+        out += [f"  {m.get('who') or '?'}: {m.get('text', '')}"
+                for m in s["thread"]]
+    return "\n".join(out)
+
+
+def cmd_add(_argv):
+    try:
+        new = json.load(sys.stdin)
+    except ValueError as e:
+        say(f"add: no JSON on stdin ({e})")
+        return 2
+    miss = [k for k in ("ref", "title", "text")
+            if not isinstance(new, dict) or not new.get(k)]
+    if miss:
+        say("add: missing " + ", ".join(miss))
+        return 2
+    with locked(new["ref"]):
+        return add(new)
+
+
+def add(new):
+    prev = load(new["ref"])
+    s = json.loads(json.dumps(prev)) if prev else {
+        "ref": new["ref"], "replies": [], "at": int(time.time())}
+    s.update({k: v for k, v in new.items() if v not in (None, "", [])})
+    s["replies"].append({"who": new.get("who", ""), "text": new["text"],
+                         "url": new.get("url", ""), "at": int(time.time())})
+    save(s)
+    ref = "stray:" + s["ref"]
+    msg = s["text"] + (" " + s["url"] if s.get("url") else "") \
+        + (f" (was {s['ticket']})" if s.get("ticket") else "")
+    env = {k: v for k, v in os.environ.items() if k != "TMUX_PANE"}
+    env.update(NOTIFY_CLASS="stray", NOTIFY_REF=ref,
+               NOTIFY_CTX="stray:" + (s.get("slug") or s["ref"]))
+    home = s.get("repo") if os.path.isdir(s.get("repo") or "") else DIR
+    p = run(["notify", s["title"], msg], env=env, cwd=home)
+    if p.returncode:
+        say(f"add: notify failed: {last_err(p)}")
+        if prev:
+            save(prev)
+        else:
+            os.remove(path_of(s["ref"]))
+        return 1
+    if prev:
+        run(["notif", "seen-ref", ref, "old"])
+    return 0
+
+
+def description(s):
+    out = []
+    for r in s["replies"]:
+        out.append(f"**{r.get('who') or '?'}**"
+                   + (f" ([link]({r['url']}))" if r.get("url") else "")
+                   + ":\n\n" + "\n".join("> " + ln for ln in
+                                        r["text"].splitlines()))
+    if s.get("thread"):
+        out.append("Thread:\n\n" + "\n".join(
+            f"- **{m.get('who') or '?'}**: "
+            + " ".join(str(m.get("text", "")).split())
+            for m in s["thread"]))
+    if s.get("url"):
+        out.append(f"Link: {s['url']}")
+    if s.get("ticket"):
+        out.append(f"Follows {s['ticket']}")
+    return "\n\n".join(out)
+
+
+def teams_of(s):
+    m = TICKET.match(s.get("ticket") or "")
+    ts = [m.group(1).upper() if m else "", os.environ.get("STRAY_TEAM", "")]
+    return [t for i, t in enumerate(ts) if t and t not in ts[:i]]
+
+
+def ticket_of(s, gql):
+    """(identifier, url), creating it once: a retry reuses it."""
+    if s.get("issue"):
+        return s["issue_id"], s["issue"]
+    teams = teams_of(s)
+    if not teams:
+        raise RuntimeError("no team: no old ticket and no $STRAY_TEAM")
+    for team in teams:
+        d = gql("query($k: String!) { teams(filter: {key: {eq: $k}}) "
+                "{ nodes { id } } viewer { id } }", {"k": team})
+        nodes = d["teams"]["nodes"]
+        if nodes:
+            break
+    else:
+        raise RuntimeError("no Linear team " + " or ".join(teams))
+    who = s.get("who") or "?"
+    d = gql("mutation($i: IssueCreateInput!) { issueCreate(input: $i) "
+            "{ issue { id identifier url } } }",
+            {"i": {"teamId": nodes[0]["id"], "assigneeId": d["viewer"]["id"],
+                   "title": clip(f"{who}: {first(s['text'])}", 80),
+                   "description": description(s)}})
+    i = d["issueCreate"]["issue"]
+    update(s, issue_id=i["identifier"], issue=i["url"])
+    if s.get("ticket"):
+        try:
+            gql("mutation($a: String!, $b: String!) { issueRelationCreate("
+                "input: {issueId: $a, relatedIssueId: $b, type: related}) "
+                "{ success } }", {"a": i["id"], "b": s["ticket"]})
+        except RuntimeError as e:
+            say(f"{i['identifier']}: not related to {s['ticket']}: {e}")
+    return i["identifier"], i["url"]
+
+
+def worktree_of(root, tk):
+    p = run(["git", "-C", root, "worktree", "list", "--porcelain"])
+    want = re.compile(rf"(^|/){re.escape(tk.lower())}(-|$)")
+    path = None
+    for ln in p.stdout.splitlines():
+        if ln.startswith("worktree "):
+            path = ln[len("worktree "):]
+        elif ln.startswith("branch refs/heads/") and want.search(
+                ln[len("branch refs/heads/"):].lower()):
+            return path
+    return None
+
+
+def do_new(s, dry):
+    ref = "stray:" + s["ref"]
+    ws = module("wd-start")
+    given = s.get("repo") if os.path.isdir(s.get("repo") or "") else None
+    if dry:
+        if not teams_of(s):
+            say(f"{ref}: no team: no old ticket and no $STRAY_TEAM")
+            return False
+        print(f"would create a {teams_of(s)[0]} ticket "
+              f"'{clip((s.get('who') or '?') + ': ' + first(s['text']), 80)}'"
+              f", then wt feat it in {given or 'its repo'}; drop {ref}")
+        return True
+    try:
+        tk, url = ticket_of(s, module("prio").gql)
+    except RuntimeError as e:
+        say(f"{ref}: {e}")
+        return False
+    root, why = ws.repo_of(url, given)
+    if not root:
+        say(f"{ref}: {tk}: {why}")
+        return False
+    if run(["wt-quiet", "ok", root]).returncode == 1:
+        say(f"{ref}: {tk}: {os.path.basename(root)} is quiet (wt quiet), "
+            "not started")
+        return False
+    wt = s.get("started") and worktree_of(root, tk)
+    if wt:
+        say(f"{ref}: {tk}: {os.path.basename(wt)} already there, "
+            "no wt feat")
+    else:
+        update(s, started={"repo": root})
+        env = {k: v for k, v in os.environ.items()
+               if k != "WT_PROMPT_EXTRA"}
+        p = run(["wt", "feat", url], cwd=root,
+                env=dict(env, WT_NO_ATTACH="1"))
+        if p.returncode:
+            say(f"{ref}: {tk}: wt feat failed: {last_err(p)}")
+            return False
+        wt = worktree_of(root, tk)
+        if wt:
+            update(s, started={"repo": root, "slug": os.path.basename(wt)})
+    if run(["lin", "state", "In Progress", tk]).returncode:
+        say(f"{ref}: {tk} started, Linear not moved (lin state)")
+    print(f"started {tk} in {os.path.basename(root)}")
+    return do_drop(s, False)
+
+
+THREAD_MAX = 2000
+
+
+def told(s):
+    out = [f"{r.get('who') or '?'}: {r['text']}"
+           + (f" {r['url']}" if r.get("url") else "")
+           for r in s.get("replies") or [s]]
+    thread = [f"- {m.get('who') or '?'}: "
+              + " ".join(str(m.get("text", "")).split())
+              for m in s.get("thread") or []]
+    if thread and sum(map(len, thread)) <= THREAD_MAX:
+        out += ["Thread:"] + thread
+    elif thread:
+        out.append(f"Thread: {len(thread)} messages, see the link")
+    return "\n".join(out) + "\n"
+
+
+def do_resume(s, dry):
+    ref = "stray:" + s["ref"]
+    if not (s.get("slug") and s.get("repo")):
+        say(f"{ref}: no old worktree (slug and repo) to resume")
+        return False
+    path = os.path.join(s["repo"], ".worktrees", s["slug"])
+    msg = (f"Replies in a thread of this work"
+           + (f" ({s['ticket']})" if s.get("ticket") else "")
+           + ", after its worktree was gone (`wd stray resume`):\n"
+           + told(s)
+           + "\nPick it up as the flow skill says; draft any answer "
+           "for Rasmus to send, never post it yourself.")
+    if dry:
+        if not os.path.isdir(path):
+            print(f"would wt resume {s['slug']} in {s['repo']}")
+        print(f"would tell {s['slug']}: {msg}")
+        return True
+    if not os.path.isdir(path):
+        p = run(["wt", "resume", s["slug"]], cwd=s["repo"],
+                env=dict(os.environ, WT_NO_ATTACH="1"))
+        if p.returncode or not os.path.isdir(path):
+            say(f"{ref}: wt resume {s['slug']} failed: {last_err(p)}")
+            return False
+    p = run(["wt-tell", path, f"wd-stray:{date.today()}:{s['ref']}", "",
+             msg], env=dict(os.environ, CLAUDE_MSG_FROM="wd stray (jrb)"))
+    if p.returncode:
+        say(f"{ref}: not told ({last_err(p)})")
+        return False
+    print(f"told {s['slug']}")
+    return do_drop(s, False)
+
+
+def do_drop(s, dry):
+    ref = "stray:" + s["ref"]
+    if dry:
+        print(f"would drop {ref}")
+        return True
+    with locked(s["ref"]):
+        cur = load(s["ref"])
+        grew = cur and len(cur.get("replies", [])) - len(s.get("replies", []))
+        if grew and grew > 0:
+            say(f"{ref}: {grew} new repl{'y' if grew == 1 else 'ies'} "
+                "since, kept (run it again to pass them on)")
+            return True
+        run(["notif", "seen-ref", ref])
+        try:
+            os.remove(path_of(s["ref"]))
+        except FileNotFoundError:
+            pass
+    return True
+
+
+ACTS = {"new": do_new, "resume": do_resume, "drop": do_drop}
+
+
+def act(name, refs, dry):
+    rc = 0
+    for r in refs:
+        s = load(r[6:] if r.startswith("stray:") else r)
+        if not s:
+            say(f"{r}: no such stray (wd stray ls)")
+            rc = 1
+        elif not ACTS[name](s, dry):
+            rc = 1
+    return rc
+
+
+def pick():
+    ss = strays()
+    if not ss:
+        say("no strays")
+        return 0
+    lines = "".join(f"stray:{s['ref']}\t{summary(s)}\n" for s in ss)
+    p = subprocess.run(
+        ["fzf", "--multi", "--delimiter", "\t", "--with-nth", "2",
+         "--expect", "ctrl-r,ctrl-x",
+         "--header", "enter: new · ctrl-r: resume · ctrl-x: drop",
+         "--preview", f"{os.path.realpath(__file__)} show {{1}}",
+         "--preview-window", "wrap"],
+        input=lines, stdout=subprocess.PIPE, text=True)
+    out = p.stdout.splitlines()
+    if p.returncode or len(out) < 2:
+        return 0
+    name = {"ctrl-r": "resume", "ctrl-x": "drop"}.get(out[0], "new")
+    return act(name, [ln.split("\t")[0] for ln in out[1:]], False)
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"], ["help"]):
+        print(__doc__.strip())
+        return 0
+    if not argv:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            return pick()
+        print(__doc__.strip())
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "add":
+        return cmd_add(rest)
+    if cmd == "ls":
+        for s in strays():
+            print(f"stray:{s['ref']}\t{summary(s)}")
+        return 0
+    if cmd == "show":
+        s = rest and load(rest[0][6:] if rest[0].startswith("stray:")
+                          else rest[0])
+        if not s:
+            say(f"{' '.join(rest) or 'show'}: no such stray")
+            return 1
+        print(show(s))
+        return 0
+    if cmd not in ACTS:
+        say(f"no {cmd} (wd stray --help)")
+        return 2
+    dry = any(a in ("-n", "--dry-run") for a in rest)
+    refs = [a for a in rest if a not in ("-n", "--dry-run")]
+    m = os.fstat(0).st_mode
+    if not refs and (stat.S_ISFIFO(m) or stat.S_ISREG(m)):
+        refs = [ln.split("\t")[0].strip() for ln in sys.stdin
+                if ln.strip()]
+    if not refs:
+        print(__doc__.strip())
+        return 0
+    return act(cmd, refs, dry)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

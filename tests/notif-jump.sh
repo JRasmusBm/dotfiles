@@ -63,5 +63,11 @@ test "$_rc" -eq 1 && _ok "go to a gone place: rc 1" || _no "go gone" "rc=$_rc"
 _rc=0; "$_notif" go "$_p@default" live "$_t" || _rc=$?
 test "$_rc" -eq 2 && grep -q "$_p" "$_inbox" \
   && _ok "go to a stuck place keeps it (rc 2)" || _no "go stuck" "rc=$_rc"
+printf '#!/bin/sh\nsleep 60\n' > "$_t/bin/wd"
+chmod +x "$_t/bin/wd"
+_rc=0; "$_notif" go "" stray:old-slug /nonexistent || _rc=$?
+test "$_rc" -eq 0 && tmux list-windows -a -F '#{pane_start_command}' \
+  | grep -q wd && _ok "toast go on a stray ctx opens wd stray" \
+  || _no "go stray" "rc=$_rc"
 
 exit "$_fail"
