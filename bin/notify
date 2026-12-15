@@ -15,6 +15,9 @@
 # pane (default: the cwd's basename). NOTIFY_REF tags the row with an
 # id that survives a jump re-keying it to another pane, so its sender
 # can drop it later (`notif seen-ref`; `wt-cold` does).
+# NOTIFY_QUIET=1, or any LOCAL_CONFIG but the real one (a test's or
+# a live check's temp config), writes the row with no toast, sound
+# or bell.
 
 _title="${1:-Notification}"
 _msg="${2:-done}"
@@ -22,6 +25,10 @@ _sound="${3:-/System/Library/Sounds/Glass.aiff}"
 
 _cfg="${LOCAL_CONFIG:-$HOME/.config/jrasmusbm}"
 _class="${NOTIFY_CLASS:-}"
+_loud="${_class:-unset}"
+case "$_class" in fyi|stalled|step) _loud="" ;; esac
+test -z "${NOTIFY_QUIET:-}" && test "$_cfg" = "$HOME/.config/jrasmusbm" \
+  || _loud=""
 # A snooze quiets progress, never an ask (RAS-134): a snoozed
 # worktree's fyi is dropped; anything else wakes its board row
 # (`wt wake <slug>`) and lands in the inbox.
@@ -58,17 +65,16 @@ fi
 # The toast goes through Hammerspoon (Toast.spoon), so clicking it
 # jumps to that place like `notif go`; plain osascript (no click
 # action) when Hammerspoon isn't up.
-case "$_class" in fyi|stalled|step) ;; *)
+if test -n "$_loud"; then
 hs -q -t 2 -c 'spoon.Toast.show(_cli.args)' -- "$_title" "$_msg" \
   "${TMUX_PANE:-}" "$_ctx" "$_path" "${NOTIFY_SID:-}" "$_cfg" \
   >/dev/null 2>&1 \
   || osascript -e "display notification \"$_msg\" with title \"$_title\""
 afplay "$_sound" &
-;; esac
+fi
 
 # Tmux bell for status bar highlight
-if [ -n "$TMUX_PANE" ] && [ "$_class" != fyi ] \
-  && [ "$_class" != stalled ] && [ "$_class" != step ]; then
+if [ -n "$TMUX_PANE" ] && [ -n "$_loud" ]; then
   _tty="$(tmux display-message -p -t "$TMUX_PANE" '#{pane_tty}')"
   if [ -n "$_tty" ]; then
     printf '\a' > "$_tty"

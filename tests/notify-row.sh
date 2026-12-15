@@ -47,6 +47,11 @@ check 'lines joined by a separator, blank ones dropped' \
 NOTIFY_CLASS=stalled notify t 'plain' >/dev/null
 check 'a one-line message is unchanged' \
   'test "$(sed -n 2p "$_inbox" | cut -f4)" = plain'
+rm -f "$FAKE/calls"
+NOTIFY_CLASS=blocked notify t 'ask' >/dev/null
+check 'a temp LOCAL_CONFIG lands the row with no toast or sound' \
+  '! grep -qE "^(hs|osascript|afplay) " "$FAKE/calls" 2>/dev/null \
+    && test "$(sed -n 3p "$_inbox" | cut -f4)" = ask'
 
 echo '# readers, on an inbox with the old split row'
 : > "$_inbox"
