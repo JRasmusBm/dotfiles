@@ -223,6 +223,9 @@ answers exit 0 from its hook. The check runs detached (`head-status
 gate-run SHA`, one at a time per head, its outcome stamped in
 .gate-<head>/log), so a slow one never holds up sync, nor another
 repo's head: head holds until it answers, at most one per pass.
+Until then autoland pins the child tips that check is for
+(.autoland-pin-<head>.json): a child's newer commit lands on the pass
+after, so a check slower than children commit still moves head.
 HEAD_STATUS_GATE_WAIT=1 runs it in the foreground, as `check` does. A
 failure is retried 10 min on (one that took under 30 s: next pass).
 Head moves only when the candidate adds no error (line numbers aside)
@@ -1815,6 +1818,31 @@ def land_one(hpath, base, tip, t, cur):
     return (new, None) if not mbad else (None, bad)
 
 
+def pinned(hpath, fn, old):
+    """The child tips autoland pinned for a load check that has not
+    answered yet ({slug: tip}), else None. A check takes longer than
+    children go between commits: a candidate rebuilt from their
+    current tips each pass would never be the one a finished check
+    answered for, and head would never move. Pinned while head is at
+    old and each tip still exists; dropped once the check answers
+    (a failed check too: the next candidate takes current tips), so
+    newer tips land on the pass after."""
+    try:
+        p = json.loads(read(fn) or 'null') or {}
+    except ValueError:
+        p = {}
+    tips = p.get('tips')
+    if p.get('old') != old or not isinstance(tips, dict) or not tips or \
+            subprocess.run(['git', '-C', hpath, 'cat-file', '--batch-check'],
+                           input=''.join(f'{t}^{{commit}}\n'
+                                         for t in tips.values()),
+                           capture_output=True, text=True
+                           ).stdout.count(' commit ') != len(tips):
+        rm(fn)
+        return None
+    return tips
+
+
 def autoland():
     """Land each live child whose branch moved: its commits replace
     head's for its ticket, all in one move of head (see the header).
@@ -1856,21 +1884,27 @@ def land(root, repo, head, base, kids):
                                                        slug))}
         write(fn, json.dumps(rec))
         return
+    pfn = cache_path(repo, f'.autoland-pin-{head}.json')
+    pin = pinned(hpath, pfn, old)
     todo = []
     for t, slug in live.items():
         path = os.path.join(root, '.worktrees', slug)
-        cur = child_tip(path)
+        if pin is not None and slug not in pin:
+            continue
+        cur = pin[slug] if pin is not None else child_tip(path)
         r = rec.get(slug, {})
-        if not cur or r.get('tip') == cur or git_op(path) or \
+        if not cur or r.get('tip') == cur or \
+                pin is None and git_op(path) or \
                 r.get('broken') and r.get('bad') == cur or \
                 r.get('noload') and r.get('bad') == cur and \
                 r.get('head_tip') == old:
             continue
         todo.append((sh('git', '-C', hpath, 'log', '-1', '--format=%ct',
                         cur).strip(), t, slug, cur))
-    tip, moved, bads = old, [], {}
+    tip, moved, bads, held = old, [], {}, False
     amark = cache_path(repo, f'.autoland-{head}')
     todo.sort()
+    todo_all = list(todo)
     while todo:
         left = []
         for item in todo:
@@ -1898,6 +1932,10 @@ def land(root, repo, head, base, kids):
                                   was, {s: t for t, s in live.items()})
         except GateDown as e:
             hold(amark, 'autoland', head, old, str(e))
+            if GATE_PENDING.match(str(e)):
+                write(pfn, json.dumps({'old': old, 'tips': {
+                    slug: cur for _, _, slug, cur in todo_all}}))
+                held = True
             for slug in moved:
                 rec[slug] = was.get(slug, {})
             tip, moved = old, []
@@ -1908,6 +1946,8 @@ def land(root, repo, head, base, kids):
                 r['head_tip'] = tip
     else:
         rm(amark)
+    if tip == old and not held:
+        rm(pfn)
     for slug, (cur, bad) in bads.items():
         r = rec.get(slug, {})
         rec[slug] = {'tip': r.get('tip'), 'bad': cur,
@@ -1928,6 +1968,7 @@ def land(root, repo, head, base, kids):
             for slug in moved:
                 rec[slug] = was.get(slug, {})
         else:
+            rm(pfn)
             print(f'head-status autoland {head}: landed '
                   f'{" ".join(moved)}{note}', file=sys.stderr)
     if rec != was:
@@ -2314,6 +2355,7 @@ def move_head(hpath, branch, old, new, why, wait=False):
 
 GATE_TIMEOUT = 1800
 GATE_RETRY = 600
+GATE_PENDING = re.compile(r'load check of \S+ (started|running|waits) ')
 LINE_COL = re.compile(r'\(\d+,\d+\)|:\d+:\d+|:\d+(?=:)')
 
 

@@ -1,0 +1,130 @@
+#!/bin/sh
+#
+# skill [-e | -d] [NAME | :] — the skills an agent started from this
+# shell would get, the way flow shows its nodes.
+#
+#   skill           list them: name, then where it comes from
+#   skill :         fuzzy-pick one (SKILL.md preview), print it
+#   skill NAME      print its SKILL.md under its base directory
+#   skill -e NAME   edit its SKILL.md in $EDITOR
+#   skill -d NAME   delete it, after a y/n: the real dir behind any
+#                   symlink, then the link. Not a plugin's (disable
+#                   the plugin). For both: no NAME or ':' picks first
+#
+# Sources, in the order a name resolves (first wins):
+#   user     $CLAUDE_CONFIG_DIR/skills (default ~/.claude)
+#   project  .claude/skills in $PWD and each parent below $HOME
+#   plugin   installed plugins' skills/, named plugin:skill: user
+#            scope, or project scope whose path is $PWD or a parent;
+#            dropped when a settings layer sets it false ($CCD,
+#            $CLAUDE_EXTRA_SETTINGS, the project's .claude/settings
+#            and settings.local)
+# Built into the claude binary (code-review, simplify, ...): not
+# listed, there is no file to read.
+
+set -eu
+
+_ccd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+
+_dirs() { # SOURCE DIR: a row per skill dir with a SKILL.md
+  for _s in "$2"/*/; do
+    [ -f "$_s/SKILL.md" ] || continue
+    _s="${_s%/}"
+    printf '%s\t%s\t%s\n' "${_s##*/}" "$1" "$_s"
+  done
+}
+
+_plugins() {
+  _inst="$_ccd/plugins/installed_plugins.json"
+  [ -f "$_inst" ] || return 0
+  _set=''
+  for _f in "$_ccd/settings.json" "${CLAUDE_EXTRA_SETTINGS:-}"; do
+    [ -f "$_f" ] && _set="$_set $_f"
+  done
+  _d="$PWD"
+  while [ "$_d" != / ]; do
+    for _f in "$_d/.claude/settings.json" \
+      "$_d/.claude/settings.local.json"; do
+      [ "$_d" != "$HOME" ] && [ -f "$_f" ] && _set="$_set $_f"
+    done
+    _d="$(dirname "$_d")"
+  done
+  # shellcheck disable=SC2086
+  _off="$(jq -cs 'map(.enabledPlugins // {}) | add // {}' \
+    /dev/null $_set 2>/dev/null || echo '{}')"
+  jq -r --arg pwd "$PWD" --argjson off "$_off" '
+    .plugins | to_entries[] | .key as $k
+    | select($off[$k] != false)
+    | .value[]
+    | select(.scope == "user" or (.projectPath // "" | . as $p
+        | $pwd == $p or ($pwd | startswith($p + "/"))))
+    | [($k | split("@")[0]), .installPath] | @tsv
+  ' "$_inst" | sort -u | while IFS="$(printf '\t')" read -r _n _p; do
+    _dirs "plugin:$_n" "$_p/skills" | sed "s|^|$_n:|"
+  done
+}
+
+_rows() {
+  _dirs user "$_ccd/skills"
+  _d="$PWD"
+  while [ "$_d" != / ] && [ "$_d" != "$HOME" ]; do
+    _dirs "project:$_d" "$_d/.claude/skills"
+    _d="$(dirname "$_d")"
+  done
+  _plugins
+}
+
+_list() {
+  _rows | awk -F'\t' '!seen[$1]++ { printf "%-28s %s\n", $1, $2 }'
+}
+
+_dir() {
+  _r="$(_rows | awk -F'\t' -v n="$1" '$1 == n { print $3; exit }')"
+  if [ -z "$_r" ]; then
+    echo "skill: no skill '$1' (skill lists them)" >&2
+    exit 1
+  fi
+  echo "$_r"
+}
+
+_delete() {
+  _r="$(_dir "$1")"
+  case "$(_rows | awk -F'\t' -v n="$1" '$1 == n { print $2; exit }')" in
+    plugin:*)
+      echo "skill: '$1' ships in a plugin: claude plugin disable" >&2
+      exit 1 ;;
+  esac
+  _real="$(cd "$_r" && pwd -P)"
+  confirm "Delete skill '$1' ($_real)?" || exit 1
+  rm -rf "$_real"
+  [ -L "$_r" ] && rm "$_r"
+  echo "deleted $_real"
+}
+
+_show() {
+  _r="$(_dir "$1")"
+  printf 'Base directory for this skill: %s\n\n' "$_r"
+  cat "$_r/SKILL.md"
+}
+
+_pick() {
+  _list | fzf --prompt 'skill> ' \
+    --preview "$0 {1} | head -60" | cut -d' ' -f1
+}
+
+case "${1:-}" in
+  -e|-d)
+    _n="${2:-:}"
+    [ "$_n" = : ] && _n="$(_pick)"
+    [ -n "$_n" ] || exit 0
+    if [ "$1" = -d ]; then _delete "$_n"
+    else ${EDITOR:-nvim} "$(_dir "$_n")/SKILL.md"; fi
+    ;;
+  '') _list ;;
+  :)
+    _n="$(_pick)"
+    [ -n "$_n" ] && _show "$_n"
+    ;;
+  -h|--help) sed -n '3,24s/^# \{0,1\}//p' "$0" ;;
+  *) _show "$1" ;;
+esac

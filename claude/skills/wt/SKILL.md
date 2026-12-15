@@ -113,8 +113,9 @@ session: never `kill-server` it, and a test's tmux gets its own
   reads SHIPPING <date>: it ships then).
 - My next step needs real focus (manual setup, a direction check):
   `wt fx "<what I must do>"`.
-- Park: `wt rt` team review, `wt rd` owner review (done, waits on
-  my ship word), `wt sh` shipping (the word given), `wt rp` prod
+- Park: `wt rt` team review, `wt rd` owner review (done, on the
+  repo's head for me to try, waits on my ship word; refused off
+  head: `wt parent`), `wt sh` shipping (the word given), `wt rp` prod
   review, `wt ra` to announce, `wt ip` back in progress.
 - PR merged: you get told; run what `jrb-hook merged-hint` says.
   A deploy or rollout tell that says it is handled already: one line
@@ -187,10 +188,11 @@ filter grammar as `wt ls` (`nlc fail`, `nls bl -recent`, `age:>1h`,
 wt ref then its row id, so `nlc F | nls` = `nls F`, `nlc fail | wls`,
 `wls ras | nls`. `nld` (notif do) acts on piped rows: `nls F | nld
 clear` clears exactly those, `open` opens them as a toast click,
-`task` makes them one started ticket, `tasks` one each, `sel VERB`
-picks some in fzf first. A reply whose worktree is gone is a
-`stray` row (no unit): `nls class:stray | nld tasks|resume` turns
-them into tickets or tells their old worktree.
+`task` makes them one started ticket, `tasks` one each, `forward
+[TARGET]` tells a unit's agent (wt target grammar) and clears what
+it took, `sel VERB` picks some in fzf first. A reply whose
+worktree is gone is a `stray` row (no unit): `nls class:stray | nld
+tasks|resume` turns them into tickets or tells their old worktree.
 
 Priorities: `$LOCAL_CONFIG/priorities` (`prio`, `prio add`). Their
 tickets come from Linear groupings (project, parent, label).

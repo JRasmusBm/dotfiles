@@ -38,6 +38,7 @@ cat > "$_t/bin/wt-tell" <<'X'
 #!/bin/sh
 printf 'tell %s %s %s\n' "$(basename "$1")" "$2" "$CLAUDE_MSG_FROM" >> "$LOG"
 printf '%s\n' "$4" > "$T/told.$(basename "$1")"
+test -z "${TELL_ERR:-}" || echo "$TELL_ERR" >&2
 test -z "${ON_TELL:-}" || sh -c "$ON_TELL"
 X
 cat > "$_t/bin/lin" <<'X'
@@ -307,6 +308,48 @@ _add '{"ref":"watch:w7","title":"t","text":"anon"}'
 _check "ls: no who prefix twice, none when who is unknown" \
   'nld ls | grep -q "^stray:watch:w6	Bot: Bot says hi$" \
     && nld ls | grep -q "^stray:watch:w7	anon$"'
+
+git -C "$_t/r" worktree add -q -b feat/abc-99-thread-head \
+  "$_t/r/.worktrees/abc-99-thread-head"
+printf '%s\n' "$_t/r" > "$HOME/.config/wt-sync-repos"
+_pend() { notif-ls --tsv pending class:check | wc -l | tr -d " "; }
+NOTIFY_CLASS=check notify "Deploy" "broke https://ci/9" 2>/dev/null
+NOTIFY_CLASS=check notify "Ask" "why?" 2>/dev/null
+: > "$LOG"
+notif-ls pending class:check | nld forward -n thr-head > "$_t/out" 2>&1
+_check "forward -n: would tell the target each row, changes nothing" \
+  'test "$(grep -c "^would tell abc-99-thread-head (nld:fwd:n1:" \
+      "$_t/out")" -eq 2 && grep -q "^Deploy: broke https://ci/9" "$_t/out" \
+    && test ! -s "$LOG" && test "$(_pend)" -eq 2'
+notif-ls pending class:check | TELL_ERR="not sent: used" nld forward abc-99 \
+  > "$_t/out" 2>&1
+_rc=$?
+_check "forward, wt-tell not sent: exit 1, rows kept" \
+  'test "$_rc" -eq 1 && grep -q "not told abc-99-thread-head" "$_t/out" \
+    && test "$(_pend)" -eq 2'
+: > "$LOG"
+notif-ls pending class:check | nld forward ABC-99 > "$_t/out" 2>&1
+_check "forward by ticket: a tell per row, its key and text; cleared" \
+  'test "$(grep -c "^tell abc-99-thread-head nld:fwd:n1:.* nld forward" \
+      "$LOG")" -eq 2 && grep -q "^Ask: why?$" "$_t/told.abc-99-thread-head" \
+    && test "$(_pend)" -eq 0'
+_add '{"ref":"watch:f1","title":"Watch: Fy","text":"Ping","who":"Fy",
+"ticket":"ABC-99","thread":[{"who":"me","text":"Hi"}]}'
+: > "$LOG"
+(cd "$_t/r/.worktrees/abc-99-thread-head" && nld forward . stray:watch:f1) \
+  > "$_t/out" 2>&1
+_check "forward . a stray: its replies and thread, key by count; dropped" \
+  'grep -q "^tell abc-99-thread-head nld:fwd:stray:watch:f1:1 " "$LOG" \
+    && grep -q "about ABC-99" "$_t/told.abc-99-thread-head" \
+    && grep -q "^- me: Hi$" "$_t/told.abc-99-thread-head" \
+    && test ! -e "$LOCAL_CONFIG/strays/watch_f1.json"'
+NOTIFY_CLASS=check notify "Late" "x" 2>/dev/null
+notif-ls pending class:check | nld forward nope > "$_t/out" 2>&1
+_rc=$?
+_check "forward to no worktree: its candidates, exit 1, row kept" \
+  'test "$_rc" -eq 1 && grep -q "matches no worktree" "$_t/out" \
+    && grep -q "^  abc-99-thread-head$" "$_t/out" \
+    && test "$(_pend)" -eq 1'
 
 echo "$_pass passed, $_fail failed"
 test "$_fail" -eq 0

@@ -17,8 +17,8 @@ Today's use = each account's 7d % now minus at the day's first refresh
 Today's tokens: the transcripts under $CLAUDE_CONFIG_DIR/projects,
 weighed as tok-top weighs them, main threads apart from subagents (by
 agent type, from their .meta.json), each file read on from where the
-last refresh stopped. Refresh is cheap; `load` reads the caches only
-and starts one in the background when they are a minute old.
+last refresh stopped. Refresh is cheap (~2 s); `load` refreshes stale
+caches (a minute old) first, waiting 5 s at most.
 
 Caches in $LOCAL_CONFIG/tok-pace/ (default ~/.config/jrasmusbm).
 """
@@ -40,6 +40,7 @@ CLAUDE = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser(
     '~/.claude')
 WORK = (8, 18)
 FRESH = 60
+WAIT = 5
 W = 80
 HEAVY_M, HEAVY_K = 8, 140
 
@@ -334,15 +335,32 @@ def refresh():
         os.remove(path('lock'))
 
 
-def read():
-    """(pool, today's burn summary) from the caches, a refresh started
-    in the background when they are stale."""
+def kick():
+    """A refresh started when the caches are stale (cswap-auto's tick
+    runs over FRESH), else None: read() waits on it."""
+    b = get('burn.json') or {}
+    if now() - (b.get('at') or 0) <= FRESH or locked():
+        return None
+    return subprocess.Popen([os.path.join(BIN, 'tok-pace'), '--refresh'],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+
+
+def read(p=None):
+    """(pool, today's burn summary) from the caches, after kick()'s
+    refresh p (or one already running) ends, WAIT s at most: so `load`
+    shows now, not the last tick."""
+    end = time.time() + WAIT
+    if p:
+        try:
+            p.wait(WAIT)
+        except subprocess.TimeoutExpired:
+            pass
+    while locked() and time.time() < end:
+        time.sleep(0.1)
     t = now()
     b = get('burn.json') or {}
-    if t - (b.get('at') or 0) > FRESH and not locked():
-        subprocess.Popen([os.path.join(BIN, 'tok-pace'), '--refresh'],
-                         stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
     today = midnight(t).strftime('%F')
     day = get('day.json')
     return (pool(get('cswap.json'), day if (day or {}).get('date') == today

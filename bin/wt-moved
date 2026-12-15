@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 """wt moved — how my work moved on a day, or per day/week over a
 range: my Linear tickets outside $WT_MOVED_SKIP teams (default RAS)
-that started (startedAt), shipped (completedAt) or were cancelled
-(canceledAt) then. One ticket counts in each movement it made. Days
+that started (startedAt), were cancelled (canceledAt) or shipped
+(completedAt) then. One ticket counts in each movement it made. Days
 are local.
 
   wt moved [DAY] [FILTER...] [--by topic] [--tsv]   one day (default
-        today), per movement its total, with --by topic indented
-        under it per topic (`other`: in none):
-          started    4
-            topic  Threads 3, other 1
-        --tsv: movement dim value count (dim total, value all; topic
-        rows with --by topic), one row per nonzero count
+        today): its row of the table below
   wt moved [DAY] --days N | --weeks N [FILTER...] [--by topic] [--tsv]
   wt moved FROM..TO [FILTER...] [--by topic] [--tsv]
         history: one row per day (per ISO week, from its Monday, with
-        --weeks) ending at DAY, newest first, zero rows kept:
-          day         started  shipped  cancelled
-          2026-12-14        4        3          1
-        --by topic: each row's topics indented under it, per movement.
-        --tsv: bucket movement dim value count
+        --weeks) ending at DAY, newest first, zero rows kept; --by
+        topic puts each row's topics under it, most moves first
+        (`other`: in none), each count in its movement's column:
+          day         started  cancelled  shipped
+          2026-12-14        5          1       29
+            Threads         2          0       21
+            other           2          1        3
+        --tsv: [bucket] movement dim value count (dim total, value
+        all; topic rows with --by topic), one row per nonzero count;
+        the bucket column only in history
   DAY: today, yesterday, -N (N days ago) or YYYY-MM-DD
   FILTER: topic:NAME (t:NAME) or a bare NAME: exact, prefix or word
         initials, as `wt ls`; several widen; -FILTER excludes
@@ -36,8 +36,8 @@ import sys
 from importlib.machinery import SourceFileLoader
 
 BIN = os.path.dirname(os.path.realpath(__file__))
-MOVES = [("started", "startedAt"), ("shipped", "completedAt"),
-         ("cancelled", "canceledAt")]
+MOVES = [("started", "startedAt"), ("cancelled", "canceledAt"),
+         ("shipped", "completedAt")]
 QUERY = """query($f: IssueFilter, $a: String) {
   issues(first: 100, after: $a, filter: $f, includeArchived: true) {
     nodes { identifier startedAt completedAt canceledAt }
@@ -53,7 +53,6 @@ def module(name):
 
 
 lf = module("ls-filter")
-wls = module("wt-ls")
 tp = module("topic")
 
 
@@ -154,6 +153,27 @@ def rows(t, pre=""):
             print(f"{pre}{m}\ttopic\t{v}\t{c}")
 
 
+SUMMARY = "1;38;5;221"  # bold soft yellow: day/week rows stand out
+
+
+def paint(s, sgr):
+    """s in SGR code sgr on a terminal (not NO_COLOR), else as is."""
+    if not sgr or not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+        return s
+    return f"\033[{sgr}m{s}\033[0m"
+
+
+def line(label, cs, w, summary=False):
+    """A table row, padded before painting so columns stay aligned:
+    a day/week summary bold soft yellow throughout, a topic plain
+    with zeros dim."""
+    out = [paint(f"{label:<{w}}", SUMMARY if summary else "")]
+    for c, n in zip(cs, (7, 9, 7)):
+        sgr = SUMMARY if summary else "" if c else "2"
+        out.append(paint(f"{c:>{n}}", sgr))
+    print("  ".join(out))
+
+
 def main(argv):
     if {"--help", "-h", "help"} & set(argv):
         print(__doc__, file=sys.stderr)
@@ -227,36 +247,28 @@ def main(argv):
         print("\n".join(sorted({i for b in by_b.values()
                                 for ids in b.values() for i in ids})))
         return 0
-    if not hist:
-        t = tally(by_b.get(hi, {}), by)
-        if tsv:
-            rows(t)
-            return 0
-        for m, _ in MOVES:
-            print(f"{m:<10} {t[m][0]}")
-            if t[m][1]:
-                print("\n".join(wls.wrap("  topic  ", [
-                    f"{v} {c}" for v, c in t[m][1]])))
-        return 0
     step = dt.timedelta(weeks=1 if weeks else 0, days=0 if weeks else 1)
     b, buckets = bucket_of(hi, weeks), []
     while b >= bucket_of(lo, weeks):
         buckets.append(b)
         b -= step
-    if not tsv:
-        print(f"{'week' if weeks else 'day':<10}  started  shipped"
-              "  cancelled")
-    for b in buckets:
-        t = tally(by_b.get(b, {}), by)
-        if tsv:
-            rows(t, f"{b}\t")
-            continue
-        print(f"{b}  {t['started'][0]:>7}  {t['shipped'][0]:>7}"
-              f"  {t['cancelled'][0]:>9}")
-        for m, _ in MOVES:
-            if t[m][1]:
-                print("\n".join(wls.wrap(f"  {m:<9}  ", [
-                    f"{v} {c}" for v, c in t[m][1]])))
+    ts = [(b, tally(by_b.get(b, {}), by)) for b in buckets]
+    if tsv:
+        for b, t in ts:
+            rows(t, f"{b}\t" if hist else "")
+        return 0
+    w = max([10] + [len(v) + 2 for _, t in ts for m, _ in MOVES
+                    for v, _ in t[m][1]])
+    print(paint(f"{'week' if weeks else 'day':<{w}}  started  cancelled"
+                "  shipped", "2"))
+    for b, t in ts:
+        line(str(b), [t[m][0] for m, _ in MOVES], w, summary=True)
+        per = {}
+        for i, (m, _) in enumerate(MOVES):
+            for v, c in t[m][1]:
+                per.setdefault(v, [0, 0, 0])[i] = c
+        for v, cs in sorted(per.items(), key=lambda x: (-sum(x[1]), x[0])):
+            line(f"  {v}", cs, w)
     return 0
 
 
