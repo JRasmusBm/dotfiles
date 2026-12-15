@@ -43,6 +43,12 @@
 #                          as a selector, or not-started), then one per
 #                          closed child, <ticket> TAB - TAB <worktree>
 #                          TAB - TAB done|canceled
+#   head-check <tree>      head-status's load gate, before head moves:
+#                          does the commit checked out in <tree> (a
+#                          worktree kept for it, so caches persist)
+#                          load? One error per line on stdout,
+#                          `<file>...: <message>`; exit 0 clean, 3
+#                          errors, else the check itself failed
 # No hook, untrusted, or an event the hook doesn't handle: exit 1,
 # printing nothing (untrusted warns once per call on stderr).
 # An untrusted hook turns the repo's tells and verdicts off, so it is
@@ -83,7 +89,7 @@ fi
 
 _dir="$1" _event="$2"
 test -n "$_dir" && test -n "$_event" \
-  || { sed -n '3,54s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+  || { sed -n '3,61s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 shift 2
 _common="$(git -C "$_dir" rev-parse --path-format=absolute \
   --git-common-dir 2>/dev/null)" || exit 1

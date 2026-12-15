@@ -260,7 +260,8 @@ printf '#!/bin/sh\nprintf "s1\\tbe\\t%%s\\n" "%s"\n' "$_h" \
 printf '#!/bin/sh\necho "$DEV_SESSION $*" >> "$FAKE/dev"\n' \
   > "$FAKE/bin/dev"
 chmod +x "$FAKE/bin/tmux" "$FAKE/bin/dev"
-printf '#!/bin/sh\necho "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"
+printf '#!/bin/sh\ntest "$2" = children || exit 1
+echo "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"
 echo "said $*"\necho "failed $*" >&2\n' > "$FAKE/bin/jrb-hook"
 chmod +x "$FAKE/bin/jrb-hook"
 printf '#!/bin/sh\ngrep -qF "|$2|" "$FAKE/tell" 2>/dev/null && exit 0
