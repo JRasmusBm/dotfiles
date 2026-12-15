@@ -6,7 +6,7 @@ description: "How Rasmus would think whenever deciding what to do
   telling people or agents, waiting or ending a turn, learning
   something. Most of all when the prompt already says what to do (a
   tell, a brief, a wait's deadline): give that moment to a subagent,
-  which reads only its node."
+  which reads only its node and its private half."
 ---
 
 # Flow
