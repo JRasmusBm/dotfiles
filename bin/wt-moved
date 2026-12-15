@@ -153,6 +153,9 @@ def rows(t, pre=""):
             print(f"{pre}{m}\ttopic\t{v}\t{c}")
 
 
+SUMMARY = "1;38;5;221"  # bold soft yellow: day/week rows stand out
+
+
 def paint(s, sgr):
     """s in SGR code sgr on a terminal (not NO_COLOR), else as is."""
     if not sgr or not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
@@ -160,12 +163,14 @@ def paint(s, sgr):
     return f"\033[{sgr}m{s}\033[0m"
 
 
-def line(label, cs, w, bold=False):
+def line(label, cs, w, summary=False):
     """A table row, padded before painting so columns stay aligned:
-    a day/week summary bold throughout, a topic plain with zeros dim."""
-    out = [paint(f"{label:<{w}}", "1" if bold else "")]
+    a day/week summary bold soft yellow throughout, a topic plain
+    with zeros dim."""
+    out = [paint(f"{label:<{w}}", SUMMARY if summary else "")]
     for c, n in zip(cs, (7, 7, 9)):
-        out.append(paint(f"{c:>{n}}", "1" if bold else "" if c else "2"))
+        sgr = SUMMARY if summary else "" if c else "2"
+        out.append(paint(f"{c:>{n}}", sgr))
     print("  ".join(out))
 
 
@@ -257,7 +262,7 @@ def main(argv):
     print(paint(f"{'week' if weeks else 'day':<{w}}  started  shipped"
                 "  cancelled", "2"))
     for b, t in ts:
-        line(str(b), [t[m][0] for m, _ in MOVES], w, bold=True)
+        line(str(b), [t[m][0] for m, _ in MOVES], w, summary=True)
         per = {}
         for i, (m, _) in enumerate(MOVES):
             for v, c in t[m][1]:

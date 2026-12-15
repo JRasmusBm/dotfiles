@@ -120,9 +120,10 @@ p.wait()
 print(b.decode())' "$@"
 }
 _e="$(printf "\033")"
-_check "color: day rows bold, topic zeros dim, only on a terminal" \
+_check "color: day rows bold yellow, topic zeros dim, only on a terminal" \
   '_o="$(_tty wt-moved 2026-12-10 --by topic)" \
-    && echo "$_o" | grep -q "^$_e\[1m2026-12-10$_e.*$_e\[1m      2" \
+    && _y="$_e\[1;38;5;221m" \
+    && echo "$_o" | grep -q "^${_y}2026-12-10$_e.*${_y}      2" \
     && echo "$_o" | grep -q "^  Threads  .*      2  $_e\[2m        0" \
     && echo "$_o" | grep -q "^$_e\[2mday" \
     && ! echo "$_o" | grep -q "$_e\[3[126]" \
