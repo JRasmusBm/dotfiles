@@ -37,8 +37,8 @@ printf '{"date": "2026-12-15", "start": {"1": 31, "2": 17, "3": 21,
 "4": 33, "5": 21}}' > "$LOCAL_CONFIG/tok-pace/day.json"
 
 _out="$(_tp)"
-_check "pool: enabled left, today since the day's start, budget/workday" \
-  'printf "%s\n" "$_out" | grep -q "^tokens   290/400% left, today 8% of 74%/day, "'
+_check "pool: enabled used, today since the day's start, budget/workday" \
+  'printf "%s\n" "$_out" | grep -q "^tokens   used 110/400%, today 8% of 74%/day, "'
 _check "pace: work hours only (Mon 10h + Tue 2h), out before Friday" \
   'printf "%s\n" "$_out" | grep -q "runs out Fri 11:38$"'
 _check "ping: yes, with the run-out and the per-workday budget" \

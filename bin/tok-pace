@@ -374,7 +374,8 @@ def section(p, b):
         when = (f"runs out {clock(p['out'])}" if early(p)
                 else f"lasts past {clock(p['fri'])}" if p['out']
                 else 'no pace yet')
-        out.append(fit(f"tokens   {p['left']:.0f}/{p['n'] * 100}% left, "
+        out.append(fit(f"tokens   used {p['n'] * 100 - p['left']:.0f}/"
+                       f"{p['n'] * 100}%, "
                        f"today {p['today']:.0f}% of {p['budget']:.0f}%/day,"
                        f" {when}"))
     if b:
