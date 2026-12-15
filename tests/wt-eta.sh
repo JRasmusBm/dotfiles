@@ -50,14 +50,25 @@ for _p in 1 2; do
     > "$FAKE/steps.$_p"
   _wait "old$_p" "merge:#$_p" "$_t0"
 done
+# old1 sits under # DEPLOYING, old2 already under # PROD REVIEW.
+printf '# DEPLOYING\nf/old1\n# PROD REVIEW\nf/old2\n' > "$_b/r"
+# _calls: wt's calls, once its detached runs land.
+_calls() { for _i in 1 2 3 4 5 6 7 8 9 10; do
+  test "$(wc -l < "$FAKE/wt.calls" 2>/dev/null || echo 0)" -ge "$1" \
+    && break; sleep 0.2; done
+  tr '\n' '|' < "$FAKE/wt.calls"; }
 _sync
 check 'past ships: each step logged once' \
   '[ "$(grep -c "	step	" "$_log")" = 10 ]'
+check 'live under DEPLOYING runs wt deployed, not under PROD REVIEW' \
+  '[ "$(_calls 1)" = "deployed old1|" ]'
+: > "$_b/r.waiting"
 _sync
 check 'a second sync logs nothing new' \
   '[ "$(grep -c "	step	" "$_log")" = 10 ]'
-check 'a ship going live runs wt deployed once each' \
-  '[ "$(sort "$FAKE/wt.calls" | tr "\n" "|")" = "deployed old1|deployed old2|" ]'
+check 'still DEPLOYING, its wait gone: the move is retried' \
+  '[ "$(_calls 2)" = "deployed old1|deployed old1|" ]'
+rm -f "$_b/r"
 check 'a live ship reads live HH:MM' \
   '[ "$(_label old1)" = "live $(date -r $((_t0 + 6000)) +%H:%M)" ]'
 

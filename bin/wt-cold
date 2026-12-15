@@ -697,7 +697,8 @@ def judge(b, it, st, seen=()):
     elif sec == 'PROD REVIEW':
         why = 'verify in prod'
     elif sec == 'DEPLOYING':
-        why = hook_next(b, it, pr) or 'deploying: verify once live'
+        why = (pr and hook_next(b, it, pr)) or \
+                'deploying: verify once live'
     elif sec == 'SHIPPING' and closed:
         why = hook_next(b, it, pr) or 'merged: ship it'
     elif sec == 'OWNER REVIEW':

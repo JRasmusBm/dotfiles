@@ -2685,8 +2685,8 @@ _wt_clean_agents() {
 }
 
 # Remove every active worktree whose PR is merged, except
-# # PROD REVIEW / # TO ANNOUNCE entries (still to verify or
-# announce). Confirms
+# # DEPLOYING / # PROD REVIEW / # TO ANNOUNCE entries (still to
+# deploy, verify or announce). Confirms
 # each (read from /dev/tty); `-f`/`--force` skips prompts.
 # Needs gh. Safe to run — removal is reversible via resume.
 # Sweeps stale Claude worktrees first (_wt_clean_agents).
@@ -2747,8 +2747,8 @@ _wt_clean() {
     _p="$(_wt_worktrees \
       | awk -F"$_tab" -v b="$_b" '$2==b{print $1; exit}')"
     _sec="$(_board_section "$_b" "${_p##*/}")"
-    if test "$_sec" = 'PROD REVIEW' || test "$_sec" = 'TO ANNOUNCE'
-    then
+    if test "$_sec" = DEPLOYING || test "$_sec" = 'PROD REVIEW' \
+      || test "$_sec" = 'TO ANNOUNCE'; then
       echo "  kept $_b ($_sec: wt done once verified and announced)" >&2
       continue
     fi
