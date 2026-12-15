@@ -4,7 +4,8 @@
     "allow": [
       "Bash(gh pr ready *)",
       "Bash(gh pr merge *)",
-      "Bash(wt done *)"
+      "Bash(wt done *)",
+      "Bash(flow:*)"
     ],
     "defaultMode": "auto"
   },
