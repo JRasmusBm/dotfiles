@@ -1,51 +1,61 @@
 #!/bin/sh
 #
-# flow [NODE | :] — print a flow skill node, then its private half.
+# flow [NODE | :] — print a flow skill node, merged across layers.
 #
-#   flow            list the nodes; "+ private" marks a private half
+#   flow            list the nodes; "+ N" counts its extra layers
 #   flow :          fuzzy-pick a node, then print it
-#   flow shipping   the public node, then the private layer's node
+#   flow shipping   the public node, then each extra layer's node
 #
-# Public nodes: the flow skill's nodes/. Private halves: the overlay's
-# jrb/flow/nodes/ under ~/.private, skipped silently when absent.
-# FLOW_NODES / FLOW_PRIVATE_NODES override both (tests).
+# Public nodes (the flow skill's nodes/) always come first. Extra
+# layers: $LOCAL_CONFIG/flow-locations, one node dir per line (~
+# expands, # comments). No file, or a dir that's missing: public
+# only, silently. Read fresh every run: a change applies at once.
+# FLOW_NODES overrides the public dir (tests).
 
 set -eu
 
 _pub="${FLOW_NODES:-$HOME/.claude/skills/flow/nodes}"
-_priv="${FLOW_PRIVATE_NODES:-$HOME/.private/jrb/flow/nodes}"
+_conf="${LOCAL_CONFIG:-$HOME/.config/$USER}/flow-locations"
+
+_layers() {
+  echo "$_pub"
+  [ -f "$_conf" ] || return 0
+  sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e '/^$/d' \
+    -e "s|^~|$HOME|" "$_conf"
+}
 
 _names() {
-  for _d in "$_pub" "$_priv"; do
-    [ -d "$_d" ] && ls "$_d"
+  _layers | while read -r _d; do
+    [ -d "$_d" ] && ls "$_d" || :
   done | sed -n 's/\.md$//p' | sort -u
 }
 
 _list() {
   _names | while read -r _n; do
+    _x="$(_layers | tail -n +2 | while read -r _d; do
+      [ -f "$_d/$_n.md" ] && echo . || :
+    done | wc -l | tr -d ' ')"
     _m=''
-    [ -f "$_priv/$_n.md" ] && _m='  + private'
-    [ -f "$_pub/$_n.md" ] || _m='  private only'
+    [ "$_x" -gt 0 ] && _m="  + $_x"
+    [ -f "$_pub/$_n.md" ] || _m="$_m (no public node)"
     printf '%s%s\n' "$_n" "$_m"
   done
 }
 
 _show() {
   _n="${1%.md}"
-  _found=''
-  if [ -f "$_pub/$_n.md" ]; then
-    cat "$_pub/$_n.md"
-    _found=1
-  fi
-  if [ -f "$_priv/$_n.md" ]; then
-    [ -n "$_found" ] && printf '\n---\n\n## Private half\n\n'
-    cat "$_priv/$_n.md"
-    _found=1
-  fi
-  if [ -z "$_found" ]; then
+  _out="$(_layers | while read -r _d; do
+    [ -f "$_d/$_n.md" ] || continue
+    if [ "$_d" != "$_pub" ]; then
+      printf '\n---\n\n## Layer: %s\n\n' "$_d"
+    fi
+    cat "$_d/$_n.md"
+  done)"
+  if [ -z "$_out" ]; then
     echo "flow: no node '$_n' (flow lists them)" >&2
     exit 1
   fi
+  printf '%s\n' "$_out" | sed '1{/^$/d;}' | sed '1{/^---$/d;}'
 }
 
 case "${1:-}" in
@@ -54,6 +64,6 @@ case "${1:-}" in
     _n="$(_list | fzf --prompt 'flow> ' | cut -d' ' -f1)"
     [ -n "$_n" ] && _show "$_n"
     ;;
-  -h|--help) sed -n '3,11s/^# \{0,1\}//p' "$0" ;;
+  -h|--help) sed -n '3,12s/^# \{0,1\}//p' "$0" ;;
   *) _show "$1" ;;
 esac

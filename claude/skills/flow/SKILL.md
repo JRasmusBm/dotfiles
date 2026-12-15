@@ -84,8 +84,9 @@ current now, before I act, hand off or wait?
 ## Nodes
 
 Read a node with `flow <node>` (`flow shipping`), never by opening
-its file: it prints the node, then its private half when one exists
-(the work specifics, tools, repos and teams, that can't be public).
+its file: it prints the node, then the same-named node from each
+extra location in `$LOCAL_CONFIG/flow-locations` (work specifics,
+tools, repos and teams, that can't be public).
 
 - Asked for a change, or found one → `flow asked-for-a-change`
 - Writing a ticket → `flow drafting-a-ticket`
