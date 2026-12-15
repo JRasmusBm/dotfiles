@@ -27,7 +27,7 @@ set -e
 #                       (`prio`), then the rest; within each, a
 #                       worktree `wt rb` blocked on another goes
 #                       late, one `wt fx` parked under NEEDS FOCUS
-#                       last of all; then class, see notify: env, merge,
+#                       last of all; then class, see notify: env,
 #                       blocked, slack, fail, check, unset, stalled
 #                       and step, fyi; then
 #                       most follow-ups blocked on it; then
