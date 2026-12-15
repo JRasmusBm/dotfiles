@@ -75,7 +75,7 @@ CFG = os.environ.get("LOCAL_CONFIG") or os.path.expanduser(
     "~/.config/jrasmusbm")
 INBOX = os.path.join(CFG, "notifications")
 STATES = ["pending", "recent"]
-CLASSES = ["env", "merge", "blocked", "slack", "fail", "check", "unset",
+CLASSES = ["env", "blocked", "slack", "fail", "check", "unset",
            "stalled", "step", "fyi"]
 DIMS = ["class", "repo", "board", "day"]
 FILTER_DIMS = ["class", "repo", "board", "state", "mode", "tm", "day",
