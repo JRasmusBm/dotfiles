@@ -32,9 +32,11 @@ Each item is in exactly one state, checked in this order:
   WAITING  `wt w8 <when> "<what>"` before its deadline, `wt w8 --on
            ci|cr:#N` before its ceiling, `--on merge|deploy:#N`
            until its event (no ceiling; an agent may poll
-           meanwhile); or the agent waits on a background agent or
-           shell, for up to 60 minutes (no cap while a subagent keeps
-           writing its transcript)
+           meanwhile); or the agent's chat still runs background
+           work (claude-live: a subagent running per its transcript,
+           a Bash tool shell under the Claude process; never text an
+           old turn left on the pane), for up to 60 minutes (no cap
+           while a subagent keeps writing its transcript)
   ACTIVE   a Claude agent of the worktree is mid-turn, unless its pane
            and branch haven't changed for 60 minutes (spinning)
   STALLED  everything else, waiting on me included:
@@ -81,6 +83,7 @@ stalled, waiting, active, snoozed, inbox pending.
 """
 import argparse
 import functools
+import glob
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -94,6 +97,8 @@ import urllib.request
 from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+CLAUDE = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser(
+    '~/.claude')
 CONF = os.environ.get('LOCAL_CONFIG') or os.path.expanduser(
     '~/.config/jrasmusbm')
 STAMP = os.path.join(CONF, 'wt-cold-stamp')
@@ -120,13 +125,20 @@ SETTLE = {'Needs live verification': 'PROD REVIEW',
           'Owner review': 'NEEDS FOCUS'}
 
 
-def notif_depth():
-    path = os.path.join(HERE, 'notif-depth')
-    loader = importlib.machinery.SourceFileLoader('notif_depth', path)
-    spec = importlib.util.spec_from_loader('notif_depth', loader)
+def load(name, file):
+    path = os.path.join(HERE, file)
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
+
+
+def notif_depth():
+    return load('notif_depth', 'notif-depth')
+
+
+live = load('claude_live', 'claude-live')
 
 
 def sh(*cmd, cwd=None, timeout=60):
@@ -312,25 +324,62 @@ def panes():
 # Claude's busy line: "✽ Misting… (15m 46s · ↓ 5.5k tokens"; older
 # builds printed "esc to interrupt".
 SPIN = re.compile(r'^\S \S+… \(\d+[hms]|esc to interrupt', re.M)
-BG = re.compile(r'Waiting for \d+ background agent|'
-                r'\d+ (background )?shells? (still )?running|· \d+ shells? ·')
 
 
 def pane_state(pid):
-    """busy, background-wait, hash of the pane minus digits and spinner."""
+    """busy, hash of the pane minus digits and spinner."""
     txt = sh('tmux', 'capture-pane', '-p', '-t', pid, '-S', '-60')
     lines = [ln for ln in txt.splitlines() if ln.strip()]
-    tail = '\n'.join(lines[-12:])
-    busy = bool(SPIN.search(tail))
-    bg = not busy and bool(BG.search(tail))
+    busy = bool(SPIN.search('\n'.join(lines[-12:])))
     body = '\n'.join(ln for ln in lines[:-6] if not SPIN.search(ln))
     h = hashlib.sha1(re.sub(r'\d', '', body).encode()).hexdigest()[:12]
-    return busy, bg, h
+    return busy, h
+
+
+@functools.cache
+def procs():
+    """{pid: (ppid, command)} for every process."""
+    out = {}
+    for ln in sh('ps', '-axo', 'pid=,ppid=,command=').splitlines():
+        p = ln.split(None, 2)
+        if len(p) == 3:
+            out[int(p[0])] = (int(p[1]), p[2])
+    return out
+
+
+@functools.cache
+def chats():
+    """{tmux pane: (Claude pid, its transcript or None)} of the live
+    chats, from their sessions/<pid>.json."""
+    out = {}
+    for f in glob.glob(os.path.join(CLAUDE, 'sessions', '*.json')):
+        try:
+            pid = int(os.path.basename(f)[:-5])
+            with open(f) as fh:
+                # Its first object: Claude Code can leave junk after it.
+                s = json.JSONDecoder().raw_decode(fh.read().lstrip())[0]
+        except (OSError, ValueError):
+            continue
+        t = s.get('tmux') or ''
+        if pid not in procs() or '.%' not in t:
+            continue
+        tr = os.path.join(CLAUDE, 'projects', re.sub(
+            r'[^A-Za-z0-9]', '-', s.get('cwd') or ''),
+            (s.get('sessionId') or '') + '.jsonl')
+        out[t.rsplit('.', 1)[1]] = (pid, tr if os.path.exists(tr) else None)
+    return out
+
+
+def background(pane):
+    """What the chat in PANE still runs (claude-live), e.g. `1 subagent,
+    2 shells`, or None."""
+    c = chats().get(pane)
+    return c and live.background(c[1], c[0], procs())
 
 
 def transcript(path):
     """Newest main-chat write and newest subagent (mtime, birth)."""
-    d = os.path.join(os.path.expanduser('~/.claude/projects'),
+    d = os.path.join(CLAUDE, 'projects',
                      re.sub(r'[/.]', '-', path))
     main, sub = 0, (0, 0)
     try:
@@ -533,14 +582,13 @@ def judge(b, it, st, seen=()):
     if path:
         dirty, ahead, head, ctime = disk(path)
     main, sub = transcript(path) if path else (0, (0, 0))
-    busy = bg = False
-    hashes = []
+    busy, hashes = False, []
     for pid, _, _ in it['panes']:
-        pb, pg, ph = pane_state(pid)
-        busy, bg = busy or pb, bg or pg
+        pb, ph = pane_state(pid)
+        busy = busy or pb
         hashes.append(ph)
-    if not busy and sub[0] and NOW - sub[0] < 600:
-        bg = True
+    bg = not busy and ', '.join(filter(None, (
+        background(p[0]) for p in it['panes'])))
     h = ','.join(sorted(hashes))
     if busy:
         if s.get('hash') != h or s.get('head') != head:
@@ -645,18 +693,16 @@ def judge(b, it, st, seen=()):
         # long it runs; the cap is for silent ones (and shells).
         if sub[0] and NOW - sub[0] < 15 * 60:
             it.update(state='WAITING',
-                      why=f"on a background agent, working "
-                          f"({ago(NOW - s['bg_at'])})")
+                      why=f"on {bg}, working ({ago(NOW - s['bg_at'])})")
             s['moved'] = NOW
             return
         if wk(s['bg_at']) < CAP:
             it.update(state='WAITING',
-                      why=f"on a background agent or shell "
-                          f"({ago(NOW - s['bg_at'])})")
+                      why=f"on {bg} ({ago(NOW - s['bg_at'])})")
             s['moved'] = NOW
             return
         it.update(state='STALLED', since=s['bg_at'] + CAP,
-                  why='background agent overdue: investigate')
+                  why='background work overdue: investigate')
         return
     s.pop('bg_at', None)
 

@@ -1,7 +1,8 @@
 """claude-live — what a Claude chat still runs: the subagents running
 beside its transcript and the background shells under its process.
-A module run-slot (its close rule's `background work`) and wd doing
-load (SourceFileLoader), not a command.
+A module run-slot (its close rule's `background work`), wd doing and
+wt-cold (an idle chat's WAITING on background work) load
+(SourceFileLoader), not a command.
 
 A subagent runs while its transcript moved within the hour and has a
 tool call in flight (a Bash call only while a shell still runs under
