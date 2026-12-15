@@ -15,3 +15,5 @@
 - Is it breaking anything else? Who else runs this code (shared
   code, other tenants, other jobs)? What do the logs, alerts,
   metrics and costs say since it went out? Read-only.
+- Works: who should know (announce node)? Answer that before `wt
+  done`.
