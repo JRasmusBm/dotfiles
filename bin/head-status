@@ -16,6 +16,11 @@ head.
   head-status --refs [<sel>...]  the matching children (default all)
                                  as `wt ls` refs, one per line, for wd
                                  (a child with no unit: stderr)
+  head-status ... | consumer     piped (stdout not a terminal): the
+                                 refs of exactly the children the text
+                                 would list, in its order (`heads | wd
+                                 qf`, `heads -a | wd sel ship`); --view
+                                 keeps the text in a pipe
   head-status sync               per head: write `--full all` to its
                                  M-w cache, run the children hook,
                                  autoland, restack (launchd
@@ -872,11 +877,25 @@ def moved_at(st):
     return None
 
 
+def on_head_split(st):
+    """(the children ready to try, the others with a landing on
+    head)."""
+    chs = st['chs'].values()
+    return [c for c in chs if not stale_on(c)], \
+        [c for c in chs if stale_on(c)
+         and (c['landed'].get('on') or c['landed'].get('was'))]
+
+
+def listed(st, every=False):
+    """The overview's rows: ready to try, with every the others on
+    head too, by group, then most recently moved first."""
+    ready, more = on_head_split(st)
+    return sorted(ready + (more if every else []),
+                  key=lambda c: (GROUPS.index(c['group']), -(c['for'] or 0)))
+
+
 def overview(st, every=False):
-    chs = st['chs']
-    ready = [c for c in chs.values() if not stale_on(c)]
-    more = [c for c in chs.values() if stale_on(c)
-            and (c['landed'].get('on') or c['landed'].get('was'))]
+    ready, more = on_head_split(st)
     mv = moved_at(st)
     when = f'moved {ago(NOW - mv[0])} ago ({mv[1]})' if mv \
         else 'not moved yet'
@@ -886,9 +905,7 @@ def overview(st, every=False):
     if st['off'] is not None:
         print(cut(f'{st["off"]} of my {st["repo"]} worktrees not on head: '
                   f'wls repo:{st["repo"]} -board:head \'-land.state:^on$\''))
-    rows = sorted(ready + (more if every else []),
-                  key=lambda c: (GROUPS.index(c['group']), -(c['for'] or 0)))
-    for c in rows:
+    for c in listed(st, every):
         print(row(c, stale_on(c)))
     mark = st['mark'].split(' ', 2)
     if st['inbase']:
@@ -1046,7 +1063,8 @@ def sync_one(root, slug):
     if not gone:
         try:
             p = subprocess.run(
-                [sys.executable, os.path.abspath(__file__), '--full', 'all'],
+                [sys.executable, os.path.abspath(__file__), '--full', 'all',
+                 '--view'],
                 cwd=os.path.join(root, '.worktrees', slug),
                 capture_output=True, text=True, timeout=50,
                 env=dict(os.environ, HEAD_STATUS_SYNC='1'))
@@ -1737,7 +1755,7 @@ def sync():
 
 def print_refs(st, tickets, have):
     """<tickets>' units as refs, in that order: wt mints them, so
-    they come from <have>, `wt ls all head:<head>`, matched by
+    they come from <have>, `wt ls head:<head>`, matched by
     session."""
     have = have.split()
     sess = sh('wt', 'ref', '--field', 'session',
@@ -1780,13 +1798,18 @@ def main():
         return
     full, refs = '--full' in args, '--refs' in args
     every = bool({'-a', '--all'} & set(args))
-    args = [a for a in args if a not in ('--full', '--refs', '-a', '--all')]
-    if refs:  # wt ls (~0.5s) runs beside collect
+    piped = not refs and '--view' not in args and not sys.stdout.isatty()
+    args = [a for a in args
+            if a not in ('--full', '--refs', '-a', '--all', '--view')]
+    if refs or piped:  # wt ls (~0.5s) runs beside collect
         with cf.ThreadPoolExecutor(1) as ex:
-            have = ex.submit(lambda: sh('wt', 'ls', 'all',
+            have = ex.submit(lambda: sh('wt', 'ls',
                                         f'head:{locate()[2]}', '--refs'))
             st = collect()
-            print_refs(st, select(st, args or ['all']), have.result())
+            ts = select(st, args or ['all']) if refs or args else []
+            if piped and (full or not args):
+                ts = [c['ticket'] for c in listed(st, every or full)] + ts
+            print_refs(st, list(dict.fromkeys(ts)), have.result())
         return
     st = collect()
     if os.environ.get('HEAD_STATUS_SYNC'):

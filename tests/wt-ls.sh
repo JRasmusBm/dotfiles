@@ -302,6 +302,31 @@ _check "filter: an exclude counts as an action's filter" \
 _check "filter: an unknown dim is refused" \
   '! _ls nope:x >/dev/null'
 
+# Names: x-11's doc header, x-13's PR title, x-12's last commit,
+# gone-1 (no worktree) its session.
+mkdir -p "$_r/.worktrees/x-11/.jrb"
+printf '# X-11: Drag the whole row with a ghost\nNow: x\n' \
+  > "$_r/.worktrees/x-11/.jrb/doc.md"
+_prs="$(cat "$LOCAL_CONFIG/wt-ls.prs/r")"
+printf '{"fix/x-13": [7, "MERGED", "", "[X] Polish the flux (X-13)"], "fix/x-12": [6, "MERGED"]}' \
+  > "$LOCAL_CONFIG/wt-ls.prs/r"
+git -C "$_r/.worktrees/x-12" -c user.name=t -c user.email=t@t \
+  commit -q --allow-empty -m "Teach the cat to fly"
+_nm() { _ls "$@" --tsv | cut -f2 | sort | tr "\n" " "; }
+_check "filter: name: the doc header, PR title, last commit, session" \
+  'test "$(_nm n:ghost)" = "x-11 " && test "$(_nm name:flux)" = "x-13 " \
+    && test "$(_nm n:cat)" = "x-12 " && test "$(_nm n:gone)" = "gone-1 " \
+    && test -z "$(_nm n:X-13)"'
+_check "filter: name: fuzzy, every word of a value, excluded with -" \
+  'test "$(_nm n:polish-the)" = "x-13 " && test "$(_nm "n:drag ghost")" = "x-11 " \
+    && test -z "$(_nm "n:drag cat")" && test "$(_nm n:pltf)" = "x-13 " \
+    && test "$(_nm stale -n:flux)" = "gone-1 "'
+_check "filter: id: session, ticket, its number, PR number" \
+  'test "$(_nm i:x-13)" = "x-13 " && test "$(_nm id:13)" = "x-13 " \
+    && test "$(_nm i:7)" = "x-13 " && test "$(_nm i:X-11)" = "x-11 " \
+    && test "$(_nm i:gone)" = "gone-1 "'
+printf '%s' "$_prs" > "$LOCAL_CONFIG/wt-ls.prs/r"
+
 # Extension dims: wt-dim-fake in the private bin logs the refs it
 # gets; wt-dim-evil on PATH only is never run.
 mkdir -p "$HOME/.private/bin"
@@ -345,7 +370,7 @@ _check "dim ext: wc counts what it keeps" \
   '_ls --wc fake.title:✅ --by repo | grep -qx "dormant 1  (r 1)"'
 _check "dim ext: never from PATH; an unknown dim lists the ext ones" \
   '! _ls evil:x >/dev/null && ! grep -qs evil "$FAKE/log" \
-    && _ls nope:x | grep -q "pr:, slot:, linear:, fake:"'
+    && _ls nope:x | grep -q "pr:, slot:, linear:, name:, id:, fake:"'
 _check "dim ext: a failing dim warns, exits 1, keeps what it printed" \
   '_o="$(DIM_FAIL=1 wt-ls --offline --tsv fake:hello 2>&1)"; _rc=$?
    test $_rc = 1 && printf "%s\n" "$_o" | grep -q "wt-dim-fake exited 3" \
@@ -384,7 +409,7 @@ cat > "$FAKE/bin/gh" <<'X'
 sleep 2
 echo '[{"number":9,"state":"OPEN","headRefName":"fix/x-14"},
 {"number":8,"state":"MERGED","headRefName":"fix/x-15",
-"mergeCommit":{"oid":"abc"}}]'
+"mergeCommit":{"oid":"abc"},"title":"T"}]'
 X
 chmod +x "$FAKE/bin/gh"
 touch -t 202001010000 "$LOCAL_CONFIG/wt-ls.prs/r"
@@ -397,9 +422,9 @@ for _i in 1 2 3 4 5 6 7 8; do
   grep -q x-14 "$LOCAL_CONFIG/wt-ls.prs/r" && break; sleep 0.5
 done
 _check "prs: then refreshed in the background" \
-  'grep -q "\"fix/x-14\": \[9, \"OPEN\", \"\"\]" "$LOCAL_CONFIG/wt-ls.prs/r"'
-_check "prs: a merged one keeps its merge commit" \
-  'grep -q "\"fix/x-15\": \[8, \"MERGED\", \"abc\"\]" \
+  'grep -q "\"fix/x-14\": \[9, \"OPEN\", \"\", \"\"]" "$LOCAL_CONFIG/wt-ls.prs/r"'
+_check "prs: a merged one keeps its merge commit; its title kept" \
+  'grep -q "\"fix/x-15\": \[8, \"MERGED\", \"abc\", \"T\"]" \
     "$LOCAL_CONFIG/wt-ls.prs/r"'
 printf '{"fix/x-13": [7, "MERGED"], "fix/x-12": [6, "MERGED"]}' \
   > "$LOCAL_CONFIG/wt-ls.prs/r"

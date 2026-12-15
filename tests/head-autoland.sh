@@ -79,7 +79,7 @@ check 'a moved child lands on head, no agent' \
 _was="$(tip)"
 land
 check 'an unmoved child: nothing moves' 'test "$(tip)" = "$_was"'
-(cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
+(cd "$_h" && head-status --view) > "$_t/ov" 2>/dev/null
 check 'the overview: head moved by autoland, it is ready to try' \
   'head -1 "$_t/ov" | grep -q "moved 0m ago (autoland); 1 ready to try, 0 more"'
 
@@ -104,7 +104,7 @@ _was="$(tip)"
 _g="$_r/.worktrees/abc-4-gamma"
 land
 land
-(cd "$_h" && head-status abc-4) > "$_t/ov" 2>/dev/null
+(cd "$_h" && head-status --view abc-4) > "$_t/ov" 2>/dev/null
 check 'a conflict leaves head and the child off it' \
   'test "$(tip)" = "$_was" && grep -q "conflict in .*: a.txt" "$_t/ov"'
 check 'it wakes nobody: no ping, no tell' \
@@ -203,7 +203,7 @@ child abc-21-iota a.txt 'iota' 'feat(iota): rewrite a (ABC-21)'
 child abc-22-kappa a.txt 'kappa' 'feat(kappa): rewrite a too (ABC-22)'
 (cd "$_r/.worktrees/abc-20-head" && RACE="$PWD" head-status autoland) \
   2> /dev/null
-(cd "$_r/.worktrees/abc-20-head" && head-status) > "$_t/ov" 2>/dev/null
+(cd "$_r/.worktrees/abc-20-head" && head-status --view) > "$_t/ov" 2>/dev/null
 check 'a run overlapping one that lands keeps it counted on head' \
   'test "$(cat "$_r/.worktrees/abc-20-head/a.txt")" = iota &&
    head -1 "$_t/ov" | grep -q "1 ready to try, 0 more on head$"'
@@ -249,7 +249,7 @@ git -C "$_h" commit -q --no-verify -m "feat(zeta): add w (ABC-7)"
 echo 'formatted' > "$_h/w.txt"
 git -C "$_h" commit -q --no-verify -am "style: prettier (pre-push)"
 git -C "$_h" push -q --no-verify origin feat/me/abc-1-head
-(cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
+(cd "$_h" && head-status --view) > "$_t/ov" 2>/dev/null
 check 'a hook fix on head: the overview names it' \
   'grep -q "^HOOK FIXES ON HEAD: 1 pre-push commits" "$_t/ov"'
 (cd "$_h" && head-status restack)
@@ -258,14 +258,14 @@ check 'the restack folds it into the commit before, keeps the rest, pushes' \
    test "$(git -C "$_h" rev-parse HEAD^)" = "$_pre" &&
    test "$(git -C "$_h" show HEAD:w.txt)" = formatted &&
    test "$(tip)" = "$(remote)"'
-(cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
+(cd "$_h" && head-status --view) > "$_t/ov" 2>/dev/null
 check 'then the overview has no hook fix line' \
   '! grep -q "^HOOK FIXES ON HEAD" "$_t/ov"'
 
 touch "$_t/refuse"
 child abc-8-eta y.txt 'eta' 'feat(eta): add y (ABC-8)'
 land
-(cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
+(cd "$_h" && head-status --view) > "$_t/ov" 2>/dev/null
 check 'a refused push says so and stays in the overview' \
   'grep -q ", push failed" "$_t/err" && test "$(tip)" != "$(remote)" &&
    grep -q "^NOT PUSHED: head .*push failed: pre-push: lint found \
@@ -275,7 +275,7 @@ check 'a retry still refused keeps head unpushed' \
   'test "$(tip)" != "$(remote)"'
 rm "$_t/refuse"
 (cd "$_h" && head-status restack)
-(cd "$_h" && head-status) > "$_t/ov" 2>/dev/null
+(cd "$_h" && head-status --view) > "$_t/ov" 2>/dev/null
 check 'the next restack pushes it and NOT PUSHED is gone' \
   'test "$(tip)" = "$(remote)" && ! grep -q "^NOT PUSHED" "$_t/ov"'
 
