@@ -11,7 +11,11 @@
 - CI red or a gate refused: my change, or the base, a flake,
   something others hit too? Is someone already fixing it (an open
   PR, another agent)? Then wait on theirs (waiting node), don't fix
-  it twice.
+  it twice. A merge gate or ship tool rejected the PR: a cause to
+  fix, not a handoff. Its reason says what would pass: change the
+  PR to that (gated files, e.g. CI workflows, to their own PR) and
+  ship again. Him only when no fix keeps the purpose: why in one
+  line, and ship the rest.
 - Did CI finish on this head, or did a later push cancel it?
   Cancelled is unknown, not green.
 - What does it tell me about the change? Does it lower my
