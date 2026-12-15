@@ -29,6 +29,12 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; _fail=1; fi; }
 
 _r="$_t/app"
 git init -q -b main "$_r"
+mkdir -p "$_r/.jrb" "$HOME"  # no load check: its hook answers clean
+printf '#!/bin/sh\ntest "$1" = head-check || exit 1\n' > "$_r/.jrb/wt-hook"
+chmod +x "$_r/.jrb/wt-hook"
+trust-digest "$_r/.jrb/wt-hook" >> "$HOME/..dev.digests"
+printf '.jrb\n' >> "$_r/.git/info/exclude"
+export HEAD_STATUS_GATE_WAIT=1
 git -C "$_r" remote add origin git@github.com:me/app.git
 git -C "$_r" commit -q --allow-empty -m init
 git -C "$_r" update-ref refs/remotes/origin/main main
@@ -260,8 +266,8 @@ printf '#!/bin/sh\nprintf "s1\\tbe\\t%%s\\n" "%s"\n' "$_h" \
 printf '#!/bin/sh\necho "$DEV_SESSION $*" >> "$FAKE/dev"\n' \
   > "$FAKE/bin/dev"
 chmod +x "$FAKE/bin/tmux" "$FAKE/bin/dev"
-printf '#!/bin/sh\ntest "$2" = children || exit 1
-echo "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"
+printf '#!/bin/sh\ncase "$2" in head-check) exit 0 ;; children) ;;
+*) exit 1 ;; esac\necho "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"
 echo "said $*"\necho "failed $*" >&2\n' > "$FAKE/bin/jrb-hook"
 chmod +x "$FAKE/bin/jrb-hook"
 printf '#!/bin/sh\ngrep -qF "|$2|" "$FAKE/tell" 2>/dev/null && exit 0
@@ -278,8 +284,10 @@ _pre="$(git -C "$_h" rev-parse HEAD)"
 _orph="$(git -C "$_h" log --format=%H --grep='stray tweak' \
   --grep='lost its tag' --grep='extra the PR lost' origin/main..HEAD)"
 WT_SYNC_REPOS="$_r" head-status sync \
-  2> "$_t/sync.err"
+  2> "$_t/sync.raw"
 _sync=$?
+sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} //' \
+  "$_t/sync.raw" > "$_t/sync.err"
 rm "$FAKE/bin/jrb-hook"
 mkdir "$_r/.worktrees/abc-7-old-head"
 git -C "$_r" worktree add -q -b other "$_r/.worktrees/abc-12-moved-head"
@@ -309,6 +317,9 @@ check 'the hook'"'"'s output and errors go to the sync log, by head' \
      "$_t/sync.err" &&
    grep -qx "head-status children abc-1-head: failed .* children abc-1-head" \
      "$_t/sync.err"'
+check 'each sync log line starts with its date and time' \
+  'test -s "$_t/sync.raw" && ! grep -vE \
+     "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} " "$_t/sync.raw"'
 check 'sync writes --full all to the cache' \
   'cmp -s "$_t/cache/head-status/app/abc-1-head" "$_t/all"'
 check 'sync: exit 0, quiet but for the hook and restack' \
