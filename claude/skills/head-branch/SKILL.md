@@ -29,7 +29,10 @@ ships alone off base.
   - Autolands each child whose branch moved: its new commits are picked onto
   head; a rewritten branch's commits replace head's for its ticket.
   - restacks: in-base commits and orphans go, a pre-push fix is folded in,
-  head is pushed, and a running stack restarts.
+  head is pushed.
+- A move leaves head's running stack up (the watchers reload it) unless it
+  changes dependencies, env or tool config, or a process died: then it
+  restarts. The overview and the sync log say which.
 - An autoland conflict leaves head alone and wakes nobody. It is
   recorded on the child (`wls land.state:conflict`, its card),
   and its agent gets the note, with the commands to resolve it, at the start

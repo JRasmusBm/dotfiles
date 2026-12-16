@@ -512,6 +512,39 @@ check 'restart: a new error elsewhere moves head back, broken, a brief' \
    jq -e ".[\"abc-24-new\"] | .broken and .off == \"\"" "$_j" > /dev/null &&
    grep -q "could not take your commits off head" "$FAKE/tell" &&
    grep -q "Boom is not a function" "$_h/.jrb/broken-brief.txt"'
+
+# A move that kept the stack running keeps its log: what it logged
+# before is no reason now.
+new abc-25-old
+put abc-25-old src/o25.ts 'export const o25 = Nope25;' 'feat(o): o25 (ABC-25)'
+logs <<EOF2
+ReferenceError: OldNews is not defined
+    at <anonymous> ($_h/src/types.ts:1:1)
+EOF2
+(cd "$_h" && head-status autoland) 2> "$_t/kept"
+cat >> "$(awk '{print $NF}' "$FAKE/devls" | head -1)" <<EOF2
+ReferenceError: Nope25 is not defined
+    at <anonymous> ($_h/src/o25.ts:1:18)
+EOF2
+br 25 -n
+check 'kept running: errors logged before the last move are skipped' \
+  'grep -q "kept running" "$_t/kept" && grep -q Nope25 "$_t/out" &&
+   ! grep -q OldNews "$_t/out"'
+put abc-21-use src/o21.ts 'export const o21 = 1;' 'feat(use): o21 (ABC-21)'
+(cd "$_h" && head-status autoland) 2> /dev/null
+_log="$(awk '{print $NF}' "$FAKE/devls" | head -1)"
+echo 'GET /health 200' >> "$_log"
+br 25 -n
+check 'a later move its process logs no error after clears none' \
+  'grep -q Nope25 "$_t/out" && ! grep -q OldNews "$_t/out"'
+cat > "$FAKE/after.1" <<EOF2
+ReferenceError: OldNews is not defined
+    at <anonymous> ($_h/src/types.ts:1:1)
+EOF2
+br 25
+check 'an error logged before the last move is not new: it comes off' \
+  'grep -q "^ABC-25: .*restarting" "$_t/out" &&
+   ! grep -q "moved back" "$_t/out" && test ! -e "$_h/src/o25.ts"'
 : > "$FAKE/panes"
 
 # Restack squashes a commit with its partial and whole reverts.
