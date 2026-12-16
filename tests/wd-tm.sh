@@ -139,6 +139,50 @@ _check "tmgroup: one block per place, topic headings, other last" \
 _check "tmgroup: a ship with two places is in both blocks" \
   'test "$(grep -c "^sources: .*exp-1" "$_d/threadsg.md")" = 2'
 
+cp "$_a/exp-2-b.md" "$_t/exp-2-b.md"
+cat > "$_a/exp-2-b.md" <<'X'
+to: #ship
+to: #sales
+line: Faster exports
+---
+Exports are 3x faster.
+
+---
+Rule above is part of the post.
+---
+to: #support https://x.slack.com/archives/C8/p1700000000000200
+line: Your slow export is fixed
+---
+This is fixed, thanks for reporting!
+---
+
+to: #ops
+---
+Export workers can scale down.
+X
+wd-tm multi wt1:r/exp-2-b >/dev/null 2>&1 </dev/null
+_body() { sed -n "/^--- to: #$2 /,/^--- to/p" "$_d/$1.md" \
+  | grep -v '^--- to\|^sources:\|^$' | tr '\n' '|'; }
+_check "tm: several drafts in one file, each place gets its own text" \
+  'test "$(grep -c "^--- to:" "$_d/multi.md")" = 4 \
+    && _p="Exports are 3x faster.|---|Rule above is part of the post.|" \
+    && test "$(_body multi ship)" = "$_p" \
+    && test "$(_body multi sales)" = "$_p" \
+    && test "$(_body multi support)" \
+      = "This is fixed, thanks for reporting!|" \
+    && grep -q "^--- to: #support  thread: https://x.slack.com/archives/C8/" \
+      "$_d/multi.md" \
+    && test "$(_body multi ops)" = "Export workers can scale down.|"'
+wd-tmgroup multig wt1:r/exp-2-b >/dev/null 2>&1 </dev/null
+_check "tmgroup: each draft's own line, else the first's" \
+  'test "$(_body multig support)" = "*other*|• Your slow export is fixed|" \
+    && test "$(_body multig ops)" = "*other*|• Faster exports|"'
+printf -- '---\nto: #x\nline: no post here\n' >> "$_a/exp-2-b.md"
+_check "--has: one broken draft in the file fails it" \
+  '! wd-tm --has exp-2-b >/dev/null'
+mv "$_t/exp-2-b.md" "$_a/exp-2-b.md"
+rm "$_d"/multi*
+
 : > "$LOG"
 wd-tm threads >/dev/null 2>&1 </dev/null
 _check "tm: no refs takes the topic's TO ANNOUNCE units" \

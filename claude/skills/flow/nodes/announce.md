@@ -38,9 +38,15 @@ harmful.
 
 The draft file, nothing else in it:
 
-    to: #channel [thread permalink]   (a line per place it goes)
+    to: #channel
     line: <one line for a grouped post, ticket linked>
     ---
     <the full post: time-machine format, my-voice skill>
+    ---
+    to: #support <permalink of the thread it was reported in>
+    line: <its line there>
+    ---
+    <what that thread needs to hear>
 
-or one line: `no post: <why>`.
+One draft per text, as many as it needs. Same text in several places:
+repeat the `to:` line. Nothing to say: one line, `no post: <why>`.
