@@ -1267,6 +1267,8 @@ head-child skill first."
       "You are now the $(basename "$_branch") unit: this chat moved from \
 the main checkout into its worktree $_target, your cwd now. Carry on \
 from here: the code work happens in this worktree."
+    echo "End your turn now: no more tool calls or work here. The move" \
+      "waits for the turn to end; you carry on in $_target."
     return 0
   fi
   _wt_open_with_claude "$_target" "$_prompt"
