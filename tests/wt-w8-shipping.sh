@@ -151,6 +151,20 @@ printf '# Z\nNow: x\n\n## Your review\n- ok?\n\n## Asked\nto do z\n' > "$_zd"
 rd_
 check 'request not quoted: refused, only that named' \
   'refused && grep -q "## Asked" "$_t/err" && ! grep -q "## Your" "$_t/err"'
+printf '# Z\nNow: x\n\n## Your review\nok?\n- [ ]\n\n## Asked\n> do z\n' > "$_zd"
+rd_
+check 'review lists nothing: refused, only that named' \
+  'refused && grep -q "## Your" "$_t/err" && ! grep -q "## Asked" "$_t/err"'
+gsed -n '/^    # ABC-123/,/^    ## Tested/s/^    //p' \
+  "${0%/*}/../claude/skills/flow/SKILL.md" > "$_zd"
+rd_
+check "the skill's template, unfilled: refused, both named" \
+  'refused && grep -q "## Your" "$_t/err" && grep -q "## Asked" "$_t/err"'
+printf '# Z\r\nNow: \351\r\n\r\n## Your Review:\r\n1) ok?\r\n\r\n## Asked\r\n> do z\r\n' > "$_zd"
+rd_
+check 'CRLF, other case, a stray byte: parks' \
+  'test "$_rc" = 0 && insec "OWNER REVIEW" fix/jrb/z'
+wt_ z sh
 printf '# Z\nNow: x\n\n## Your review\n- ok?\n\n## Asked\n> do z\n' > "$_zd"
 rd_
 check 'both there: under OWNER REVIEW' \
@@ -162,6 +176,9 @@ echo '# with a head, rd puts the unit on it first'
 _cf="$LOCAL_CONFIG/worktrees/app.children"
 echo y > "$LOCAL_CONFIG/worktrees/app.head"
 git -C "$_r/.worktrees/y" commit -q --allow-empty -m "head work"
+rd_
+check 'no doc: refused before it joins head' \
+  'refused && ! grep -qx z "$_cf"'
 wt_ z rd && _rc=0 || _rc=$?
 check 'off head: joins it, under OWNER REVIEW' \
   'test "$_rc" = 0 && grep -qx z "$_cf" && insec "OWNER REVIEW" fix/jrb/z'
