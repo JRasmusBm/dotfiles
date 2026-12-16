@@ -62,7 +62,7 @@ git -C "$_t/app" worktree add -q -b fix/jrb/abc-1-unit \
   "$_t/app/.worktrees/abc-1-unit"
 
 _url=https://linear.app/x/issue/ABC-7/move-me
-here() { ( cd "$1" && wt fix "$_url" --here ) >/dev/null 2>"$_t/err"; }
+here() { ( cd "$1" && wt fix "$_url" --here ) >"$_t/out" 2>"$_t/err"; }
 made() { git -C "$_t/app" rev-parse -q --verify fix/jrb/abc-7-move-me \
   >/dev/null; }
 
@@ -88,6 +88,8 @@ check 'this pane'"'"'s chat moves into its cli window' \
      "move|%1|$_t/app/.worktrees/abc-7-move-me|abc-7-move-me:cli|"*)
        grep -q "|You are now the abc-7-move-me unit" "$_t/moved" ;;
      *) false ;; esac'
+check 'it tells the agent to end its turn now' \
+  'grep -q "^End your turn now: no more tool calls" "$_t/out"'
 check 'the moved chat is no creator of the unit' \
   '! grep -q main-sid "$LOCAL_CONFIG/worktrees/app.creators" 2>/dev/null'
 exit $_fail

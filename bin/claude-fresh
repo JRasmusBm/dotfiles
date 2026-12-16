@@ -8,7 +8,7 @@ chats back.
         brief (saved in $LOCAL_CONFIG/briefs/). Returns at once (the
         rest runs detached), so a chat can hand itself off as the last
         step of its turn. Records the new chat as the old one's
-        successor.
+        successor. Never types over you, as move.
   claude-fresh resume SID|- [DIR]
         Print the arguments for `claude` that bring chat SID back (`-`:
         DIR's latest chat, DIR default .): `--resume SID`, following
@@ -26,22 +26,39 @@ chats back.
   claude-fresh move PANE DIR TARGET MESSAGE
         Move the chat in PANE to the shell pane TARGET, whose cwd is
         DIR (`wt fix|feat --here`, RAS-219). Returns at once; once its
-        turn ends: `/exit` there (PANE drops to a shell), move its
-        transcript to DIR's project folder so `--resume` finds it from
-        DIR, then in TARGET, gated by run-slot like any start, `claude
-        --resume SID MESSAGE`. A client showing PANE follows it.
+        turn ends: `/exit` there (PANE drops to a shell), then TARGET
+        runs `arrive` and, gated by run-slot like any start, `claude
+        --resume SID`, where MESSAGE is typed as hand types. A client
+        showing PANE goes to TARGET in the same tmux step as the
+        `/exit`, so what you type next lands in the resumed chat. A
+        turn you interrupted, or a prompt you typed in, puts it off to
+        the end of a later turn. Once the chat runs in TARGET, PANE
+        closes, when its shell runs nothing and no client shows it; its
+        session's last pane stays.
+  claude-fresh arrive SID DIR
+        Wait for SID's process to exit, then move its transcript to
+        DIR's project folder so `--resume` finds it from DIR. Ctrl-C
+        stops it once CLAUDE_FRESH_EXIT seconds went by.
+  claude-fresh keep
+        Take what was typed ahead in this terminal into a tmux buffer,
+        before a shell runs it (a start that failed).
 
 Successors: $LOCAL_CONFIG/claude-successors, `epoch<TAB>old<TAB>new`.
-Tests: CLAUDE_CONFIG_DIR, LOCAL_CONFIG, CLAUDE_FRESH_POLL (seconds).
+Tests: CLAUDE_CONFIG_DIR, LOCAL_CONFIG, CLAUDE_FRESH_POLL and
+CLAUDE_FRESH_EXIT (seconds).
 """
 import glob
 import json
 import os
 import re
+import select
 import shlex
+import signal
 import subprocess
 import sys
+import termios
 import time
+import tty
 import uuid
 
 CLAUDE = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser(
@@ -50,6 +67,8 @@ CONF = os.environ.get('LOCAL_CONFIG') or os.path.expanduser('~/.config')
 SUCC = os.path.join(CONF, 'claude-successors')
 BRIEFS = os.path.join(CONF, 'briefs')
 POLL = float(os.environ.get('CLAUDE_FRESH_POLL') or 2)
+EXIT = float(os.environ.get('CLAUDE_FRESH_EXIT') or 60)
+DAY = 86400
 QUOTE = 3000
 def sh(*args):
     r = subprocess.run(args, capture_output=True, text=True)
@@ -224,10 +243,84 @@ def wait(cond, secs):
     return False
 
 
-def keys(pane, text):
-    sh('tmux', 'send-keys', '-t', pane, '-l', text)
-    time.sleep(0.5)
-    sh('tmux', 'send-keys', '-t', pane, 'Enter')
+def type_into(pane, text, before=(), after=None):
+    """Type text and Enter into pane's empty prompt, unless a key was
+    pressed there: whether it did. tmux runs the check, the tmux
+    commands `before`, the keys and those `after` gives for the
+    clients showing pane as one step, so no key of his falls between
+    them; one too recent to show on the screen yet fails the check."""
+    seen = int(time.time()) - 1
+    if not idle(pane):
+        return False
+    window = sh('tmux', 'display-message', '-p', '-t', pane, '#{window_id}')
+    views = [c.split('\t') for c in (sh(
+        'tmux', 'list-clients', '-F',
+        '#{client_name}\t#{window_id}\t#{pane_id}') or '').splitlines()]
+    here = [v for v in views if v[1] == window]
+    # A long text and its Enter in one burst read as one paste, unsent,
+    # unless the paste has marked ends.
+    buf = f'claude-fresh-{os.getpid()}'
+    keys = ([('send-keys', '-t', pane, '-l', text)] if len(text) < 20
+            else [('set-buffer', '-b', buf, text),
+                  ('paste-buffer', '-dp', '-b', buf, '-t', pane)])
+    steps = [*before, *keys, ('send-keys', '-t', pane, 'Enter'),
+             *(after([v[0] for v in here if v[2] == pane])
+               if after else ()),
+             ('display-message', '-p', 'typed')]
+    return sh('tmux', 'if-shell', '-F', '-t', pane,
+              f'#{{&&:#{{e|<:#{{session_activity}},{seen}}},'
+              f'#{{==:#{{window_active_clients}},{len(here)}}}}}',
+              ' ; '.join(shlex.join(c) for c in steps)) == 'typed'
+
+
+def turns(sid):
+    """(assistant records, whether the last turn was interrupted)"""
+    n, cut = 0, False
+    p = transcript(sid)
+    for r in records(p) if p else ():
+        if r.get('isSidechain'):
+            continue
+        if r.get('type') == 'assistant':
+            n, cut = n + 1, False
+        elif r.get('type') == 'user' and text_of(
+                r.get('message')).startswith('[Request interrupted'):
+            cut = True
+    return n, cut
+
+
+def turn_ended(pane, sid):
+    """A check for wait(): sid's turn ended and he left its prompt
+    alone. Once he interrupts it or types there, only a later turn's
+    end counts."""
+    drafts, held, read = 0, -1, (None, (0, False))
+
+    def check():
+        nonlocal drafts, held, read
+        if busy(sid):
+            drafts = 0
+            return False
+        free = idle(pane)
+        p = transcript(sid)
+        at = os.path.getmtime(p) if p else None
+        if at != read[0]:
+            read = at, turns(sid)
+        n, cut = read[1]
+        if not free:
+            scrolled = sh('tmux', 'display-message', '-p', '-t', pane,
+                          '#{pane_in_mode}') != '0'
+            drafts = 0 if scrolled else drafts + 1
+            # One look can catch the screen between two renders.
+            if drafts > 1:
+                held = n
+            return False
+        drafts = 0
+        return not cut and n > held
+
+    def hold():
+        nonlocal held
+        held = turns(sid)[0]
+    check.hold = hold
+    return check
 
 
 def hand(pane, text):
@@ -247,21 +340,30 @@ def hand(pane, text):
     def say(what):
         print(f'{time.strftime("%F %T")} {pane} {old}: {what}', flush=True)
 
-    # Its turn ends with this command's reply: give it up to an hour.
-    if not wait(lambda: idle(pane), 3600):
+    ended = turn_ended(pane, old)
+
+    def clear():
+        if old and sid_of(pane) != old:
+            say('another chat runs there now, left alone')
+            os._exit(1)
+        return ended() and type_into(pane, '/clear')
+
+    if not wait(clear, DAY):
         say('never idle, left alone')
         os._exit(1)
-    if old and sid_of(pane) != old:
-        say('another chat runs there now, left alone')
-        os._exit(1)
-    keys(pane, '/clear')
     wait(lambda: sid_of(pane) not in ('', old), 30)
-    if not wait(lambda: idle(pane), 60):
-        say('no prompt after /clear')
-        os._exit(1)
     new = sid_of(pane)
     succeed(old, new)
-    keys(pane, read_prompt(path))
+
+    def start():
+        if not new or sid_of(pane) != new:
+            say('another chat runs there now, brief not typed')
+            os._exit(1)
+        return type_into(pane, read_prompt(path))
+
+    if not wait(start, DAY):
+        say('no free prompt after /clear')
+        os._exit(1)
     say(f'handed to {new or "?"}: {path}')
     os._exit(0)
 
@@ -307,6 +409,71 @@ def busy(sid):
     return False
 
 
+def pid_of(pane):
+    return sh('tmux', 'display-message', '-p', '-t', pane, '#{pane_pid}')
+
+
+def bare(pid):
+    """Whether the shell pid sits at its prompt."""
+    return sh('ps', '-o', 'tpgid=', '-p', pid) == pid
+
+
+def close(pane, pid):
+    """Close pane, whose shell is pid, once nobody uses it: whether that
+    is settled (it is gone, or stays as its session's last). As
+    type_into, tmux checks and acts in one step."""
+    if not pid or pid_of(pane) != pid:
+        return True
+    if not shell(pane) or not bare(pid) or sh('pgrep', '-P', pid):
+        return False
+    alone = '#{&&:#{==:#{session_windows},1},#{==:#{window_panes},1}}'
+    seen = '#{&&:#{pane_active},#{window_active_clients}}'
+    return sh('tmux', 'if-shell', '-F', '-t', pane, alone,
+              'display-message -p stays',
+              f'if-shell -F -t {pane} "{seen}" "" '
+              f'"kill-pane -t {pane} ; display-message -p closed"'
+              ) in ('stays', 'closed')
+
+
+def arrive(sid, d):
+    def left():
+        return not running(sid)
+
+    # A Ctrl-C right after the switch was meant for the chat.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    print(f'Chat {sid} is moving here: what you type lands in it.',
+          flush=True)
+    if not wait(left, EXIT):
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        print('It still runs in its old pane. Ctrl-C: stop waiting.',
+              flush=True)
+        if not wait(left, DAY):
+            return 1
+    try:
+        relocate(sid, d)
+    except OSError as e:
+        print(f'transcript not moved: {e}', file=sys.stderr)
+    return 0
+
+
+def keep():
+    try:
+        tty.setcbreak(0, termios.TCSANOW)
+    except termios.error:
+        return 0
+    got = b''
+    while select.select([0], [], [], 0.1)[0]:
+        more = os.read(0, 4096)
+        if not more:
+            break
+        got += more
+    got = got.replace(b'\r', b'\n').rstrip(b'\n')
+    if got.strip():
+        subprocess.run(['tmux', 'load-buffer', '-'], input=got)
+        print('What you typed is in the tmux paste buffer.')
+    return 0
+
+
 def move(pane, d, target, msg):
     sid = sid_of(pane)
     if not sid:
@@ -314,7 +481,7 @@ def move(pane, d, target, msg):
     # `=`: an exact session, never one whose name extends it.
     session = target.split(':')[0]
     target = '=' + target
-    path = save(f'move-{sid}', msg)
+    os.makedirs(BRIEFS, mode=0o700, exist_ok=True)
     if os.fork():
         print(f'moving {sid} to {target} after this turn')
         return 0
@@ -339,34 +506,86 @@ def move(pane, d, target, msg):
                        env=env, capture_output=True)
         os._exit(1)
 
-    # Its turn ends with this command's reply: give it up to an hour.
-    if not wait(lambda: idle(pane) and not busy(sid), 3600):
-        fail(f'never idle, left in {pane}')
-    if sid_of(pane) != sid:
-        fail(f'another chat runs in {pane} now, left alone')
-    if not shell(target):
-        fail(f'{target} is not a shell, chat left in {pane}')
     # One chat, one process: resuming before it exits would have two
-    # append to the same transcript.
-    keys(pane, '/exit')
-    if not wait(lambda: sid_of(pane) == '', 60):
-        fail(f'never exited {pane}')
-    try:
-        relocate(sid, d)
-    except OSError as e:
-        say(f'transcript not moved: {e}')
-    # From a file, as wt does: a long line typed into a shell can be cut.
-    if sh('tmux', 'send-keys', '-t', target,
-          f'run-slot wait start new:{session} && claude --resume {sid}'
-          f' "$(cat {shlex.quote(path)})" || claude-pane failed --resume'
-          f' {sid}', 'Enter') is None:
-        fail(f'could not type into {target}: claude --resume {sid} there')
-    for c in (sh('tmux', 'list-clients', '-F',
-                 '#{client_name}\t#{pane_id}') or '').splitlines():
-        name, _, at = c.partition('\t')
-        if at == pane:
-            sh('tmux', 'switch-client', '-c', name, '-t', target)
+    # append to the same transcript, so `arrive` waits for that. No
+    # message as an argument: with one, Claude drops what he typed
+    # before it started.
+    start = [('send-keys', '-t', target, '-l',
+              f'claude-fresh arrive {sid} {shlex.quote(d)}'
+              f' && run-slot wait start new:{session}'
+              f' && claude --resume {sid}'
+              ' || { claude-fresh keep;'
+              f' claude-pane failed --resume {sid}; }}'),
+             ('send-keys', '-t', target, 'Enter')]
+    there = sh('tmux', 'display-message', '-p', '-t', target, '#{pane_id}')
+    pid, there_pid = pid_of(pane), pid_of(there) if there else None
+    ended = turn_ended(pane, sid)
+    followed, started = [], False
+    told = closed = False
+    bared = 0
+
+    def follow(names):
+        followed[:] = names
+        return [('switch-client', '-c', n, '-t', target) for n in names]
+
+    def leave():
+        nonlocal started
+        now = sid_of(pane)
+        if now not in ('', sid):
+            fail(f'another chat runs in {pane} now, left alone')
+        if now and not ended():
+            return False
+        if not now and started:
+            return True
+        # Not a shell once started: `arrive` waits there.
+        first = shell(target) and bare(there_pid)
+        if not first and not (started and pid_of(there) == there_pid):
+            fail(f'{target} is not a shell, chat left in {pane}')
+        steps = start if first else []
+        if now:
+            typed = type_into(pane, '/exit', steps, follow)
+        elif running(sid):
+            fail(f'it left {pane} and runs elsewhere')
+        else:
+            typed = all(sh('tmux', *c) is not None for c in steps)
+        started = started or typed
+        return typed
+
+    def landed():
+        nonlocal bared
+        if sid_of(there) == sid:
+            return True
+        if pid_of(there) != there_pid:
+            fail(f'{target} closed before it started')
+        bared = bared + 1 if bare(there_pid) else 0
+        # Between two commands of `start` its shell shows bare too.
+        if bared > 3:
+            fail(f'did not start in {target}')
+        return False
+
+    def settled():
+        nonlocal told, closed
+        closed = closed or close(pane, pid)
+        told = told or sid_of(there) != sid or (
+            not busy(sid) and type_into(there, msg))
+        return told and closed
+
+    while True:
+        if not wait(leave, DAY):
+            fail(f'never idle, left in {pane}')
+        if wait(lambda: sid_of(pane) == '', EXIT):
+            break
+        # A dialog can hold `/exit` (background work still running).
+        say(f'did not exit {pane}, trying again after a later turn')
+        for n in followed:
+            sh('tmux', 'switch-client', '-c', n, '-t', pane)
+        ended = turn_ended(pane, sid)
+        ended.hold()
+    say(f'left {pane} for {target}')
+    if not wait(landed, DAY):
+        fail(f'never started in {target}')
     say(f'moved to {target}')
+    wait(settled, DAY)
     os._exit(0)
 
 
@@ -380,6 +599,10 @@ def main(a):
         return hand(pane, text)
     if cmd == 'move' and len(a) == 5:
         return move(*a[1:])
+    if cmd == 'arrive' and len(a) == 3:
+        return arrive(*a[1:])
+    if cmd == 'keep' and len(a) == 1:
+        return keep()
     if cmd == 'resume' and len(a) in (2, 3):
         print(resume(a[1], a[2] if len(a) == 3 else '.'))
         return 0
