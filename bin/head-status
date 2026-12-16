@@ -23,7 +23,10 @@ head.
                                  keeps the text in a pipe
   head-status sync               per head: write `--full all` to its
                                  M-w cache, run the children hook,
-                                 autoland, restack --auto (launchd
+                                 autoland, restack --auto, the restack
+                                 first when its hourly catch-up with
+                                 base is due: the check after a landing
+                                 would put it off (launchd
                                  com.jrasmusbm.head-status-sync, every
                                  minute)
   head-status autoland           land every live child whose branch
@@ -169,11 +172,27 @@ head.
                                  head at once and checks it after,
                                  parking the children whose commits
                                  conflict or add errors (Load check,
-                                 below). --auto (sync's): no fetch,
-                                 no wait, only when head has in-base
-                                 commits, orphans, hook fixes or an
-                                 owed push, onto the merge-base when
-                                 only orphans go. Either way a
+                                 below). --auto (sync's): no wait,
+                                 when head has in-base commits,
+                                 orphans, hook fixes or an owed push,
+                                 onto the merge-base when only orphans
+                                 go; and HEAD_STATUS_RESTACK_EVERY
+                                 seconds (3600) after head last moved
+                                 onto base's tip (by hand too), once
+                                 nobody is mid-change on head and no
+                                 load check runs, it fetches base
+                                 (HEAD_STATUS_FETCH_WAIT seconds at
+                                 most, 60; a failure is logged and the
+                                 base it has used) and moves head onto
+                                 its tip when only behind it; a
+                                 conflict with no child to park waits
+                                 as long, an undone restack too, and
+                                 then for a base tip other than the one
+                                 it was undone from. A head only behind
+                                 isn't moved (HEAD HELD) while that
+                                 would overwrite an untracked file or
+                                 lose a merge commit's content. Either
+                                 way a
                                  pre-push hook's fix commit folded
                                  into the commit before it
                                  (merge-tree; a conflict retried in a
@@ -281,9 +300,10 @@ board/PR state, what it does. -a adds the other children with a
 landing on head, the reason in brackets: working, moved (its tip
 moved since it landed), broken (pulled off, `heads broken`),
 conflict, live. Then, when there are any: HEAD HELD (a restack
-conflict no live child owns); RESTACK and AUTOLAND (the check after
-the move); OFF HEAD (parked children: since, why, told, moved); IN
-BASE, STILL
+conflict no live child owns, or a catch-up with base that would lose
+an untracked file or a merge commit's content); RESTACK and AUTOLAND
+(the check after the move); OFF HEAD (parked children: since, why,
+told, moved); IN BASE, STILL
 ON HEAD (commits base has, with the restack's state); HOOK FIXES ON
 HEAD; NOT PUSHED while origin's head is behind head's tip.
 
@@ -330,6 +350,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -346,6 +367,8 @@ M, H, D = 60, 3600, 86400
 SAME = 0.4
 UP_WAIT = float(os.environ.get('HEAD_STATUS_UP_WAIT') or 90)
 UP_QUIET = float(os.environ.get('HEAD_STATUS_UP_QUIET') or 5)
+RESTACK_EVERY = float(os.environ.get('HEAD_STATUS_RESTACK_EVERY') or H)
+FETCH_WAIT = float(os.environ.get('HEAD_STATUS_FETCH_WAIT') or M)
 ROUNDS = 4
 TICKET = re.compile(r'\b[A-Z][A-Z0-9]*-[0-9]+\b')
 SCOPE = re.compile(r'^(?:\[[^\]]*\]\s*)?[a-z]+\(([^)]+)\)')
@@ -1015,6 +1038,7 @@ def collect():
             'folds': sum(bool(c.get('fold')) for c in commits),
             'tip': sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip(),
             'mark': read(cache_path(repo, f'.restack-{head}')),
+            'held': read(held_path(repo, head)),
             'amark': read(cache_path(repo, f'.autoland-{head}')),
             'unpushed': owed_push(hpath, branch),
             'pushmark': read(cache_path(repo, f'.push-{head}'))}
@@ -1123,6 +1147,9 @@ def overview(st, every=False):
     if mark[0] in ('conflict', 'noload', 'held') and \
             mark[1:2] == [st['tip']]:
         print(cut(f'HEAD HELD: code restack {why}'))
+    held = st['held'].split(' ', 1)
+    if held[0] == st['tip'] and held[1:]:
+        print(cut(f'HEAD HELD: {held[1]}'))
     if mark[0] in ('checking', 'unchecked', 'kept') or \
             mark[0] == 'reverted' and mark[1:2] == [st['tip']]:
         print(cut(f'RESTACK {mark[0].upper()}: {mark[2]}'))
@@ -1348,7 +1375,10 @@ def sync_one(root, slug):
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status children: {slug}: hook failed',
               file=sys.stderr)
-    for step in (['autoland'], ['restack', '--auto']):
+    steps = [['autoland'], ['restack', '--auto']]
+    if catch_up_due(os.path.basename(root), slug):
+        steps.reverse()
+    for step in steps:
         p = subprocess.run([sys.executable, os.path.abspath(__file__),
                             *step],
                            cwd=os.path.join(root, '.worktrees', slug),
@@ -2158,13 +2188,76 @@ def orphans(root, repo, head, base, kids, hpath, commits):
     return orphans_of(bytk, children, allprs), merged
 
 
+def caught_up_path(repo, head):
+    """Its mtime: when a restack last moved head onto base's tip, auto
+    last tried to and hit a conflict it could not park, or such a move
+    was undone. It holds that tip, `undone <tip>` after an undo."""
+    return cache_path(repo, f'.restacked-{head}')
+
+
+def held_path(repo, head):
+    """The head tip a due catch-up left where it was, and why: apart
+    from the .restack- mark, which may still tell of a load check."""
+    return cache_path(repo, f'.held-{head}')
+
+
+def catch_up_due(repo, head):
+    try:
+        at = os.path.getmtime(caught_up_path(repo, head))
+    except OSError:
+        return True
+    return NOW - at >= RESTACK_EVERY
+
+
+def catch_up_loses(hpath, base, mb, old, tip):
+    """What moving head from mb, its merge-base, onto base's tip would
+    destroy, or '': a merge commit's own content (a replay skips
+    merges), or an untracked or ignored file where base adds one."""
+    merge = sh('git', '-C', hpath, 'log', '-1', '--merges',
+               '--format=%h "%s"', f'{base}..{old}').strip()
+    if merge:
+        return f'lose what merge commit {cut(merge, 60)} holds'
+    there = set()
+    for f in sh('git', '-C', hpath, 'diff', '--name-only', '-z',
+                '--no-renames', '--diff-filter=A', mb, tip).split('\0'):
+        if f and os.path.lexists(os.path.join(hpath, f)):
+            there.add(f)
+        while f := os.path.dirname(f):
+            p = os.path.join(hpath, f)
+            if os.path.islink(p) or os.path.isfile(p):
+                there.add(f)
+    mine = there and sh(
+        'git', '-C', hpath, 'ls-files', '-o', '-z', '--', *sorted(there),
+        env=dict(os.environ, GIT_LITERAL_PATHSPECS='1')).split('\0')[0]
+    return f'overwrite untracked {mine}' if mine else ''
+
+
+def fetch(root, base, wait=None):
+    """Fetch base, wait seconds at most: why it failed, or ''."""
+    remote, _, name = base.partition('/')
+    p = subprocess.Popen(['git', '-C', root, 'fetch', '-q', remote, name],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                         text=True, start_new_session=wait is not None)
+    try:
+        err = p.communicate(timeout=wait)[1]
+    except subprocess.TimeoutExpired:
+        for sig in signal.SIGTERM, signal.SIGKILL:
+            with contextlib.suppress(PermissionError, ProcessLookupError):
+                os.killpg(p.pid, sig)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.communicate(timeout=5)
+                break
+        return f'no answer in {wait:g}s'
+    return (err.strip() or f'exit {p.returncode}') if p.returncode else ''
+
+
 def restack(auto):
     """Fetch base, drop head's in-base commits and orphans, replay the
     rest onto base's tip, when nobody is mid-change on head, waiting
     for autoland's lock, then move head and check it after (detached
-    restack-check). auto (sync's): no fetch, no wait, only when
-    there is something to drop or fold,
-    and onto the merge-base when only orphans go. Writes the outcome
+    restack-check). auto (sync's): no wait, when there is something to
+    drop or fold, onto the merge-base when only orphans go; fetches and
+    moves a head only behind base once catch_up_due. Writes the outcome
     to the .restack-<head> mark the overview reads (by hand: printed
     too); a drop of orphans logs one line to stderr."""
     root, repo, head, base, kids = locate()
@@ -2180,21 +2273,31 @@ def restack(auto):
     old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
     if not branch:
         return say('head\'s worktree is on no branch', False)
-    if not auto:
-        remote, _, name = base.partition('/')
-        p = subprocess.run(['git', '-C', root, 'fetch', '-q', remote, name],
-                           capture_output=True, text=True)
-        if p.returncode:
-            sys.exit(f'head-status restack: fetch {base} failed: '
-                     f'{p.stderr.strip()}')
+    catch_up = not auto or catch_up_due(repo, head) and not (
+        busy(hpath) or checking(repo, head))
+    if catch_up:
+        err = fetch(root, base, FETCH_WAIT if auto else None)
+        if err and not auto:
+            sys.exit(f'head-status restack: fetch {base} failed: {err}')
+        if err:
+            lns = err.splitlines()
+            ln = next((x for x in lns if x.startswith('fatal:')), lns[-1])
+            print(f'head-status restack {head}: fetch {base} failed: {ln}',
+                  file=sys.stderr)
     tip = sh('git', '-C', hpath, 'rev-parse', base).strip()
     commits = git_state(hpath, base, repo, head)
     orph, merged = orphans(root, repo, head, base, kids, hpath, commits)
     orph = {c['sha'] for c in orph}
-    behind = not auto and sh('git', '-C', hpath, 'merge-base', base,
-                             old).strip() != tip
-    if not orph and not behind and not any(c['inbase'] or c.get('fold')
-                                           for c in commits):
+    mb = sh('git', '-C', hpath, 'merge-base', base, old).strip()
+    if auto and catch_up and mb != tip:
+        undone = read(caught_up_path(repo, head)) == f'undone {tip}'
+        loses = not undone and catch_up_loses(hpath, base, mb, old, tip)
+        write(held_path(repo, head), f'{old} behind {base}: catching up '
+              f'would {loses}' if loses else '')
+        catch_up = not undone and not loses
+    behind = catch_up and mb != tip
+    owed = orph or any(c['inbase'] or c.get('fold') for c in commits)
+    if not owed and not behind:
         if owed_push(hpath, branch) and not busy(hpath):
             with head_lock(repo, head, 0) as got:
                 if got and owed_push(hpath, branch):
@@ -2212,8 +2315,8 @@ def restack(auto):
             return say('head moved meanwhile; run it again', False)
         keep = [c for c in commits
                 if not c['inbase'] and c['sha'] not in orph]
-        onto = tip if behind or any(c['inbase'] for c in commits) else \
-            sh('git', '-C', hpath, 'merge-base', base, old).strip()
+        to_tip = behind or any(c['inbase'] for c in commits)
+        onto = tip if to_tip else mb
         new, bad = replay(hpath, onto, keep, rerere=True)
         while bad and bad['ticket'] in merged:
             keep = [c for c in keep if c['sha'] != bad['sha']]
@@ -2230,6 +2333,8 @@ def restack(auto):
                    if t not in {p['ticket'] for p in parked.values()}]
         if bad:
             t = bad['ticket'] or 'a commit with no ticket'
+            if auto and behind:
+                write(caught_up_path(repo, head), tip)
             return say(f'conflict {old} waits on {t} (conflict in '
                        f'{bad["short"]}), no live child of its ticket to '
                        'park')
@@ -2250,13 +2355,16 @@ def restack(auto):
         for c in dropped:
             sh('git', '-C', hpath, 'update-ref', f'{ns}/{c["sha"]}',
                c['sha'])
-        keep_before(repo, head, hpath, old, new)
+        keep_before(repo, head, hpath, old, new, tip if to_tip else '')
         note = move_head(hpath, branch, old, new, 'head-status restack')
         if note is not None and dropped:
             print(f'head-status restack {head}: dropped '
                   f'{" ".join(c["short"] for c in dropped)} ({ns}/)',
                   file=sys.stderr)
         if note is not None:
+            write(held_path(repo, head), '')
+            if catch_up or to_tip:
+                write(caught_up_path(repo, head), tip)
             if parked:
                 park(root, repo, head, base, parked)
             n = sum(bool(c.get('fold')) for c in keep)
@@ -2844,13 +2952,15 @@ def before_path(repo, head):
     return cache_path(repo, f'.restack-before-{head}.json')
 
 
-def keep_before(repo, head, hpath, old, new):
+def keep_before(repo, head, hpath, old, new, tip):
     """Before a restack moves head old → new: old as
     refs/restack/<head>/before and the landings as they are, with both
-    tips, for undo_restack. The caller holds head's lock."""
+    tips and base's tip when it moves onto that, for undo_restack. The
+    caller holds head's lock."""
     sh('git', '-C', hpath, 'update-ref', f'refs/restack/{head}/before', old)
     write(before_path(repo, head), json.dumps(
-        {'before': old, 'new': new, 'landed': landings(repo, head)}))
+        {'before': old, 'new': new, 'base': tip,
+         'landed': landings(repo, head)}))
 
 
 def since_restack(hpath, branch, new):
@@ -2874,8 +2984,9 @@ def undo_restack(repo, head, hpath, branch, why, new=None, dry=False):
     head reset to refs/restack/<head>/before (compare-and-swap), pushed,
     its stack restarted (move_head), and .landed-<head>.json put back
     as it was then, so autoland lands again each child that landed
-    since. The caller holds head's lock. (state, what): state 'done',
-    'retry' (head busy or moved meanwhile) or 'refused'."""
+    since; the base tip it moved onto noted for auto (caught_up_path).
+    The caller holds head's lock. (state, what): state 'done', 'retry'
+    (head busy or moved meanwhile) or 'refused'."""
     try:
         snap = json.loads(read(before_path(repo, head)) or 'null') or {}
     except ValueError:
@@ -2908,6 +3019,8 @@ def undo_restack(repo, head, hpath, branch, why, new=None, dry=False):
         return 'retry', 'head moved meanwhile'
     write(cache_path(repo, f'.landed-{head}.json'),
           json.dumps(snap.get('landed') or {}))
+    if snap.get('base'):
+        write(caught_up_path(repo, head), f'undone {snap["base"]}')
     return 'done', (f'head reset {cur[:9]} → {before[:9]}, landings since '
                     f'then land again{note}')
 
