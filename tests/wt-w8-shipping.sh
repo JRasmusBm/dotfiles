@@ -134,6 +134,30 @@ check 'rd: row under OWNER REVIEW' 'insec "OWNER REVIEW" fix/jrb/z'
 wt_ z sh
 check 'sh: row under SHIPPING' 'insec SHIPPING fix/jrb/z'
 
+echo "# an agent's wt rd needs the review ask and the request"
+_zd="$_r/.worktrees/z/.jrb/doc.md"
+rd_() { : > "$_t/err"; CLAUDECODE=1 wt_ z rd && _rc=0 || _rc=$?; }
+refused() { test "$_rc" != 0 && insec SHIPPING fix/jrb/z &&
+  test "$(wc -l < "$_t/err")" -eq 1; }
+rd_
+check 'no doc: refused in one line naming it' \
+  'refused && grep -qF "$_zd needs a doc" "$_t/err"'
+mkdir -p "${_zd%/*}"
+printf '# Z\nNow: x\n\n## Try it\n1. a\n\n## Your review\n- ok?\n\n## Asked\n> do z\n' > "$_zd"
+rd_
+check 'review not the first section: refused, only that named' \
+  'refused && grep -q "Your review" "$_t/err" && ! grep -q "## Asked" "$_t/err"'
+printf '# Z\nNow: x\n\n## Your review\n- ok?\n\n## Asked\nto do z\n' > "$_zd"
+rd_
+check 'request not quoted: refused, only that named' \
+  'refused && grep -q "## Asked" "$_t/err" && ! grep -q "## Your" "$_t/err"'
+printf '# Z\nNow: x\n\n## Your review\n- ok?\n\n## Asked\n> do z\n' > "$_zd"
+rd_
+check 'both there: under OWNER REVIEW' \
+  'test "$_rc" = 0 && insec "OWNER REVIEW" fix/jrb/z'
+rm -r "${_zd%/*}"
+wt_ z sh
+
 echo '# with a head, rd puts the unit on it first'
 _cf="$LOCAL_CONFIG/worktrees/app.children"
 echo y > "$LOCAL_CONFIG/worktrees/app.head"

@@ -115,8 +115,9 @@ session: never `kill-server` it, and a test's tmux gets its own
   `wt fx "<what I must do>"`.
 - Park: `wt rt` team review, `wt rd` owner review (done, on the
   repo's head for me to try, waits on my ship word: it joins head
-  first; refused when it can't, or its autoland conflicts, naming
-  the fix; one opted out, `wt parent off "<why>"`, parks as is),
+  first; an agent's is refused until the doc holds Your review and
+  Asked (flow skill, The doc); refused when it can't, or its
+  autoland conflicts, naming the fix; one opted out, `wt parent off "<why>"`, parks as is),
   `wt sh` shipping (the word given), `wt rp` prod review, `wt ra` to
   announce, `wt ip` back in progress.
 - PR merged: you get told; run what `jrb-hook merged-hint` says.

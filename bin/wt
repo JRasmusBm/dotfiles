@@ -1041,6 +1041,30 @@ _require_on_head() {
   fi
 }
 
+# An agent parks for my review only once the doc M-w opens says what I
+# am to judge and what was asked (flow skill, The doc): `## Your
+# review` its first section, with a list item, and `## Asked` with a
+# quote. By hand it parks as is.
+_require_review_ask() {
+  test -n "${CLAUDECODE:-}" || return 0
+  _ad="$(_wt_doc_path)"
+  _aw="$(awk '
+    /^## / { s = $0; if (!n++) first = s }
+    s ~ /^## Your review *$/ && /^ *([-*]|[0-9]+\.) +[^ ]/ { r = 1 }
+    s ~ /^## Asked *$/ && /^> *[^ ]/ { q = 1 }
+    END {
+      if (first !~ /^## Your review *$/ || !r)
+        m = "`## Your review` as its first section, listing what he judges"
+      if (!q) m = m (m ? "; " : "") \
+        "`## Asked`, the request quoted (`> `) in the asker\047s words"
+      print m
+    }' "$_ad" 2>/dev/null)" || _aw="a doc"
+  test -n "$_aw" || return 0
+  echo "wt: not parked: $_ad needs $_aw (flow skill, The doc)," \
+    "then wt rd." >&2
+  exit 1
+}
+
 _wt_head() {
   _require_worktree
   _hs="$(basename "$(git rev-parse --show-toplevel)")"
@@ -2920,7 +2944,7 @@ case "${1:-}" in
   wake) shift; _wt_wake "$@" ;;
   ip) _wt_park 'IN PROGRESS' 'In Progress' ;;
   rt) _wt_park 'TEAM REVIEW' 'Team review' ;;
-  rd) _require_worktree; _require_on_head
+  rd) _require_worktree; _require_review_ask; _require_on_head
     _wt_park 'OWNER REVIEW' 'Ready to deploy' ;;
   sh) _wt_park 'SHIPPING' 'Ready to deploy' ;;
   merged)
