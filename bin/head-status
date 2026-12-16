@@ -1037,6 +1037,7 @@ def collect():
             'folds': sum(bool(c.get('fold')) for c in commits),
             'tip': sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip(),
             'mark': read(cache_path(repo, f'.restack-{head}')),
+            'held': read(held_path(repo, head)),
             'amark': read(cache_path(repo, f'.autoland-{head}')),
             'unpushed': owed_push(hpath, branch),
             'pushmark': read(cache_path(repo, f'.push-{head}'))}
@@ -1123,13 +1124,6 @@ def listed(st, every=False):
                   key=lambda c: (GROUPS.index(c['group']), -(c['for'] or 0)))
 
 
-def tells_check(mark, tip):
-    """Whether a split .restack-/.autoland- mark says how the check
-    after head's last move goes or failed."""
-    return mark[0] in ('checking', 'unchecked', 'kept') or \
-        mark[0] == 'reverted' and mark[1:2] == [tip]
-
-
 def overview(st, every=False):
     ready, more = on_head_split(st)
     mv = moved_at(st)
@@ -1152,7 +1146,11 @@ def overview(st, every=False):
     if mark[0] in ('conflict', 'noload', 'held') and \
             mark[1:2] == [st['tip']]:
         print(cut(f'HEAD HELD: code restack {why}'))
-    if tells_check(mark, st['tip']):
+    held = st['held'].split(' ', 1)
+    if held[0] == st['tip'] and held[1:]:
+        print(cut(f'HEAD HELD: {held[1]}'))
+    if mark[0] in ('checking', 'unchecked', 'kept') or \
+            mark[0] == 'reverted' and mark[1:2] == [st['tip']]:
         print(cut(f'RESTACK {mark[0].upper()}: {mark[2]}'))
     for c in sorted(st['chs'].values(), key=lambda c: c['ticket']):
         p = c['landed'].get('parked')
@@ -1167,7 +1165,8 @@ def overview(st, every=False):
     amark = st['amark'].split(' ', 2)
     if amark[0] == 'held' and amark[1:2] == [st['tip']]:
         print(cut(f'HEAD HELD: autoland {amark[2]}'))
-    if tells_check(amark, st['tip']):
+    if amark[0] in ('checking', 'unchecked', 'kept') or \
+            amark[0] == 'reverted' and amark[1:2] == [st['tip']]:
         print(cut(f'AUTOLAND {amark[0].upper()}: {amark[2]}'))
     if st['inbase']:
         print(cut(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
@@ -2195,6 +2194,12 @@ def caught_up_path(repo, head):
     return cache_path(repo, f'.restacked-{head}')
 
 
+def held_path(repo, head):
+    """The head tip a due catch-up left where it was, and why: apart
+    from the .restack- mark, which may still tell of a load check."""
+    return cache_path(repo, f'.held-{head}')
+
+
 def catch_up_due(repo, head):
     try:
         at = os.path.getmtime(caught_up_path(repo, head))
@@ -2286,8 +2291,8 @@ def restack(auto):
     if auto and catch_up and mb != tip:
         undone = read(caught_up_path(repo, head)) == f'undone {tip}'
         loses = not undone and catch_up_loses(hpath, base, mb, old, tip)
-        if loses and not tells_check(read(mark).split(' ', 2), old):
-            say(f'held {old} behind {base}: catching up would {loses}')
+        write(held_path(repo, head), f'{old} behind {base}: catching up '
+              f'would {loses}' if loses else '')
         catch_up = not undone and not loses
     behind = catch_up and mb != tip
     owed = orph or any(c['inbase'] or c.get('fold') for c in commits)

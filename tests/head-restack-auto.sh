@@ -94,6 +94,7 @@ git -C "$_r/.worktrees/abc-2-b" commit -q -m 'feat: b (ABC-2)'
 _c="$XDG_CACHE_HOME/head-status/app"
 _st="$_c/.restacked-abc-1-head"
 _m="$_c/.restack-abc-1-head"
+_held="$_c/.held-abc-1-head"
 export AMARK="$_c/.autoland-abc-1-head"
 auto() { (cd "$_h" && head-status restack --auto) > "$_t/out" 2> "$_t/err"; }
 tip() { git -C "$_h" rev-parse HEAD; }
@@ -330,15 +331,18 @@ hour_passes
 auto
 check 'an untracked file where base adds one: head held, the file kept' \
   'test "$(tip)" = "$_was" && test "$(cat "$_h/new.txt")" = mine &&
-   grep -q "^held $_was .*new.txt" "$_m" && ! stamped'
+   grep -q "^$_was .*new.txt" "$_held" && ! stamped'
 (cd "$_h" && head-status --view) > "$_t/ov" 2> /dev/null
 check 'the overview says so' 'grep -q "^HEAD HELD: .*new.txt" "$_t/ov"'
 echo new.txt >> "$_r/.git/info/exclude"
 echo "unchecked $_was restacked" > "$_m"
+rm "$_held"
 auto
-check 'an ignored one too; the mark of a failed check stays' \
+(cd "$_h" && head-status --view) > "$_t/ov" 2> /dev/null
+check 'an ignored one too; said beside a failed check, not instead' \
   'test "$(tip)" = "$_was" && test "$(cat "$_h/new.txt")" = mine &&
-   grep -q "^unchecked " "$_m"'
+   grep -q "^HEAD HELD: .*new.txt" "$_t/ov" &&
+   grep -q "^RESTACK UNCHECKED: " "$_t/ov"'
 commit w.txt w 'feat: w (ABC-2)'
 commit w.txt w2 'style: prettier (pre-push)'
 auto
@@ -353,10 +357,11 @@ _was="$(tip)"
 auto
 check 'an untracked file where base adds a directory holds it too' \
   'test "$(tip)" = "$_was" && test "$(cat "$_h/dir")" = mine &&
-   grep -q "^held $_was .*dir" "$_m"'
+   grep -q "^$_was .*dir" "$_held"'
 rm "$_h/dir"
 auto
-check 'the files gone, the next pass moves' 'on_tip && stamped'
+check 'the files gone, the next pass moves, no longer held' \
+  'on_tip && stamped && test ! -s "$_held"'
 checked
 
 git -C "$_h" checkout -q -b side
@@ -370,5 +375,5 @@ hour_passes
 auto
 check 'a merge commit on head: held, its own content kept' \
   'test "$(tip)" = "$_was" && test "$(cat "$_h/glue.txt")" = glue &&
-   grep -q "^held $_was .*merge commit" "$_m" && ! stamped'
+   grep -q "^$_was .*merge commit" "$_held" && ! stamped'
 exit $_fail
