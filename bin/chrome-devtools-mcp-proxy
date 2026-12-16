@@ -23,12 +23,19 @@ every Claude session. Speaks newline-delimited JSON-RPC on stdio.
   $LOCAL_CONFIG/chrome-mcp/<tmux session>/); the session's `pool`
   lease (stack or browser) going away (polled every 60 s); with no
   lease, CHROME_MCP_IDLE seconds (600) without a request.
+- Focus: Chrome stays behind the window in use. It starts with no
+  window (a startup window activates the app); each launch, the
+  server's own relaunches too, gets its first one over its
+  remote-debugging port, in the background. new_page defaults to
+  background. bringToFront (or background: false) raises it; so does
+  a page opening a tab itself (target=_blank). That first tab is
+  titled with the session: --window-name only names a startup
+  window, and stays for `pool`, which finds Chromes by it.
 - Login: with a `chrome-mcp-login` executable on PATH (the private
-  overlay ships one), Chrome also gets a remote-debugging port, and
-  each start launches it (a list_pages call of the proxy's own),
-  then runs `chrome-mcp-login WS_URL` in the session's cwd before
-  the client's request is forwarded, so the first browser call
-  lands logged in. The hook owns the credentials and prints none;
+  overlay ships one), each start launches Chrome (a list_pages
+  call of the proxy's own), then runs `chrome-mcp-login WS_URL` in
+  the session's cwd before the client's request is forwarded, so
+  the first browser call lands logged in. The hook owns the credentials and prints none;
   its output goes to stderr. Failure is logged, never fatal.
 
 Bump the pinned version:
@@ -39,6 +46,7 @@ Bump the pinned version:
 usage: chrome-devtools-mcp-proxy PROFILE_DIR LABEL [SERVER ARGS...]
 """
 
+import html
 import json
 import os
 import shutil
@@ -47,6 +55,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import quote
 
 VERSION = "1.12.0"
 
@@ -60,6 +69,24 @@ INIT_TIMEOUT = 60
 LOGIN_TIMEOUT = 60
 INIT_ID = "chrome-mcp-proxy:init"
 LAUNCH_ID = "chrome-mcp-proxy:launch"
+# argv: browser websocket URL, page URL. Opens it without activating Chrome.
+OPEN_WINDOW_JS = """
+const ws = new WebSocket(process.argv[1]);
+const die = (m) => { console.error(m); process.exit(1); };
+setTimeout(() => die("timeout"), 10000);
+ws.onerror = (e) => die(e.message || "websocket error");
+ws.onopen = () => ws.send(JSON.stringify({
+  id: 1,
+  method: "Target.createTarget",
+  params: { url: process.argv[2], background: true },
+}));
+ws.onmessage = (e) => {
+  const m = JSON.parse(e.data);
+  if (m.id !== 1) return;
+  if (m.error) die(m.error.message);
+  process.exit(0);
+};
+"""
 
 
 def log(msg):
@@ -77,10 +104,14 @@ class Proxy:
             "--userDataDir",
             profile,
             f"--chromeArg=--window-name=Claude · {label}",
+            "--chromeArg=--no-startup-window",
+            "--chromeArg=--remote-debugging-port=0",
             *args,
         ]
-        if self.login_hook:
-            self.server_cmd.append("--chromeArg=--remote-debugging-port=0")
+        self.first_tab = "data:text/html;charset=utf-8," + quote(
+            f"<title>Claude · {html.escape(label)}</title>"
+        )
+        self.port_file = os.path.join(profile, "DevToolsActivePort")
         self.out_lock = threading.Lock()
         self.life = threading.RLock()  # start/stop vs forwarding
         self.flight_lock = threading.Lock()
@@ -234,6 +265,10 @@ class Proxy:
 
     def spawn(self):
         self.seed()
+        try:
+            os.unlink(self.port_file)  # a copied seed's or a stopped Chrome's
+        except OSError:
+            pass
         self.proc = subprocess.Popen(
             [self.server_bin(), *self.server_cmd],
             stdin=subprocess.PIPE,
@@ -242,7 +277,38 @@ class Proxy:
             bufsize=1,
         )
         log(f"server started, pid {self.proc.pid}")
-        threading.Thread(target=self.read_server, args=(self.proc,), daemon=True).start()
+        for target in (self.read_server, self.open_windows):
+            threading.Thread(target=target, args=(self.proc,), daemon=True).start()
+
+    def ws_url(self):
+        """Browser websocket of the running Chrome, or None."""
+        try:
+            with open(self.port_file) as f:
+                port, path = f.read().split("\n")[:2]
+        except (OSError, ValueError):
+            return None
+        return f"ws://127.0.0.1:{port}{path}" if port and path else None
+
+    def open_windows(self, proc):
+        """Give every Chrome this server launches its first window."""
+        done = None
+        while proc.poll() is None:
+            ws = self.ws_url()
+            if ws and ws != done:
+                done = ws
+                try:
+                    r = subprocess.run(
+                        ["node", "-e", OPEN_WINDOW_JS, ws, self.first_tab],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    if r.returncode:
+                        log(f"opening Chrome's window: {r.stderr.strip()}")
+                except (OSError, subprocess.SubprocessError) as e:
+                    log(f"opening Chrome's window: {e}")
+            time.sleep(0.1)
 
     def call(self, msg, timeout):
         """Send the proxy's own request; its response, or None."""
@@ -275,11 +341,6 @@ class Proxy:
 
     def login(self):
         """Launch Chrome and run the login hook on it. Never raises."""
-        port_file = os.path.join(self.profile, "DevToolsActivePort")
-        try:
-            os.unlink(port_file)  # a copied seed's or a stopped Chrome's
-        except OSError:
-            pass
         launch = {
             "jsonrpc": "2.0",
             "id": LAUNCH_ID,
@@ -289,16 +350,10 @@ class Proxy:
         if self.call(launch, INIT_TIMEOUT) is None:
             log("login skipped: Chrome did not launch")
             return
-        ws = None
         for _ in range(100):
-            try:
-                with open(port_file) as f:
-                    port, path = f.read().split("\n")[:2]
-                if port and path:
-                    ws = f"ws://127.0.0.1:{port}{path}"
-                    break
-            except (OSError, ValueError):
-                pass
+            ws = self.ws_url()
+            if ws:
+                break
             time.sleep(0.1)
         if not ws:
             log("login skipped: no DevToolsActivePort")
@@ -464,6 +519,15 @@ class Proxy:
                 if self.running():
                     self.send_server(raw)
             return
+
+        if method == "tools/call":
+            params = msg.get("params") or {}
+            if params.get("name") == "new_page":
+                params["arguments"] = {
+                    "background": True,
+                    **(params.get("arguments") or {}),
+                }
+                raw = json.dumps(msg)
 
         with self.life:
             if not self.running():
