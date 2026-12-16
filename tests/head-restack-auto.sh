@@ -251,7 +251,7 @@ echo 'the last render' > "$_view"
 base_moves c.txt 10
 hour_passes
 child_moves 4
-HEAD_STATUS_RENDER_WAIT=0.01 sync
+(export HEAD_STATUS_RENDER_WAIT=0.01; sync)
 check 'sync, the render past its time: logged, the cache kept, no hook' \
   'grep -q "head-status sync: abc-1-head timed out$" "$_t/sync.log" &&
    test "$(cat "$_view")" = "the last render" &&
