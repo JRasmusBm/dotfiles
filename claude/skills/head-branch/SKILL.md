@@ -41,5 +41,5 @@ ships alone off base.
 
 - Every new `wt fix|feat|add` unit joins head.
 - In bulk, from `wls` refs: `wls repo:app -head:head | wd [un]parent`
-- From the child: `wt parent [off]` in its worktree, or `wt child [off]
+- From the child: `wt parent [off]` in its worktree
 - From head: `wt child [off] <slug>`
