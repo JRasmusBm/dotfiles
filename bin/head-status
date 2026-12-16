@@ -186,7 +186,12 @@ head.
                                  base it has used) and moves head onto
                                  its tip when only behind it; a
                                  conflict with no child to park waits
-                                 as long. Either way a
+                                 as long, an undone restack too, and
+                                 then for a base tip other than the one
+                                 it was undone from. Not moved (HEAD
+                                 HELD) while it would overwrite an
+                                 untracked file or lose a merge
+                                 commit's content. Either way a
                                  pre-push hook's fix commit folded
                                  into the commit before it
                                  (merge-tree; a conflict retried in a
@@ -294,9 +299,10 @@ board/PR state, what it does. -a adds the other children with a
 landing on head, the reason in brackets: working, moved (its tip
 moved since it landed), broken (pulled off, `heads broken`),
 conflict, live. Then, when there are any: HEAD HELD (a restack
-conflict no live child owns); RESTACK and AUTOLAND (the check after
-the move); OFF HEAD (parked children: since, why, told, moved); IN
-BASE, STILL
+conflict no live child owns, or a catch-up with base that would lose
+an untracked file or a merge commit's content); RESTACK and AUTOLAND
+(the check after the move); OFF HEAD (parked children: since, why,
+told, moved); IN BASE, STILL
 ON HEAD (commits base has, with the restack's state); HOOK FIXES ON
 HEAD; NOT PUSHED while origin's head is behind head's tip.
 
@@ -1117,6 +1123,13 @@ def listed(st, every=False):
                   key=lambda c: (GROUPS.index(c['group']), -(c['for'] or 0)))
 
 
+def tells_check(mark, tip):
+    """Whether a split .restack-/.autoland- mark says how the check
+    after head's last move goes or failed."""
+    return mark[0] in ('checking', 'unchecked', 'kept') or \
+        mark[0] == 'reverted' and mark[1:2] == [tip]
+
+
 def overview(st, every=False):
     ready, more = on_head_split(st)
     mv = moved_at(st)
@@ -1139,8 +1152,7 @@ def overview(st, every=False):
     if mark[0] in ('conflict', 'noload', 'held') and \
             mark[1:2] == [st['tip']]:
         print(cut(f'HEAD HELD: code restack {why}'))
-    if mark[0] in ('checking', 'unchecked', 'kept') or \
-            mark[0] == 'reverted' and mark[1:2] == [st['tip']]:
+    if tells_check(mark, st['tip']):
         print(cut(f'RESTACK {mark[0].upper()}: {mark[2]}'))
     for c in sorted(st['chs'].values(), key=lambda c: c['ticket']):
         p = c['landed'].get('parked')
@@ -1155,8 +1167,7 @@ def overview(st, every=False):
     amark = st['amark'].split(' ', 2)
     if amark[0] == 'held' and amark[1:2] == [st['tip']]:
         print(cut(f'HEAD HELD: autoland {amark[2]}'))
-    if amark[0] in ('checking', 'unchecked', 'kept') or \
-            amark[0] == 'reverted' and amark[1:2] == [st['tip']]:
+    if tells_check(amark, st['tip']):
         print(cut(f'AUTOLAND {amark[0].upper()}: {amark[2]}'))
     if st['inbase']:
         print(cut(f'IN BASE, STILL ON HEAD: {st["inbase"]} commits, code '
@@ -2178,8 +2189,9 @@ def orphans(root, repo, head, base, kids, hpath, commits):
 
 
 def caught_up_path(repo, head):
-    """Its mtime: when a restack last moved head onto base's tip, or
-    auto last tried to and hit a conflict it could not park."""
+    """Its mtime: when a restack last moved head onto base's tip, auto
+    last tried to and hit a conflict it could not park, or such a move
+    was undone. It holds that tip, `undone <tip>` after an undo."""
     return cache_path(repo, f'.restacked-{head}')
 
 
@@ -2191,6 +2203,29 @@ def catch_up_due(repo, head):
     return NOW - at >= RESTACK_EVERY
 
 
+def catch_up_loses(hpath, base, mb, old, tip):
+    """What moving head from mb, its merge-base, onto base's tip would
+    destroy, or '': a merge commit's own content (a replay skips
+    merges), or an untracked or ignored file where base adds one."""
+    merge = sh('git', '-C', hpath, 'log', '-1', '--merges',
+               '--format=%h "%s"', f'{base}..{old}').strip()
+    if merge:
+        return f'lose what merge commit {cut(merge, 60)} holds'
+    there = set()
+    for f in sh('git', '-C', hpath, 'diff', '--name-only', '-z',
+                '--no-renames', '--diff-filter=A', mb, tip).split('\0'):
+        if f and os.path.lexists(os.path.join(hpath, f)):
+            there.add(f)
+        while f := os.path.dirname(f):
+            p = os.path.join(hpath, f)
+            if os.path.islink(p) or os.path.isfile(p):
+                there.add(f)
+    mine = there and sh(
+        'git', '-C', hpath, 'ls-files', '-o', '-z', '--', *sorted(there),
+        env=dict(os.environ, GIT_LITERAL_PATHSPECS='1')).split('\0')[0]
+    return f'overwrite untracked {mine}' if mine else ''
+
+
 def fetch(root, base, wait=None):
     """Fetch base, wait seconds at most: why it failed, or ''."""
     remote, _, name = base.partition('/')
@@ -2200,12 +2235,12 @@ def fetch(root, base, wait=None):
     try:
         err = p.communicate(timeout=wait)[1]
     except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGTERM)
-        try:
-            p.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.communicate()
+        for sig in signal.SIGTERM, signal.SIGKILL:
+            with contextlib.suppress(PermissionError, ProcessLookupError):
+                os.killpg(p.pid, sig)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.communicate(timeout=5)
+                break
         return f'no answer in {wait:g}s'
     return (err.strip() or f'exit {p.returncode}') if p.returncode else ''
 
@@ -2239,14 +2274,22 @@ def restack(auto):
         if err and not auto:
             sys.exit(f'head-status restack: fetch {base} failed: {err}')
         if err:
-            print(f'head-status restack {head}: fetch {base} failed: '
-                  f'{err.splitlines()[-1]}', file=sys.stderr)
+            lns = err.splitlines()
+            ln = next((x for x in lns if x.startswith('fatal:')), lns[-1])
+            print(f'head-status restack {head}: fetch {base} failed: {ln}',
+                  file=sys.stderr)
     tip = sh('git', '-C', hpath, 'rev-parse', base).strip()
     commits = git_state(hpath, base, repo, head)
     orph, merged = orphans(root, repo, head, base, kids, hpath, commits)
     orph = {c['sha'] for c in orph}
-    behind = catch_up and sh('git', '-C', hpath, 'merge-base', base,
-                             old).strip() != tip
+    mb = sh('git', '-C', hpath, 'merge-base', base, old).strip()
+    if auto and catch_up and mb != tip:
+        undone = read(caught_up_path(repo, head)) == f'undone {tip}'
+        loses = not undone and catch_up_loses(hpath, base, mb, old, tip)
+        if loses and not tells_check(read(mark).split(' ', 2), old):
+            say(f'held {old} behind {base}: catching up would {loses}')
+        catch_up = not undone and not loses
+    behind = catch_up and mb != tip
     owed = orph or any(c['inbase'] or c.get('fold') for c in commits)
     if not owed and not behind:
         if owed_push(hpath, branch) and not busy(hpath):
@@ -2267,8 +2310,7 @@ def restack(auto):
         keep = [c for c in commits
                 if not c['inbase'] and c['sha'] not in orph]
         to_tip = behind or any(c['inbase'] for c in commits)
-        onto = tip if to_tip else \
-            sh('git', '-C', hpath, 'merge-base', base, old).strip()
+        onto = tip if to_tip else mb
         new, bad = replay(hpath, onto, keep, rerere=True)
         while bad and bad['ticket'] in merged:
             keep = [c for c in keep if c['sha'] != bad['sha']]
@@ -2285,7 +2327,7 @@ def restack(auto):
                    if t not in {p['ticket'] for p in parked.values()}]
         if bad:
             t = bad['ticket'] or 'a commit with no ticket'
-            if auto and not owed:
+            if auto and behind:
                 write(caught_up_path(repo, head), tip)
             return say(f'conflict {old} waits on {t} (conflict in '
                        f'{bad["short"]}), no live child of its ticket to '
@@ -2307,7 +2349,7 @@ def restack(auto):
         for c in dropped:
             sh('git', '-C', hpath, 'update-ref', f'{ns}/{c["sha"]}',
                c['sha'])
-        keep_before(repo, head, hpath, old, new)
+        keep_before(repo, head, hpath, old, new, tip if to_tip else '')
         note = move_head(hpath, branch, old, new, 'head-status restack')
         if note is not None and dropped:
             print(f'head-status restack {head}: dropped '
@@ -2903,13 +2945,15 @@ def before_path(repo, head):
     return cache_path(repo, f'.restack-before-{head}.json')
 
 
-def keep_before(repo, head, hpath, old, new):
+def keep_before(repo, head, hpath, old, new, tip):
     """Before a restack moves head old → new: old as
     refs/restack/<head>/before and the landings as they are, with both
-    tips, for undo_restack. The caller holds head's lock."""
+    tips and base's tip when it moves onto that, for undo_restack. The
+    caller holds head's lock."""
     sh('git', '-C', hpath, 'update-ref', f'refs/restack/{head}/before', old)
     write(before_path(repo, head), json.dumps(
-        {'before': old, 'new': new, 'landed': landings(repo, head)}))
+        {'before': old, 'new': new, 'base': tip,
+         'landed': landings(repo, head)}))
 
 
 def since_restack(hpath, branch, new):
@@ -2933,8 +2977,9 @@ def undo_restack(repo, head, hpath, branch, why, new=None, dry=False):
     head reset to refs/restack/<head>/before (compare-and-swap), pushed,
     its stack restarted (move_head), and .landed-<head>.json put back
     as it was then, so autoland lands again each child that landed
-    since. The caller holds head's lock. (state, what): state 'done',
-    'retry' (head busy or moved meanwhile) or 'refused'."""
+    since; the base tip it moved onto noted for auto (caught_up_path).
+    The caller holds head's lock. (state, what): state 'done', 'retry'
+    (head busy or moved meanwhile) or 'refused'."""
     try:
         snap = json.loads(read(before_path(repo, head)) or 'null') or {}
     except ValueError:
@@ -2967,6 +3012,8 @@ def undo_restack(repo, head, hpath, branch, why, new=None, dry=False):
         return 'retry', 'head moved meanwhile'
     write(cache_path(repo, f'.landed-{head}.json'),
           json.dumps(snap.get('landed') or {}))
+    if snap.get('base'):
+        write(caught_up_path(repo, head), f'undone {snap["base"]}')
     return 'done', (f'head reset {cur[:9]} → {before[:9]}, landings since '
                     f'then land again{note}')
 

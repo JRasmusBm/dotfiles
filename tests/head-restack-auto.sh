@@ -6,11 +6,14 @@
 # after head last moved there, a hand restack counting, a pass skipped
 # (a dirty head, a running load check) not. A fetch that fails or
 # hangs past HEAD_STATUS_FETCH_WAIT is logged and the pass goes on; a
-# conflict with no child to park waits as long as a move. In a whole
-# `head-status sync`, a catch-up that is due goes before autoland, so
-# a child with a new tip at every pass can't put it off. Temp repo
-# with a bare origin, HOME and LOCAL_CONFIG; wt-tell and gh faked, the
-# load check a trusted fake that answers clean, or hangs.
+# conflict with no child to park waits as long as a move. An undone
+# restack's base tip is not caught up onto again; an untracked file in
+# the way or a merge commit on head holds the catch-up, marked, while
+# drops and folds go on. In a whole `head-status sync`, a catch-up that
+# is due goes before autoland, so a child with a new tip at every pass
+# can't put it off. Temp repo with a bare origin, HOME and
+# LOCAL_CONFIG; wt-tell and gh faked, the load check a trusted fake
+# that answers clean, or hangs.
 
 set -u
 _root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,6 +34,14 @@ cat > "$FAKE/bin/slow-ssh" <<'EOF2'
 #!/bin/sh
 echo $$ > "$FAKE/ssh"
 exec sleep 30
+EOF2
+cat > "$FAKE/bin/left-ssh" <<'EOF2'
+#!/usr/bin/env python3
+# Fails at once, a process in its own session still holding stderr.
+import subprocess, sys
+subprocess.Popen(['sleep', '4'], stdout=subprocess.DEVNULL,
+                 start_new_session=True)
+sys.exit(1)
 EOF2
 cat > "$FAKE/bin/pack-once-checking" <<'EOF2'
 #!/bin/sh
@@ -99,6 +110,14 @@ base_moves() {  # file, line: a commit on origin's main, not fetched
 }
 hour_passes() { touch -t "$(date -v-61M +%Y%m%d%H%M)" "$_st" 2> /dev/null ||
   touch -d '61 minutes ago' "$_st"; }
+stamped() { test -n "$(find "$_st" -mmin -50)"; }  # since hour_passes
+nearly_due() { touch -t "$(date -v-55M +%Y%m%d%H%M)" "$_st" 2> /dev/null ||
+  touch -d '55 minutes ago' "$_st"; }
+commit() {  # file, line, subject: a commit made on head itself
+  echo "$2" > "$_h/$1"
+  git -C "$_h" add "$1"
+  git -C "$_h" commit -q -m "$3"
+}
 checked() {  # until the detached load check is done
   for _i in $(seq 50); do
     grep -qs '^checking' "$_m" "$AMARK" || break; sleep 0.2; done
@@ -169,14 +188,19 @@ _rc=$?
 check 'a failed fetch: one log line, exit 0, head left where it was' \
   'test $_rc = 0 && test "$(tip)" = "$_was" &&
    test "$(wc -l < "$_t/err" | tr -d " ")" = 1 &&
-   grep -q "^head-status restack abc-1-head: fetch origin/main failed: ." \
-     "$_t/err"'
+   grep -q "^head-status restack abc-1-head: fetch origin/main failed: \
+fatal: .*nowhere.git" "$_t/err"'
 git -C "$_r" remote set-url origin ssh://nowhere.invalid/app.git
 _at="$(date +%s)"
 GIT_SSH_COMMAND=slow-ssh HEAD_STATUS_FETCH_WAIT=1 auto
 check 'a fetch that hangs is stopped, its ssh too, and logged' \
   'test $(($(date +%s) - _at)) -lt 15 && test -s "$FAKE/ssh" &&
    ! kill -0 "$(cat "$FAKE/ssh")" 2> /dev/null &&
+   grep -q "fetch origin/main failed: no answer in 1s$" "$_t/err"'
+GIT_SSH_COMMAND=left-ssh HEAD_STATUS_FETCH_WAIT=1 auto
+_rc=$?
+check 'a fetch whose git is gone, its pipe held: logged, no traceback' \
+  'test $_rc = 0 && ! grep -q Traceback "$_t/err" &&
    grep -q "fetch origin/main failed: no answer in 1s$" "$_t/err"'
 git -C "$_r" fetch -q "$_o" main
 git -C "$_r" update-ref refs/remotes/origin/main FETCH_HEAD
@@ -224,9 +248,25 @@ check 'and the child'"'"'s tip lands once the catch-up'"'"'s check ends' \
   'test "$(cat "$_h/b.txt" "$_h/c.txt" | xargs)" = "3 9" && on_tip'
 checked
 git -C "$_r" config --unset remote.origin.uploadpack
-rm "$_c/.prs.json"  # sync's, else the next case has a PR list
+
+nearly_due
+commit o.txt o 'chore: no ticket'
+auto
+check 'an orphan dropped onto the merge-base does not use up the hour' \
+  '! test -f "$_h/o.txt" && ! stamped'
+checked
+commit y.txt y 'feat: y (ABC-2)'
+base_moves y.txt y
+git -C "$_r" fetch -q origin
+auto
+check 'an in-base commit dropped inside the hour: onto the tip, stamped' \
+  'on_tip && ! git -C "$_h" log --format=%s origin/main..HEAD |
+   grep -q "feat: y" && stamped'
+checked
+_clean="$(tip)"
 
 printf '#!/bin/sh\nexit 1\n' > "$FAKE/bin/gh"  # no PR list: no orphans
+rm "$_c/.prs.json"
 echo head > "$_h/z.txt"
 git -C "$_h" add z.txt
 git -C "$_h" commit -q -m 'feat: z (ABC-9)'
@@ -241,4 +281,94 @@ base_moves c.txt 8
 auto
 check 'and is tried again after the hour, not every minute' \
   'test "$(known)" = "$_ref"'
+
+commit w.txt w 'feat: w (ABC-9)'
+commit w.txt w2 'style: prettier (pre-push)'
+hook_fix() { git -C "$_h" log --format=%s origin/main..HEAD |
+  grep -q 'style: prettier'; }
+hour_passes
+auto
+check 'a catch-up that conflicts, a hook fix on head: marked, stamped' \
+  'hook_fix && grep -q "^conflict " "$_m" && stamped'
+auto
+check 'and the next pass folds the hook fix without the catch-up' \
+  '! hook_fix && ! on_tip && test "$(cat "$_h/w.txt")" = w2'
+checked
+
+git -C "$_h" reset -q --hard "$_clean"
+undo() { (cd "$_h" && head-status broken 'base is broken') \
+  > "$_t/out" 2> "$_t/err"; }
+hour_passes
+auto
+checked
+undo
+hour_passes
+auto
+check 'an undone catch-up is not redone onto the same base tip' \
+  'test "$(tip)" = "$_clean" && grep -q "^reverted $_clean " "$_m"'
+checked
+(cd "$_h" && head-status restack) > /dev/null 2>&1
+check 'by hand it is' 'on_tip'
+checked
+hour_passes
+base_moves c.txt 10
+git -C "$_r" fetch -q origin
+undo
+auto
+check 'an undo starts the hour again' 'test "$(tip)" = "$_clean"'
+checked
+hour_passes
+auto
+check 'then head catches up with the tip base moved to since' 'on_tip'
+checked
+
+_was="$(tip)"
+echo mine > "$_h/new.txt"
+echo mine > "$_h/dir"
+base_moves new.txt base
+hour_passes
+auto
+check 'an untracked file where base adds one: head held, the file kept' \
+  'test "$(tip)" = "$_was" && test "$(cat "$_h/new.txt")" = mine &&
+   grep -q "^held $_was .*new.txt" "$_m" && ! stamped'
+(cd "$_h" && head-status --view) > "$_t/ov" 2> /dev/null
+check 'the overview says so' 'grep -q "^HEAD HELD: .*new.txt" "$_t/ov"'
+echo new.txt >> "$_r/.git/info/exclude"
+echo "unchecked $_was restacked" > "$_m"
+auto
+check 'an ignored one too; the mark of a failed check stays' \
+  'test "$(tip)" = "$_was" && test "$(cat "$_h/new.txt")" = mine &&
+   grep -q "^unchecked " "$_m"'
+commit w.txt w 'feat: w (ABC-2)'
+commit w.txt w2 'style: prettier (pre-push)'
+auto
+check 'held, a hook fix is still folded, the hour not used up' \
+  '! hook_fix && ! on_tip && test "$(cat "$_h/new.txt")" = mine &&
+   ! stamped'
+checked
+rm "$_h/new.txt"
+mkdir "$_t/dev/dir"
+base_moves dir/x.txt base
+_was="$(tip)"
+auto
+check 'an untracked file where base adds a directory holds it too' \
+  'test "$(tip)" = "$_was" && test "$(cat "$_h/dir")" = mine &&
+   grep -q "^held $_was .*dir" "$_m"'
+rm "$_h/dir"
+auto
+check 'the files gone, the next pass moves' 'on_tip && stamped'
+checked
+
+git -C "$_h" checkout -q -b side
+commit s.txt s 'feat: s (ABC-2)'
+git -C "$_h" checkout -q feat/me/abc-1-head
+git -C "$_h" merge -q --no-ff --no-commit side > /dev/null 2>&1
+commit glue.txt glue 'Merge side (ABC-2)'
+_was="$(tip)"
+base_moves c.txt 11
+hour_passes
+auto
+check 'a merge commit on head: held, its own content kept' \
+  'test "$(tip)" = "$_was" && test "$(cat "$_h/glue.txt")" = glue &&
+   grep -q "^held $_was .*merge commit" "$_m" && ! stamped'
 exit $_fail
