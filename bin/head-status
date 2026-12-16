@@ -169,11 +169,21 @@ head.
                                  head at once and checks it after,
                                  parking the children whose commits
                                  conflict or add errors (Load check,
-                                 below). --auto (sync's): no fetch,
-                                 no wait, only when head has in-base
-                                 commits, orphans, hook fixes or an
-                                 owed push, onto the merge-base when
-                                 only orphans go. Either way a
+                                 below). --auto (sync's): no wait,
+                                 when head has in-base commits,
+                                 orphans, hook fixes or an owed push,
+                                 onto the merge-base when only orphans
+                                 go; and HEAD_STATUS_RESTACK_EVERY
+                                 seconds (3600) after head last moved
+                                 onto base's tip (by hand too), once
+                                 nobody is mid-change on head and no
+                                 load check runs, it fetches base
+                                 (HEAD_STATUS_FETCH_WAIT seconds at
+                                 most, 60; a failure is logged and the
+                                 base it has used) and moves head onto
+                                 its tip when only behind it; a
+                                 conflict with no child to park waits
+                                 as long. Either way a
                                  pre-push hook's fix commit folded
                                  into the commit before it
                                  (merge-tree; a conflict retried in a
@@ -330,6 +340,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -346,6 +357,8 @@ M, H, D = 60, 3600, 86400
 SAME = 0.4
 UP_WAIT = float(os.environ.get('HEAD_STATUS_UP_WAIT') or 90)
 UP_QUIET = float(os.environ.get('HEAD_STATUS_UP_QUIET') or 5)
+RESTACK_EVERY = float(os.environ.get('HEAD_STATUS_RESTACK_EVERY') or H)
+FETCH_WAIT = float(os.environ.get('HEAD_STATUS_FETCH_WAIT') or M)
 ROUNDS = 4
 TICKET = re.compile(r'\b[A-Z][A-Z0-9]*-[0-9]+\b')
 SCOPE = re.compile(r'^(?:\[[^\]]*\]\s*)?[a-z]+\(([^)]+)\)')
@@ -2158,13 +2171,46 @@ def orphans(root, repo, head, base, kids, hpath, commits):
     return orphans_of(bytk, children, allprs), merged
 
 
+def caught_up_path(repo, head):
+    """Its mtime: when a restack last moved head onto base's tip, or
+    auto last tried to and hit a conflict it could not park."""
+    return cache_path(repo, f'.restacked-{head}')
+
+
+def catch_up_due(repo, head):
+    try:
+        at = os.path.getmtime(caught_up_path(repo, head))
+    except OSError:
+        return True
+    return NOW - at >= RESTACK_EVERY
+
+
+def fetch(root, base, wait=None):
+    """Fetch base, wait seconds at most: why it failed, or ''."""
+    remote, _, name = base.partition('/')
+    p = subprocess.Popen(['git', '-C', root, 'fetch', '-q', remote, name],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                         text=True, start_new_session=wait is not None)
+    try:
+        err = p.communicate(timeout=wait)[1]
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGTERM)
+        try:
+            p.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.communicate()
+        return f'no answer in {wait:g}s'
+    return (err.strip() or f'exit {p.returncode}') if p.returncode else ''
+
+
 def restack(auto):
     """Fetch base, drop head's in-base commits and orphans, replay the
     rest onto base's tip, when nobody is mid-change on head, waiting
     for autoland's lock, then move head and check it after (detached
-    restack-check). auto (sync's): no fetch, no wait, only when
-    there is something to drop or fold,
-    and onto the merge-base when only orphans go. Writes the outcome
+    restack-check). auto (sync's): no wait, when there is something to
+    drop or fold, onto the merge-base when only orphans go; fetches and
+    moves a head only behind base once catch_up_due. Writes the outcome
     to the .restack-<head> mark the overview reads (by hand: printed
     too); a drop of orphans logs one line to stderr."""
     root, repo, head, base, kids = locate()
@@ -2180,21 +2226,23 @@ def restack(auto):
     old = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
     if not branch:
         return say('head\'s worktree is on no branch', False)
-    if not auto:
-        remote, _, name = base.partition('/')
-        p = subprocess.run(['git', '-C', root, 'fetch', '-q', remote, name],
-                           capture_output=True, text=True)
-        if p.returncode:
-            sys.exit(f'head-status restack: fetch {base} failed: '
-                     f'{p.stderr.strip()}')
+    catch_up = not auto or catch_up_due(repo, head) and not (
+        busy(hpath) or checking(repo, head))
+    if catch_up:
+        err = fetch(root, base, FETCH_WAIT if auto else None)
+        if err and not auto:
+            sys.exit(f'head-status restack: fetch {base} failed: {err}')
+        if err:
+            print(f'head-status restack {head}: fetch {base} failed: '
+                  f'{err.splitlines()[-1]}', file=sys.stderr)
     tip = sh('git', '-C', hpath, 'rev-parse', base).strip()
     commits = git_state(hpath, base, repo, head)
     orph, merged = orphans(root, repo, head, base, kids, hpath, commits)
     orph = {c['sha'] for c in orph}
-    behind = not auto and sh('git', '-C', hpath, 'merge-base', base,
+    behind = catch_up and sh('git', '-C', hpath, 'merge-base', base,
                              old).strip() != tip
-    if not orph and not behind and not any(c['inbase'] or c.get('fold')
-                                           for c in commits):
+    owed = orph or any(c['inbase'] or c.get('fold') for c in commits)
+    if not owed and not behind:
         if owed_push(hpath, branch) and not busy(hpath):
             with head_lock(repo, head, 0) as got:
                 if got and owed_push(hpath, branch):
@@ -2212,7 +2260,8 @@ def restack(auto):
             return say('head moved meanwhile; run it again', False)
         keep = [c for c in commits
                 if not c['inbase'] and c['sha'] not in orph]
-        onto = tip if behind or any(c['inbase'] for c in commits) else \
+        to_tip = behind or any(c['inbase'] for c in commits)
+        onto = tip if to_tip else \
             sh('git', '-C', hpath, 'merge-base', base, old).strip()
         new, bad = replay(hpath, onto, keep, rerere=True)
         while bad and bad['ticket'] in merged:
@@ -2230,6 +2279,8 @@ def restack(auto):
                    if t not in {p['ticket'] for p in parked.values()}]
         if bad:
             t = bad['ticket'] or 'a commit with no ticket'
+            if auto and not owed:
+                write(caught_up_path(repo, head), tip)
             return say(f'conflict {old} waits on {t} (conflict in '
                        f'{bad["short"]}), no live child of its ticket to '
                        'park')
@@ -2257,6 +2308,8 @@ def restack(auto):
                   f'{" ".join(c["short"] for c in dropped)} ({ns}/)',
                   file=sys.stderr)
         if note is not None:
+            if catch_up or to_tip:
+                write(caught_up_path(repo, head), tip)
             if parked:
                 park(root, repo, head, base, parked)
             n = sum(bool(c.get('fold')) for c in keep)

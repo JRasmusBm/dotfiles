@@ -36,6 +36,7 @@ trust-digest "$_r/.jrb/wt-hook" >> "$HOME/..dev.digests"
 printf '.jrb\n' >> "$_r/.git/info/exclude"
 export HEAD_STATUS_GATE_WAIT=1 HEAD_STATUS_CHECK_FG=1
 git -C "$_r" remote add origin git@github.com:me/app.git
+export GIT_SSH_COMMAND=false  # nothing fetches from there
 git -C "$_r" commit -q --allow-empty -m init
 git -C "$_r" update-ref refs/remotes/origin/main main
 git -C "$_r" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
@@ -437,7 +438,7 @@ git -C "$_r" commit -q --allow-empty -m 'chore: base moves on again'
 git -C "$_r" update-ref refs/remotes/origin/main main
 _old="$(git -C "$_h" rev-parse HEAD)"
 head-status restack --auto > "$_t/auto.out"
-check 'sync'"'"'s restack: head only behind base stays put, says nothing' \
+check 'sync'"'"'s restack: head only behind base, inside the hour, stays put' \
   'test "$(git -C "$_h" rev-parse HEAD)" = "$_old" &&
    test ! -s "$_t/auto.out"'
 git -C "$_r" commit -q --allow-empty -m 'chore: base moves, not fetched'
