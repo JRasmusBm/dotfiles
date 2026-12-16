@@ -4,14 +4,15 @@
 # --auto` keeps a head that is only behind base up to date: it fetches
 # base and moves head onto its tip HEAD_STATUS_RESTACK_EVERY seconds
 # after head last moved there, a hand restack counting, a pass skipped
-# (a dirty head, a running load check) not. A fetch that fails or
+# (a dirty head) not; a running load check holds no pass. A fetch that fails or
 # hangs past HEAD_STATUS_FETCH_WAIT is logged and the pass goes on; a
 # conflict with no child to park waits as long as a move. An undone
 # restack's base tip is not caught up onto again; an untracked file in
 # the way or a merge commit on head holds the catch-up, marked, while
 # drops and folds go on. In a whole `head-status sync`, a catch-up that
 # is due goes before autoland, so a child with a new tip at every pass
-# can't put it off. Temp repo with a bare origin, HOME and
+# can't put it off, and a render that runs out of time keeps the last
+# cache and stops neither. Temp repo with a bare origin, HOME and
 # LOCAL_CONFIG; wt-tell and gh faked, the load check a trusted fake
 # that answers clean, or hangs.
 
@@ -161,17 +162,18 @@ touch "$FAKE/hang"
 base_moves c.txt 4
 hour_passes
 auto
+for _i in $(seq 100); do test -f "$FAKE/running" && break; sleep 0.2; done
 base_moves c.txt 5
 hour_passes
 _was="$(tip)"
 auto
-check 'a running load check is waited for' \
-  'test "$(tip)" = "$_was" && ! on_tip && grep -q "^checking $_was " "$_m"'
+check 'a running load check is not waited for: the next pass moves' \
+  'test "$(tip)" != "$_was" && on_tip &&
+   grep -q "^checking $(tip) .*once the running one ends" "$_m"'
 rm "$FAKE/hang"
 checked
-auto
-check 'and once it ends the next pass moves' 'on_tip'
-checked
+check 'once it ends, head'"'"'s newest tip is checked next' \
+  'grep -q "; loads$" "$_m"'
 
 base_moves c.txt 6
 hour_passes
@@ -231,24 +233,36 @@ check 'sync, catch-up not due: the child'"'"'s new tip lands, its check hangs' \
 base_moves c.txt 9
 hour_passes
 child_moves 3
-_was="$(tip)"
 sync
-check 'sync, catch-up due, the check still running: head stays' \
-  'test "$(tip)" = "$_was"'
-rm "$FAKE/hang"
-checked
-touch "$FAKE/hang"
-sync
-check 'the first sync after the check catches up, a newer child tip or not' \
-  'on_tip'
-check_runs
-rm "$FAKE/hang"
-checked
-sync
-check 'and the child'"'"'s tip lands once the catch-up'"'"'s check ends' \
+check 'sync, catch-up due, the check still running: both move head' \
   'test "$(cat "$_h/b.txt" "$_h/c.txt" | xargs)" = "3 9" && on_tip'
+rm "$FAKE/hang"
 checked
 git -C "$_r" config --unset remote.origin.uploadpack
+
+cat > "$FAKE/bin/jrb-hook" <<EOF2
+#!/bin/sh
+test "\$2" != children || echo "\$3" >> "$FAKE/children"
+exec "$_bin/jrb-hook" "\$@"
+EOF2
+chmod +x "$FAKE/bin/jrb-hook"
+_view="$XDG_CACHE_HOME/head-status/app/abc-1-head"
+echo 'the last render' > "$_view"
+base_moves c.txt 10
+hour_passes
+child_moves 4
+(export HEAD_STATUS_RENDER_WAIT=0.01; sync)
+check 'sync, the render past its time: logged, the cache kept, no hook' \
+  'grep -q "head-status sync: abc-1-head timed out$" "$_t/sync.log" &&
+   test "$(cat "$_view")" = "the last render" &&
+   test ! -f "$FAKE/children"'
+check 'and head still catches up and lands' \
+  'test "$(cat "$_h/b.txt" "$_h/c.txt" | xargs)" = "4 10" && on_tip'
+checked
+sync
+check 'the next render in time: the cache written, the hook run' \
+  '! grep -q "the last render" "$_view" && test -s "$FAKE/children"'
+checked
 
 nearly_due
 commit o.txt o 'chore: no ticket'
