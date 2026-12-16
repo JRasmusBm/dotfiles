@@ -2,14 +2,13 @@
 """notif ls / notif wc — the notification inbox as rows, and counts of
 them, the way `wt ls` / `wt wc` show units. Read-only.
 
-  notif ls [FILTER...] [--tsv|--refs|--view]   one line per row,
-        pending (the inbox) then recent (cleared, newest 200), newest
-        first in each, grouped on a terminal, $HOME as ~, a long
-        message wrapped under the title (--view in a pipe: cut at
-        the width):
+  notif ls [-a] [FILTER...] [--tsv|--refs|--view]   one line per
+        pending row (the inbox), newest first, grouped on a terminal,
+        $HOME as ~, a long message wrapped under the title (--view in
+        a pipe: cut at the width):
           # PENDING (3)
             12m  github   x-10       CI red — build failed
-  notif wc [FILTER...] [--by DIMS] [--tsv]   counts only: per state
+  notif wc [-a] [FILTER...] [--by DIMS] [--tsv]   counts only: per state
         its total, per repo, and indented under it the other
         breakdowns:
           pending 31  (dotfiles 20, none 11)
@@ -18,6 +17,10 @@ them, the way `wt ls` / `wt wc` show units. Read-only.
         --by source,class,repo,board,day (default source,repo,board):
         which breakdowns; day is the arrival date, newest first.
         --tsv: state dim value count, one row per nonzero count.
+  -a (--all, or the filter `all`): recent rows too (cleared, newest
+        200), after the pending ones. A state filter (`recent`,
+        `state:`, `-pending`) or row ids piped in pick their rows
+        without it.
 
 A row is one inbox line (the badge and the picker count panes, which
 collapse a pane's rows into one). Rows: `notif`'s header; a line
@@ -26,7 +29,7 @@ that is no row is skipped and a pane `%N@default` is `%N`, as there.
 FILTER: a state (pending, recent), a class (env, blocked,
 slack, stray, fail, check, unset, stalled, step, fyi; any prefix, `unset`
 for none), `sticky`, a repo, a board section (exact, prefix or
-initials), a session (glob), `all`, or `dim:value` for `source:`
+initials), a session (glob), `all` (-a), or `dim:value` for `source:`
 (`s:` too, though `state` shares the letter: `s:p`), `class:`,
 `repo:` (`none`: no repo), `board:` (`none`: no board row), `state:`,
 `mode:` (sticky), `tm:` (a `wd tm` doc's reply rows; bare `tm`: any
@@ -367,7 +370,7 @@ def wrap(head, items):
     return lines + [cur]
 
 
-def counts(sel, tsv, dims):
+def counts(sel, tsv, dims, states):
     by = {st: {d: {} for d in dims} for st in STATES}
     for e in sel:
         for d in dims:
@@ -386,7 +389,7 @@ def counts(sel, tsv, dims):
                     print(f"{st}\t{d}\t{v}\t{c}")
         return
     w = len(str(len(sel)))
-    for st in STATES:
+    for st in states:
         n = sum(1 for e in sel if e["state"] == st)
         line = f"{st:<7} {n:>{w}}"
         if "repo" in dims and by[st]["repo"]:
@@ -422,6 +425,8 @@ def main(argv):
             continue
         rest.append(a)
         i += 1
+    every = any(a in ("-a", "--all", "all") for a in rest)
+    rest = [a for a in rest if a not in ("-a", "--all")]
     flags = {a for a in rest if a.startswith("--")}
     known = {"--wc", "--tsv", "--refs", "--view", "--help"}
     if flags - known or "--help" in flags or rest[:1] == ["help"]:
@@ -447,13 +452,19 @@ def main(argv):
     piped = lf.piped()
     es = rows()
     place(es)
-    sel = [e for e in lf.picked(es, piped, key) if keep(e, es, inc, xs)]
+    ids = {e["id"] for e in es}
+    every = every or any(f in STATES or f.startswith("state:")
+                         for f in inc + xs) \
+        or any(i in ids for _, i in piped or [])
+    sel = [e for e in lf.picked(es, piped, key) if keep(e, es, inc, xs)
+           and (every or e["state"] == "pending")]
     if "--refs" in flags or ("--tsv" not in flags and "--view" not in flags
                              and not sys.stdout.isatty()):
         lf.emit(sel, key)
         return 0
     if "--wc" in flags:
-        counts(sel, "--tsv" in flags, dims)
+        counts(sel, "--tsv" in flags, dims,
+               STATES if every else ["pending"])
     else:
         show(sel, "--tsv" in flags)
     return 0
