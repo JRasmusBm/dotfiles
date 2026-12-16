@@ -6,7 +6,9 @@
 # after head last moved there, a hand restack counting, a pass skipped
 # (a dirty head, a running load check) not. A fetch that fails or
 # hangs past HEAD_STATUS_FETCH_WAIT is logged and the pass goes on; a
-# conflict with no child to park waits as long as a move. Temp repo
+# conflict with no child to park waits as long as a move. In a whole
+# `head-status sync`, a catch-up that is due goes before autoland, so
+# a child with a new tip at every pass can't put it off. Temp repo
 # with a bare origin, HOME and LOCAL_CONFIG; wt-tell and gh faked, the
 # load check a trusted fake that answers clean, or hangs.
 
@@ -30,6 +32,15 @@ cat > "$FAKE/bin/slow-ssh" <<'EOF2'
 echo $$ > "$FAKE/ssh"
 exec sleep 30
 EOF2
+cat > "$FAKE/bin/pack-once-checking" <<'EOF2'
+#!/bin/sh
+# Serves a fetch once the check autoland started, if any, is running.
+for _i in $(seq 100); do
+  grep -q '^checking' "$AMARK" && ! test -f "$FAKE/running" || break
+  sleep 0.2
+done
+exec git upload-pack "$@"
+EOF2
 chmod +x "$FAKE/bin/"*
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
   GIT_CONFIG_VALUE_0=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t \
@@ -46,7 +57,9 @@ mkdir "$_r/.jrb"
 cat > "$_r/.jrb/wt-hook" <<'EOF2'
 #!/bin/sh
 test "$1" = head-check || exit 1
+touch "$FAKE/running"
 while test -f "$FAKE/hang"; do sleep 0.2; done
+rm "$FAKE/running"
 EOF2
 chmod +x "$_r/.jrb/wt-hook"
 trust-digest "$_r/.jrb/wt-hook" >> "$HOME/..dev.digests"
@@ -70,6 +83,7 @@ git -C "$_r/.worktrees/abc-2-b" commit -q -m 'feat: b (ABC-2)'
 _c="$XDG_CACHE_HOME/head-status/app"
 _st="$_c/.restacked-abc-1-head"
 _m="$_c/.restack-abc-1-head"
+export AMARK="$_c/.autoland-abc-1-head"
 auto() { (cd "$_h" && head-status restack --auto) > "$_t/out" 2> "$_t/err"; }
 tip() { git -C "$_h" rev-parse HEAD; }
 pushed() { git -C "$_o" rev-parse main; }
@@ -87,7 +101,7 @@ hour_passes() { touch -t "$(date -v-61M +%Y%m%d%H%M)" "$_st" 2> /dev/null ||
   touch -d '61 minutes ago' "$_st"; }
 checked() {  # until the detached load check is done
   for _i in $(seq 50); do
-    grep -q '^checking' "$_m" || break; sleep 0.2; done
+    grep -qs '^checking' "$_m" "$AMARK" || break; sleep 0.2; done
   sleep 0.3
 }
 
@@ -172,6 +186,45 @@ check 'a failed fetch still moves head onto the base it has' \
   'on_tip && grep -q "fetch origin/main failed" "$_t/err"'
 checked
 git -C "$_r" remote set-url origin "$_o"
+
+sync() { WT_SYNC_REPOS="$_r" head-status sync 2>> "$_t/sync.log"; }
+child_moves() {  # line: a new tip on the child's branch
+  echo "$1" > "$_r/.worktrees/abc-2-b/b.txt"
+  git -C "$_r/.worktrees/abc-2-b" commit -q -a -m "feat: b $1 (ABC-2)"
+}
+check_runs() {
+  for _i in $(seq 100); do
+    test -f "$FAKE/running" && break; sleep 0.2; done
+}
+git -C "$_r" config remote.origin.uploadpack pack-once-checking
+touch "$FAKE/hang"
+child_moves 2
+sync
+check_runs
+check 'sync, catch-up not due: the child'"'"'s new tip lands, its check hangs' \
+  'test "$(cat "$_h/b.txt")" = 2 && grep -q "^checking " "$AMARK"'
+base_moves c.txt 9
+hour_passes
+child_moves 3
+_was="$(tip)"
+sync
+check 'sync, catch-up due, the check still running: head stays' \
+  'test "$(tip)" = "$_was"'
+rm "$FAKE/hang"
+checked
+touch "$FAKE/hang"
+sync
+check 'the first sync after the check catches up, a newer child tip or not' \
+  'on_tip'
+check_runs
+rm "$FAKE/hang"
+checked
+sync
+check 'and the child'"'"'s tip lands once the catch-up'"'"'s check ends' \
+  'test "$(cat "$_h/b.txt" "$_h/c.txt" | xargs)" = "3 9" && on_tip'
+checked
+git -C "$_r" config --unset remote.origin.uploadpack
+rm "$_c/.prs.json"  # sync's, else the next case has a PR list
 
 printf '#!/bin/sh\nexit 1\n' > "$FAKE/bin/gh"  # no PR list: no orphans
 echo head > "$_h/z.txt"

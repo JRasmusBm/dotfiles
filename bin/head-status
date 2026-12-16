@@ -23,7 +23,10 @@ head.
                                  keeps the text in a pipe
   head-status sync               per head: write `--full all` to its
                                  M-w cache, run the children hook,
-                                 autoland, restack --auto (launchd
+                                 autoland, restack --auto, the restack
+                                 first when its hourly catch-up with
+                                 base is due: the check after a landing
+                                 would put it off (launchd
                                  com.jrasmusbm.head-status-sync, every
                                  minute)
   head-status autoland           land every live child whose branch
@@ -1361,7 +1364,10 @@ def sync_one(root, slug):
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status children: {slug}: hook failed',
               file=sys.stderr)
-    for step in (['autoland'], ['restack', '--auto']):
+    steps = [['autoland'], ['restack', '--auto']]
+    if catch_up_due(os.path.basename(root), slug):
+        steps.reverse()
+    for step in steps:
         p = subprocess.run([sys.executable, os.path.abspath(__file__),
                             *step],
                            cwd=os.path.join(root, '.worktrees', slug),
