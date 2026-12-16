@@ -10,7 +10,7 @@
 # overview's OFF HEAD line, back on head once its fix lands. Errors
 # nobody owns take autoland's landing back (noload); a check that fails
 # or hangs never moves head back (none, untrusted, no head-check), and
-# a hanging one holds only its own head's next landing.
+# a hanging one holds no landing (tests/head-check-queue.sh: the rest).
 # `head-status check` names the errors and the commits touching their
 # files; an orphan drop that conflicts in a child's commit takes that
 # child's branch. Nothing pings (notify).
@@ -295,9 +295,8 @@ check 'nobody is pinged for any of it, but the hook going untrusted' \
   '! grep -v "hook untrusted" "$FAKE/notify" 2>/dev/null | grep -q .'
 cp "$_t/hook" "$_hook"
 
-# Detached: head moves at once; a check that hangs holds only its own
-# head's next landing while sync lands a second repo's child, every
-# line stamped.
+# Detached: head moves at once; a check that hangs holds no landing,
+# of its head or a second repo's, every line stamped.
 _r2="$_t/app2"
 git init -q -b main "$_r2"
 echo one > "$_r2/a.txt"
@@ -340,8 +339,8 @@ check "the other repo's child lands meanwhile" \
   'test -f "$_r2/.worktrees/abc-50-head/x.txt"'
 child abc-4-gamma o.txt next 'feat(o): o next (ABC-4)'
 sync2
-check 'head moved at once; its next landing waits on the check' \
-  'test "$(git -C "$_h" log -1 --format=%s)" = "feat(o): o hangs (ABC-4)" &&
+check 'head moved at once; its next landing lands too, checked after' \
+  'test "$(git -C "$_h" log -1 --format=%s)" = "feat(o): o next (ABC-4)" &&
    (cd "$_h" && head-status --view) 2>/dev/null |
      grep -q "^AUTOLAND CHECKING: landed abc-4-gamma"'
 check 'every sync log line is stamped' \
@@ -356,9 +355,10 @@ for _i in $(seq 50); do
   (cd "$_h" && head-status --view) 2>/dev/null |
     grep -q "^AUTOLAND CHECKING" || break; sleep 0.2; done
 sync2
-check 'once the check answers, the next sync lands the next' \
-  'test "$(cat "$_h/o.txt")" = next && test -z "$(held)"'
-check 'the check ran once for all those passes' \
+check 'once the check answers, head'"'"'s newest tip is checked once' \
+  'test "$(cat "$_h/o.txt")" = next && test -z "$(held)" &&
+   test "$(grep -c " $(tip)$" "$FAKE/checks")" = 1'
+check 'the hanging check ran once for all those passes' \
   'test "$(grep -c " $_hang$" "$FAKE/checks")" = 1'
 check "the gate's log has the check's outcome, stamped" \
   'grep -qE "^[0-9-]{10} [0-9:]{8} abc-1-head [0-9a-f]{11}: clean$" \
