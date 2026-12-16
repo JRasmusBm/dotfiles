@@ -69,25 +69,42 @@ document.onkeydown=e=>{if(e.key==='Escape')close()};
 """
 
 
-URL = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)"
-                 r"|(https?://[^\s<>`]*[^\s<>`.,;:!?)*\"'])")
+PAREN = r"\([^\s<>`()]*\)"
+BARE_URL = (rf"https?://(?:[^\s<>`()]|{PAREN})*"
+            rf"(?:[^\s<>`().,;:!?*\"']|{PAREN})")
+MARK = re.compile(r"`([^`]+)`"
+                  rf"|\[([^\]]+)\]\((https?://(?:[^\s()]|{PAREN})+)\)"
+                  rf"|({BARE_URL})")
+
+
+def anchor(url, label=None):
+    href = html.escape(url)
+    return f'<a href="{href}">{html.escape(label) if label else href}</a>'
+
+
+def code(text):
+    """Literal, but a bare URL in it still opens."""
+    if "](" in text:
+        return f"<code>{html.escape(text)}</code>"
+    parts = re.split(f"({BARE_URL})", text)
+    return "<code>" + "".join(
+        anchor(p) if i % 2 else html.escape(p)
+        for i, p in enumerate(parts)) + "</code>"
 
 
 def inline(text):
-    """Links are set aside first: a URL's own `_` or `*` is no markup,
-    while code or bold around a link still applies."""
-    links = []
+    """Code and links are set aside first: their `*` is no markup,
+    while bold around them still applies."""
+    kept = []
 
     def keep(m):
-        href = html.escape(m.group(2) or m.group(3))
-        label = html.escape(m.group(1)) if m.group(1) else href
-        links.append(f'<a href="{href}">{label}</a>')
-        return f"\0{len(links) - 1}\0"
+        kept.append(code(m.group(1)) if m.group(1)
+                    else anchor(m.group(3) or m.group(4), m.group(2)))
+        return f"\0{len(kept) - 1}\0"
 
-    out = html.escape(URL.sub(keep, text.replace("\0", "")))
-    out = re.sub(r"`([^`]+)`", r"<code>\1</code>", out)
+    out = html.escape(MARK.sub(keep, text.replace("\0", "")))
     out = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", out)
-    return re.sub(r"\0(\d+)\0", lambda m: links[int(m.group(1))], out)
+    return re.sub(r"\0(\d+)\0", lambda m: kept[int(m.group(1))], out)
 
 
 def image(base, alt, src):
@@ -149,7 +166,7 @@ def render(md, base):
         if not line.strip():
             continue
         if line.startswith(">"):
-            text = inline(line[1:].strip())
+            text = render_line(line[1:].strip(), base)
             if body and body[-1].startswith("<blockquote>") and not was_gap:
                 body[-1] = body[-1][:-13] + "<br>" + text + "</blockquote>"
             else:

@@ -1044,21 +1044,29 @@ _require_on_head() {
 # An agent parks for my review only once the doc M-w opens says what I
 # am to judge and what was asked (flow skill, The doc): `## Your
 # review` its first section, with a list item, and `## Asked` with a
-# quote. By hand it parks as is.
+# quote, neither the template's `<...>`. By hand it parks as is.
 _require_review_ask() {
   test -n "${CLAUDECODE:-}" || return 0
   _ad="$(_wt_doc_path)"
-  _aw="$(awk '
-    /^## / { s = $0; if (!n++) first = s }
-    s ~ /^## Your review *$/ && /^ *([-*]|[0-9]+\.) +[^ ]/ { r = 1 }
-    s ~ /^## Asked *$/ && /^> *[^ ]/ { q = 1 }
+  _aw="a doc"
+  test ! -f "$_ad" || _aw="$(LC_ALL=C awk '
+    function filled(s) {
+      sub(/^[ \t]*(>|[-*]|[0-9]+[.)])[ \t]*/, "", s)
+      sub(/^\[[ x]\][ \t]*/, "", s)
+      return s != "" && s !~ /^<.*>$/
+    }
+    { sub(/[ \t\r]+$/, "") }
+    /^## / { s = tolower($0); sub(/ *:$/, "", s); if (!n++) first = s }
+    s == "## your review" && /^[ \t]*([-*]|[0-9]+[.)])[ \t]/ &&
+      filled($0) { r = 1 }
+    s == "## asked" && /^>/ && filled($0) { q = 1 }
     END {
-      if (first !~ /^## Your review *$/ || !r)
+      if (first != "## your review" || !r)
         m = "`## Your review` as its first section, listing what he judges"
       if (!q) m = m (m ? "; " : "") \
         "`## Asked`, the request quoted (`> `) in the asker\047s words"
       print m
-    }' "$_ad" 2>/dev/null)" || _aw="a doc"
+    }' "$_ad")" || _aw="to be readable"
   test -n "$_aw" || return 0
   echo "wt: not parked: $_ad needs $_aw (flow skill, The doc)," \
     "then wt rd." >&2

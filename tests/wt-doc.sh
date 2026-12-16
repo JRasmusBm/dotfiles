@@ -124,6 +124,19 @@ check "links: code and bold around one still apply" \
   'grep -qF "<code><a href=\"https://x.test/a\">https://x.test/a</a></code>, <strong><a href=\"https://x.test/b\">https://x.test/b</a></strong>" \
      "$_w2/.jrb/doc.html"'
 
+printf '# ABC-2: page\n> a ![s](a.png)\n\n> b <i>\n\n`[n](https://x.test)` [w](https://x.test/F_(b)) (https://x.test/G_(c)).\n\n[<b>](https://x.test/"q)\n' \
+  > "$_w2/.jrb/doc.md"
+doc-page "$_w2/.jrb/doc.md" >/dev/null
+check "quote: an image shows, a gap splits, markup is escaped" \
+  'grep -q "<blockquote>a <figure><img" "$_w2/.jrb/doc.html" &&
+   grep -qF "<blockquote>b &lt;i&gt;</blockquote>" "$_w2/.jrb/doc.html"'
+check "links: literal in code, balanced parentheses kept" \
+  'grep -qF "<code>[n](https://x.test)</code> <a href=\"https://x.test/F_(b)\">w</a> (<a href=\"https://x.test/G_(c)\">https://x.test/G_(c)</a>)." \
+     "$_w2/.jrb/doc.html"'
+check "links: label and address escaped" \
+  'grep -qF "<a href=\"https://x.test/&quot;q\">&lt;b&gt;</a>" \
+     "$_w2/.jrb/doc.html"'
+
 # A head: the cached `head-status --full all` with its mtime, then the
 # head's doc, with `*` matching whole ticket IDs.
 export XDG_CACHE_HOME="$_t/cache"
