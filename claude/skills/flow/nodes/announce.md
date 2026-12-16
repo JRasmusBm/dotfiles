@@ -1,20 +1,22 @@
-# Needs announcement
+# To announce
 
-The draft is ready before `wt ra`, so `wd tm` opens at once: Rasmus
-sends it, never me. Answer these, write the draft, or a no-post
-verdict, to `$LOCAL_CONFIG/announce/<tmux session>.md` (`wt ra` names
-it), then `wt ra` if not parked there yet, and end the turn.
+This is the part where we communicate the changes we've made. General flow is:
 
-- Is it still unsettled? Did Rasmus move the ticket on himself, e.g.
-  to Done (he decided it needed no post; an agent's `wt done` doesn't
-  mean that), or has somebody announced it already, in the channel or
-  from a related ticket?
+- The agent creates one or more drafts and writes them to `$LOCAL_CONFIG/announce/<tmux session>.md`.
+- Rasmus signs off on the draft or sends it himself.
+
+In some special cases Rasmus might authorize you to communicate without seeing
+the draft first, in those cases be extra careful to be correct in what you're
+saying. Read the room, insensitive, untimely or incorrect communication is
+harmful.
+
+## Questions to ask yourself
+
 - Is the change in a shared repository where communication even
-  makes sense?
-- Has it reached the people it's for? An internal fix is for the
-  team, so it has. A customer feature still hidden from customers by a
-  release flag, an experiment, a pending run or a missing entry point
-  hasn't, even if staff can see it.
+  makes sense? Otherwise skip this step.
+- Is it already settled? Did Rasmus move the ticket on himself, e.g.
+  to Done or has somebody announced it already, in the channel or
+  from a related ticket? Skip this step.
 - Is it a game-changer for customers/staff, and which channel does
   that make it?
 - Who reads it: customers or the team? Is it sensitive enough to
@@ -30,6 +32,9 @@ it), then `wt ra` if not parked there yet, and end the turn.
 - Check the date: is it still worth sending, or would it come across
   as old news?
 - Does it require numbers? (For example improved error percentages)
+
+
+## Draft file format
 
 The draft file, nothing else in it:
 
