@@ -126,7 +126,8 @@ head.
                                  adds errors nobody owns (Load check,
                                  below): head
                                  reset to refs/restack/<head>/before,
-                                 pushed, its stack restarted, and
+                                 pushed (its stack as a restack
+                                 leaves it), and
                                  .landed-<head>.json put back as it
                                  was then, so autoland lands again
                                  each child that landed since. Refused
@@ -150,9 +151,9 @@ head.
                                  whose reverse conflicts stays as is).
                                  A way that removes a declaration
                                  something still uses is skipped. Head
-                                 moved, pushed and its stack restarted,
-                                 as a restack does; with a stack
-                                 running, its logs once up are read:
+                                 moved, pushed and its stack restarted;
+                                 with a stack running, its logs once up
+                                 are read:
                                  new errors at its lines revert those
                                  next (up to 4 rounds), others move
                                  head back (HEAD_STATUS_UP_WAIT, 90s;
@@ -227,9 +228,15 @@ head.
                                  gets one more, the fix folded into
                                  head's tip; a failed push is retried
                                  every minute, NOT PUSHED until it goes
-                                 through), and `dev restart` its
-                                 running stack. Every move keeps the
-                                 old tip as refs/restack/<head>/before
+                                 through). Its running stack stays up,
+                                 the watchers reload it; `dev restart`
+                                 when the move changes what they can't
+                                 (dependencies, env or tool config), a
+                                 process of it died, or an earlier
+                                 restart never took. The sync log and
+                                 the overview say which. Every move
+                                 keeps the old tip as
+                                 refs/restack/<head>/before
                                  and .landed-<head>.json as it was in
                                  .restack-before-<head>.json, for an
                                  undo; dropped orphans stay reachable
@@ -323,23 +330,23 @@ Selectors, comma-joined or as separate args, mean "any of":
   touches:<file>   children with a head commit touching a path that
                    contains <file>
 
-Overview: a header with when autoland or restack last moved head
-(its branch reflog), how many children are ready to try and how many
-more are on head, then how many of my worktrees in the repo are not
-on head (neither the head nor a landed child) with the `wls` filter
-that lists them. Then one line per child ready to try: its current
-tip landed, its agent not working, not live yet (no merged PR, not
-PROD REVIEW or TO ANNOUNCE): ticket, PR, time since it moved, its
-board/PR state, what it does. -a adds the other children with a
-landing on head, the reason in brackets: working, moved (its tip
-moved since it landed), broken (pulled off, `heads broken`),
-conflict, live. Then, when there are any: HEAD HELD (a restack
-conflict no live child owns, or a catch-up with base that would lose
-an untracked file or a merge commit's content); RESTACK and AUTOLAND
-(the check after the move); OFF HEAD (parked children: since, why,
-told, moved); IN BASE, STILL
-ON HEAD (commits base has, with the restack's state); HOOK FIXES ON
-HEAD; NOT PUSHED while origin's head is behind head's tip.
+Overview: a header with when autoland or restack last moved head (its
+branch reflog) and whether that restarted its stack, how many children
+are ready to try and how many more are on head, then how many of my
+worktrees in the repo are not on head (neither the head nor a landed
+child) with the `wls` filter that lists them. Then one line per child
+ready to try: its current tip landed, its agent not working, not live
+yet (no merged PR, not PROD REVIEW or TO ANNOUNCE): ticket, PR, time
+since it moved, its board/PR state, what it does. -a adds the other
+children with a landing on head, the reason in brackets: working,
+moved (its tip moved since it landed), broken (pulled off, `heads
+broken`), conflict, live. Then, when there are any: HEAD HELD (a
+restack conflict no live child owns, or a catch-up with base that
+would lose an untracked file or a merge commit's content); RESTACK and
+AUTOLAND (the check after the move); OFF HEAD (parked children: since,
+why, told, moved); IN BASE, STILL ON HEAD (commits base has, with the
+restack's state); HOOK FIXES ON HEAD; NOT PUSHED while origin's head
+is behind head's tip.
 
 Sources, read only: $LOCAL_CONFIG/worktrees/<repo>.head (the repo's
 one head) and <repo>.children (its children, one slug each), the
@@ -401,6 +408,18 @@ M, H, D = 60, 3600, 86400
 SAME = 0.4
 UP_WAIT = float(os.environ.get('HEAD_STATUS_UP_WAIT') or 90)
 UP_QUIET = float(os.environ.get('HEAD_STATUS_UP_QUIET') or 5)
+# Under load a pane's shell takes a while to start its command.
+YOUNG = 30
+# Read once, at start: no watcher reloads them, except RELOADS.
+RESTARTS = re.compile(
+    r'(^|/)(package\.json|yarn\.lock|package-lock\.json|pnpm-[^/]+\.yaml'
+    r'|bun\.lockb?|\.yarnrc(\.yml)?|\.npmrc|\.nvmrc|\.node-version'
+    r'|\.tool-versions|\.env[^/]*|tsconfig[^/]*\.json'
+    r'|[^/]+\.config\.[cm]?[jt]s|\.yarn/.+'
+    r'|\.storybook/((main|manager)\.[^/]+|[^/]+\.html))$')
+RELOADS = re.compile(
+    r'(^|/)(\.env\.example|(vite|vitest|jest|eslint|prettier|playwright'
+    r'|cypress)\.config\.[^/]+)$')
 RESTACK_EVERY = float(os.environ.get('HEAD_STATUS_RESTACK_EVERY') or H)
 FETCH_WAIT = float(os.environ.get('HEAD_STATUS_FETCH_WAIT') or M)
 RENDER_WAIT = float(os.environ.get('HEAD_STATUS_RENDER_WAIT') or 50)
@@ -1189,6 +1208,9 @@ def overview(st, every=False):
     print(cut(f'{st["head"]}: {when}; {len(ready)} ready to try, '
               f'{len(more)} more on head'
               + ('' if every or not more else ' (-a)')))
+    stack = stack_state(st['hpath'])
+    if stack.get('tip') == st['tip']:
+        print(cut(f'last move: {stack["did"]}'))
     if st['off'] is not None:
         out = f', {st["optout"]} opted out' if st.get('optout') else ''
         print(cut(f'{st["off"]} of my {st["repo"]} worktrees not on head'
@@ -2350,14 +2372,74 @@ def conflict(args):
         sys.exit(1)
 
 
-def dev_session(hpath):
+def dev_panes(hpath):
+    """[(session, tag, its shell's pid)] of head's running stack."""
+    out = []
     for ln in sh('tmux', 'list-panes', '-a', '-F',
                  '#{session_name}\t#{@dev}\t#{pane_current_path}'
-                 ).splitlines():
-        s, tag, cwd = (ln.split('\t') + ['', ''])[:3]
+                 '\t#{pane_pid}').splitlines():
+        s, tag, cwd, pid = (ln.split('\t') + ['', '', ''])[:4]
         if tag and (cwd + '/').startswith(hpath.rstrip('/') + '/'):
-            return s
-    return None
+            out.append((s, tag, pid))
+    return [p for p in out if p[0] == out[0][0]]
+
+
+def dev_session(hpath):
+    return next((s for s, _, _ in dev_panes(hpath)), None)
+
+
+def started(panes):
+    """{tag: when its command started, None when it died}; a pane ps
+    does not know, or too new to tell (YOUNG), is left out."""
+    ages, kids = {}, {}
+    for ln in sh('ps', '-axo', 'pid=,ppid=,etime=').splitlines():
+        pid, ppid, age = ln.split()
+        days, _, hms = age.rpartition('-')
+        h, m, sec = (['0', '0'] + hms.split(':'))[-3:]
+        n = ((int(days or 0) * 24 + int(h)) * 60 + int(m)) * 60 + int(sec)
+        ages[pid] = n
+        kids.setdefault(ppid, []).append(n)
+    out = {}
+    for _, tag, pid in panes:
+        if pid in kids:
+            out[tag] = time.time() - max(kids[pid])
+        elif ages.get(pid, 0) >= YOUNG:
+            out[tag] = None
+    return out
+
+
+def stack_path(hpath):
+    return os.path.join(sh('git', '-C', hpath, 'rev-parse',
+                           '--absolute-git-dir').strip(), 'head-stack.json')
+
+
+def stack_state(hpath):
+    """What head's last move did to its stack: {tip, did, at, logs:
+    {tag: [its log's size then, log_start then]} of a stack it kept
+    running, owed: {at, why} of the last restart asked for}."""
+    try:
+        return json.loads(read(stack_path(hpath)) or '{}')
+    except ValueError:
+        return {}
+
+
+def restart_why(hpath, panes, old, new, was):
+    """Why moving head old → new must restart its stack, '' when its
+    watchers pick the change up: a file they don't reload (RESTARTS), a
+    dead process, or an earlier restart that never took."""
+    files = [f for f in sh('git', '-C', hpath, 'diff', '--name-only',
+                           '--no-renames', old, new).splitlines()
+             if RESTARTS.search(f) and not RELOADS.search(f)]
+    if files:
+        return files[0] + (f' +{len(files) - 1}' if files[1:] else '')
+    since = started(panes)
+    dead = [t for t, at in since.items() if at is None]
+    if dead:
+        return f'{" ".join(dead)} died'
+    owed = was.get('owed')
+    if owed and any(at < owed['at'] for at in since.values()):
+        return owed['why']
+    return ''
 
 
 def orphans(root, repo, head, base, kids, hpath, commits):
@@ -2550,9 +2632,11 @@ def restack(auto):
                c['sha'])
         keep_before(repo, head, hpath, old, new, tip if to_tip else '')
         note = move_head(hpath, branch, old, new, 'head-status restack')
-        if note is not None and dropped:
-            print(f'head-status restack {head}: dropped '
-                  f'{" ".join(c["short"] for c in dropped)} ({ns}/)',
+        if note is not None:
+            print(f'head-status restack {head}: '
+                  + (f'dropped {" ".join(c["short"] for c in dropped)} '
+                     f'({ns}/)' if dropped else
+                     f'moved {old[:9]} → {new[:9]}') + note,
                   file=sys.stderr)
         if note is not None:
             write(held_path(repo, head), '')
@@ -2639,22 +2723,48 @@ def flock_at(fn, wait):
 
 def move_head(hpath, branch, old, new, why, wait=False):
     """Move head old → new (compare-and-swap), reset its worktree, push
-    with lease if it has an upstream, restart a running stack (wait:
-    until `dev restart` returns, at most UP_WAIT seconds). Returns a
-    note of what followed, or None when head moved meanwhile."""
+    with lease if it has an upstream, and restart a running stack when
+    the change needs it (restart_why) or with wait, then until `dev
+    restart` returns, at most UP_WAIT seconds. Returns a note of what
+    followed, or None when head moved meanwhile."""
+    logs = {}
+    if dev_panes(hpath):
+        was = log_starts(hpath)
+        for tag, cwd, fn in stack_logs(hpath):
+            logs[tag] = [size(fn), log_start(hpath, tag, cwd, fn,
+                                             was.get(tag))]
     if subprocess.run(['git', '-C', hpath, 'update-ref', '-m', why,
                        f'refs/heads/{branch}', new, old]).returncode:
         return None
     sh('git', '-C', hpath, 'reset', '-q', '--hard', new)
+    panes, now, was = dev_panes(hpath), time.time(), stack_state(hpath)
+    need, owed = '', was.get('owed')
+    if panes:
+        s = panes[0][0]
+        need = 'to read its logs' if wait else \
+            restart_why(hpath, panes, old, new, was)
+        did = f'restarting {s}\'s stack ({need})' if need else \
+            f'{s}\'s stack kept running'
+        if need:
+            owed, logs = {'at': now, 'why': need}, {}
+    elif owed and now - owed['at'] < UP_WAIT:
+        did = 'its stack still restarting'
+    else:
+        did = ''
+    state = {'tip': new, 'did': did, 'at': now, 'logs': logs, 'owed': owed}
+    if did:
+        write(stack_path(hpath), json.dumps(state))
     note = ''
     if sh('git', '-C', hpath, 'rev-parse', '-q', '--verify',
           f'refs/remotes/origin/{branch}').strip():
         note += push(hpath, branch)
-    s = dev_session(hpath)
-    if s:
-        gd = sh('git', '-C', hpath, 'rev-parse',
-                '--absolute-git-dir').strip()
-        with open(os.path.join(gd, 'head-restack-dev.log'), 'w') as log:
+    if not did:
+        return note
+    state['tip'] = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
+    write(stack_path(hpath), json.dumps(state))
+    if need and dev_session(hpath):
+        with open(os.path.join(os.path.dirname(stack_path(hpath)),
+                               'head-restack-dev.log'), 'w') as log:
             p = subprocess.Popen(['dev', 'restart'], cwd=hpath,
                                  env=dict(os.environ, DEV_SESSION=s),
                                  stdout=log, stderr=log,
@@ -2665,8 +2775,7 @@ def move_head(hpath, branch, old, new, why, wait=False):
                     p.wait(UP_WAIT)
                 except subprocess.TimeoutExpired:
                     pass
-        note += f', restarting {s}\'s stack'
-    return note
+    return f'{note}, {did}'
 
 
 # --- load gate --------------------------------------------------------
@@ -3158,7 +3267,7 @@ def since_restack(hpath, branch, new):
 def undo_restack(repo, head, hpath, branch, why, new=None, dry=False):
     """Undo head's last restack (the one that made new, when given):
     head reset to refs/restack/<head>/before (compare-and-swap), pushed,
-    its stack restarted (move_head), and .landed-<head>.json put back
+    its stack as move_head leaves it, and .landed-<head>.json put back
     as it was then, so autoland lands again each child that landed
     since; the base tip it moved onto noted for auto (caught_up_path).
     The caller holds head's lock. (state, what): state 'done', 'retry'
@@ -3715,6 +3824,7 @@ STOP = set('the and for with not but are was its has have this that from '
            'into when what does doesnt dont cant any all now error '
            'errors broken broke head page shows'.split())
 TAIL = 256 * 1024
+WHOLE = 64 * TAIL
 
 
 def scan(hpath, base):
@@ -3838,16 +3948,43 @@ def stack_logs(hpath):
     return out
 
 
-def tail(fn):
+def size(fn):
+    try:
+        return os.path.getsize(fn)
+    except OSError:
+        return 0
+
+
+def log_starts(hpath):
+    """stack_state's logs, for the processes still running since."""
+    was = stack_state(hpath)
+    since = started(dev_panes(hpath)) if was.get('logs') else {}
+    return {tag: x for tag, x in (was.get('logs') or {}).items()
+            if (since.get(tag) or 0) < was['at']}
+
+
+def log_start(hpath, tag, cwd, fn, was):
+    """Where a log says how its process is now: from its size at head's
+    last move if it logged errors since, else from where that was
+    before (a move that reloads nothing clears no error)."""
+    at, start = was or (0, 0)
+    if size(fn) < at:
+        return 0
+    return at if at > start and log_errors(tail(fn, at), hpath, cwd, tag) \
+        else start
+
+
+def tail(fn, start=0, most=TAIL):
+    """The last `most` bytes of a log, from byte start on."""
     try:
         with open(fn, 'rb') as fh:
             fh.seek(0, 2)
             n = fh.tell()
-            fh.seek(max(0, n - TAIL))
+            fh.seek(max(start, n - most))
             text = fh.read().decode('utf-8', 'replace')
     except OSError:
         return ''
-    return text.split('\n', 1)[1] if n > TAIL else text
+    return text.split('\n', 1)[1] if n - most > start else text
 
 
 def repo_file(p, hpath, cwd):
@@ -4460,16 +4597,17 @@ def broken(args):
     text = ' '.join(args[1:]).strip()
     logs = st['logs']
     last = st['moves'][0]['at'] if st['moves'] else 0
-    errs = dedupe([e for tag, cwd, log in logs
-                   for e in log_errors(tail(log), st['hpath'], cwd, tag,
-                                       last)])
+    was = log_starts(st['hpath'])
+    errs = dedupe([e for tag, cwd, log in logs for e in log_errors(
+        tail(log, log_start(st['hpath'], tag, cwd, log, was.get(tag))),
+        st['hpath'], cwd, tag, 0 if tag in was else last)])
     ranked, _ = suspects(st, errs, '')
     files = list(dict.fromkeys(f for e in errs for f in e['files']))
     spots = list(dict.fromkeys((e['file'], e['line']) for e in errs
                                if e['file']))
     names = {e['name'] for e in errs if e['name']} | {
         x for c in st['commits'] for ln in c['minus'] for x, _ in decls(ln)}
-    more = dict(files=files, spots=spots, names=names, errs=errs)
+    more = dict(files=files, spots=spots, names=names)
     t = pick(st, sel)
     s = next((x for x in ranked if x['ticket'] == t), None)
     why = text or (s and s['how'] in ('blame', 'name') and s['why']) \
@@ -4478,6 +4616,8 @@ def broken(args):
     if dry:
         print(f'would pull {t} off head: {why}')
         return
+    more['errs'] = [e for tag, cwd, log in logs for e in log_errors(
+        tail(log, most=WHOLE), st['hpath'], cwd, tag)]
     pull_off(st, t, why, s['clash'] if s else '',
              s['commit'] if s else '', **more)
 

@@ -262,11 +262,13 @@ for _x in $(grep "^## " "$_t/all" | cut -d" " -f2); do
 done
 check '* on an overview ID lands on its card' 'test "$_jump" = ok'
 
-printf '#!/bin/sh\nprintf "s1\\tbe\\t%%s\\n" "%s"\n' "$_h" \
+printf '#!/bin/sh\nprintf "s1\\tbe\\t%%s\\t100\\n" "%s"\n' "$_h" \
   > "$FAKE/bin/tmux"
 printf '#!/bin/sh\necho "$DEV_SESSION $*" >> "$FAKE/dev"\n' \
   > "$FAKE/bin/dev"
-chmod +x "$FAKE/bin/tmux" "$FAKE/bin/dev"
+printf '#!/bin/sh\ncat "$FAKE/ps"\n' > "$FAKE/bin/ps"
+chmod +x "$FAKE/bin/tmux" "$FAKE/bin/dev" "$FAKE/bin/ps"
+printf '100 1 02:00:00\n101 100 02:00:00\n' > "$FAKE/ps"
 printf '#!/bin/sh\ncase "$2" in head-check) exit 0 ;; children) ;;
 *) exit 1 ;; esac\necho "$*" >> "$FAKE/hook"\ncat >> "$FAKE/hook.in"
 echo "said $*"\necho "failed $*" >&2\n' > "$FAKE/bin/jrb-hook"
@@ -347,7 +349,9 @@ check 'the rest keep their authors' \
   'test "$(git -C "$_h" log -1 --format=%an)" = t'
 for _i in 1 2 3 4 5 6 7 8 9 10; do
   test -s "$FAKE/dev" && break; sleep 0.2; done
-check 'the running stack restarts' 'grep -qx "s1 restart" "$FAKE/dev"'
+check 'a source-only move: the running stack stays up, the log says so' \
+  '! grep -qs "s1 restart" "$FAKE/dev" &&
+   grep -q "^head-status restack .*, s1.s stack kept running$" "$_t/sync.err"'
 check 'an unticketed orphan is dropped' '! subjs | grep -q "stray tweak"'
 check 'tickets with no live child nor open PR are dropped (ABC-4, ABC-11)' \
   '! subjs | grep -q "extra the PR lost\|lost its tag" &&
@@ -363,7 +367,7 @@ check 'one log line names the drop' \
   'test "$(grep -c "^head-status restack abc-1-head: dropped " \
      "$_t/sync.err")" = 1 &&
    grep -qE "^head-status restack abc-1-head: dropped [0-9a-f]+ [0-9a-f]+ \
-[0-9a-f]+ \(refs/restack/abc-1-head/\)$" "$_t/sync.err"'
+[0-9a-f]+ \(refs/restack/abc-1-head/\), s1.s stack kept running$" "$_t/sync.err"'
 head-status --view > "$_t/after" 2>&1
 check 'nothing in base left on head' '! grep -q "^IN BASE" "$_t/after"'
 
@@ -452,6 +456,51 @@ check 'by hand: fetches base, replays head onto its tip, says so' \
    test "$(git -C "$_h" log --format=%s origin/main..HEAD)" = \
      "$(git -C "$_h" log --format=%s main..$_old)" &&
    grep -q "^head-status restack abc-1-head: restacked " "$_t/hand.out"'
+
+# What the running stack does on a move: base gains FILE, head restacks.
+moved() {
+  : > "$FAKE/dev"
+  mkdir -p "$(dirname "$_r/$1")"
+  echo "$2" > "$_r/$1"
+  git -C "$_r" add -f "$1"
+  git -C "$_r" commit -q -m "chore: $1 $2"
+  head-status restack > /dev/null 2> "$_t/moved.err"
+  head-status --view > "$_t/moved.view" 2>&1
+}
+says() {
+  grep -q "^head-status restack abc-1-head: moved .*, .*$1$" \
+    "$_t/moved.err" && grep -q "^last move: .*$1$" "$_t/moved.view"
+}
+kept() { ! grep -q restart "$FAKE/dev" && says "stack kept running"; }
+restarted() {
+  grep -qx "s1 restart" "$FAKE/dev" && says "restarting s1's stack ($1)"
+}
+_bad=''
+for _f in src/a.ts src/a.json app/vite.config.ts jest.config.js \
+  .env.example docs/package.md; do
+  moved "$_f" 1; kept || _bad="$_bad $_f"
+done
+check 'files the watchers reload keep the stack running' 'test -z "$_bad"'
+_bad=''
+for _f in web/package.json yarn.lock .yarnrc.yml .nvmrc .env api/.env.local \
+  tsconfig.base.json .yarn/patches/x.patch web/.storybook/main.js \
+  web/tailwind.config.js; do
+  moved "$_f" 1; restarted "$_f" || _bad="$_bad $_f"
+done
+check 'dependencies, env and tool config restart it, the file named' \
+  'test -z "$_bad"'
+moved src/a.ts 2
+check 'a restart that never took is asked for again by the next move' \
+  'restarted web/tailwind.config.js'
+printf '100 1 00:00\n101 100 00:00\n' > "$FAKE/ps"
+moved src/a.ts 3
+check 'once it took, source-only moves keep the stack running' kept
+printf '100 1 00:05\n' > "$FAKE/ps"
+moved src/a.ts 4
+check 'a pane still starting is no dead process' kept
+printf '100 1 1-00:00:05\n' > "$FAKE/ps"
+moved src/a.ts 5
+check 'a dead process restarts the stack' 'restarted "be died"'
 head-status restack > "$_t/again.out"
 check 'by hand, already on base'"'"'s tip: one line says so' \
   'test "$(wc -l < "$_t/again.out" | tr -d " ")" = 1 &&
