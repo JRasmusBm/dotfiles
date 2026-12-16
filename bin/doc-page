@@ -6,7 +6,8 @@ with panning; Escape, x or a click outside closes. Logs the page to
 the artifacts ledger once, so `artifacts` lists it. Prints its path.
 
 Knows the doc's small markdown: # headings, - lists, [ ] / [x]
-checkboxes, ![caption](path) images, `code`, **bold**, paragraphs.
+checkboxes, ![caption](path) images, `code`, **bold**, > quotes, URLs
+and [text](url) links, paragraphs.
 A bare image path counts too: `- shots/01.png: caption` shows the
 image with the rest of the item as its caption. Lines in the file
 $WT_DOC_TOP (`wt doc`'s hooks) show above the doc, dim when the
@@ -38,6 +39,8 @@ ul{padding-left:20px;margin:6px 0}li{margin:3px 0}
 li.cb{list-style:none;margin-left:-20px}
 code{font:13px ui-monospace,Menlo,monospace;background:var(--line);
 padding:1px 4px;border-radius:4px}
+blockquote{margin:8px 0;padding:2px 12px;color:var(--mute);
+border-left:3px solid var(--acc)}a{color:var(--acc)}
 figure{margin:8px 0 16px}figure img{max-width:100%;max-height:360px;
 border:1px solid var(--line);border-radius:6px;cursor:zoom-in}
 figcaption{color:var(--mute);font-size:13px}
@@ -66,11 +69,25 @@ document.onkeydown=e=>{if(e.key==='Escape')close()};
 """
 
 
+URL = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)"
+                 r"|(https?://[^\s<>`]*[^\s<>`.,;:!?)*\"'])")
+
+
 def inline(text):
-    out = html.escape(text)
+    """Links are set aside first: a URL's own `_` or `*` is no markup,
+    while code or bold around a link still applies."""
+    links = []
+
+    def keep(m):
+        href = html.escape(m.group(2) or m.group(3))
+        label = html.escape(m.group(1)) if m.group(1) else href
+        links.append(f'<a href="{href}">{label}</a>')
+        return f"\0{len(links) - 1}\0"
+
+    out = html.escape(URL.sub(keep, text.replace("\0", "")))
     out = re.sub(r"`([^`]+)`", r"<code>\1</code>", out)
     out = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", out)
-    return out
+    return re.sub(r"\0(\d+)\0", lambda m: links[int(m.group(1))], out)
 
 
 def image(base, alt, src):
@@ -131,7 +148,13 @@ def render(md, base):
             in_list = None
         if not line.strip():
             continue
-        if line.startswith("# "):
+        if line.startswith(">"):
+            text = inline(line[1:].strip())
+            if body and body[-1].startswith("<blockquote>") and not was_gap:
+                body[-1] = body[-1][:-13] + "<br>" + text + "</blockquote>"
+            else:
+                body.append(f"<blockquote>{text}</blockquote>")
+        elif line.startswith("# "):
             title = line[2:]
             body.append(f"<h1>{inline(title)}</h1>")
         elif line.startswith("## "):

@@ -106,6 +106,24 @@ check "try it: steps render as an ordered list" \
   'tr -d "\n" < "$_w2/.jrb/doc.html" |
      grep -q "<ol><li>click a</li><li>see b</li></ol><p>Today: c</p>"'
 
+# The original ask: a quote, its link clickable.
+printf '# ABC-2: page\nNow: shot\n\n## Asked\n> make `it` *good*\n> please\nSam, https://x.test/a_b?c=1&d=2. And [the call](https://y.test/z)\n' \
+  > "$_w2/.jrb/doc.md"
+doc-page "$_w2/.jrb/doc.md" >/dev/null
+check "asked: a blockquote, line by line" \
+  'grep -qF "<blockquote>make <code>it</code> *good*<br>please</blockquote>" \
+     "$_w2/.jrb/doc.html"'
+check "asked: bare and named links, punctuation left out" \
+  'grep -qF "<a href=\"https://x.test/a_b?c=1&amp;d=2\">https://x.test/a_b?c=1&amp;d=2</a>. And <a href=\"https://y.test/z\">the call</a>" \
+     "$_w2/.jrb/doc.html"'
+
+printf '# ABC-2: page\n- `https://x.test/a`, **https://x.test/b**\n' \
+  > "$_w2/.jrb/doc.md"
+doc-page "$_w2/.jrb/doc.md" >/dev/null
+check "links: code and bold around one still apply" \
+  'grep -qF "<code><a href=\"https://x.test/a\">https://x.test/a</a></code>, <strong><a href=\"https://x.test/b\">https://x.test/b</a></strong>" \
+     "$_w2/.jrb/doc.html"'
+
 # A head: the cached `head-status --full all` with its mtime, then the
 # head's doc, with `*` matching whole ticket IDs.
 export XDG_CACHE_HOME="$_t/cache"
