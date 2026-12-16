@@ -13,16 +13,18 @@ alone moves it.
 ## Landing
 
 - Commit to your own branch, built off base. Every minute `head-status
-  autoland` replaces head's commits for your ticket with your
-  branch's (base..tip, merges left out). Nobody runs a land, and you
+  autoland` picks your new commits onto head; a branch you rewrote
+  (an amend, a squash) replaces head's commits for your ticket (base..tip,
+  merges left out). Nobody runs a land, and you
   never push head or touch its worktree.
 - Commit only code that loads: head runs the stack he tries things
   on. A subject naming no ticket lands with yours appended.
 - A conflict: code leaves head alone and wakes nobody. At the start
-  of your next turn you get a note with the commit and the files. The
-  fix is yours, on your branch, with rerere on (the note names the
-  commands): the resolution goes in the shared rr-cache, and the next
-  minute replays head with it. When Rasmus wants it on head now (`wd
+  of your next turn you get a note with the commit, the files and
+  the commands: resolve your commit where head has it, in a scratch
+  worktree; the next minute lands it that way. Don't rewrite commits
+  already on head when you can commit on top: another child may
+  build on them. When Rasmus wants it on head now (`wd
   head`), you are told at once. If it never reproduces, put it on
   your doc's `Open:` line.
 - `head-status` (in your worktree) shows what's on head. Your row

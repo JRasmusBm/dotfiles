@@ -7,7 +7,9 @@
 # head and wakes nobody: recorded on the child (land dim), its rerere
 # note queued for the child's next turn (head-status note, once per
 # chat, gone once it lands), retried after the pass's others land and
-# landed by a resolution rerere recorded, a
+# landed by a resolution rerere recorded, only the new commits of a child
+# head holds are picked onto its tip (whatever siblings built on it) and
+# its note's commands, run as written, land any conflict of its own, a
 # child whose slug names no ticket tells its agent once, no ping, a run overlapping one
 # that lands keeps the landings recorded. Temp repo, HOME and
 # LOCAL_CONFIG; notify and wt-tell faked; no origin remote until the
@@ -214,6 +216,236 @@ child abc-22-kappa a.txt 'kappa' 'feat(kappa): rewrite a too (ABC-22)'
 check 'a run overlapping one that lands keeps it counted on head' \
   'test "$(cat "$_r/.worktrees/abc-20-head/a.txt")" = iota &&
    head -1 "$_t/ov" | grep -q "1 ready to try, 0 more on head$"'
+printf 'abc-1-head\n' > "$LOCAL_CONFIG/worktrees/app.head"
+cp "$_t/children" "$LOCAL_CONFIG/worktrees/app.children"
+
+# A child already on head gains commits, later children having built on
+# its first ones (RAS-294). Each case its own head.
+newhead() {  # slug: a head of its own, no children
+  git -C "$_r" worktree add -q -b "feat/me/$1" "$_r/.worktrees/$1" "$_base"
+  printf '%s\n' "$1" > "$LOCAL_CONFIG/worktrees/app.head"
+  : > "$LOCAL_CONFIG/worktrees/app.children"
+  _h="$_r/.worktrees/$1"
+  _j="$XDG_CACHE_HOME/head-status/app/.landed-$1.json"
+}
+sib() {  # slug, message: what head's worktree holds, as slug's commit
+  git -C "$_r" worktree add -q -b "fix/me/$1" "$_r/.worktrees/$1" "$(tip)"
+  printf '%s\n' "$1" >> "$LOCAL_CONFIG/worktrees/app.children"
+  (cd "$_h" && git diff HEAD) | git -C "$_r/.worktrees/$1" apply --index
+  git -C "$_h" checkout -q -- .
+  git -C "$_r/.worktrees/$1" commit -q -m "$2"
+  git -C "$_h" merge -q --ff-only "fix/me/$1"
+  jq --arg s "$1" --arg t "$(tip)" '.[$s] = {tip: $t}' "$_j" > "$_t/j" &&
+    cp "$_t/j" "$_j"
+}
+ten() { gsed "${1:-}" <<'TEN'
+l1
+l2
+l3
+l4
+l5
+l6
+l7
+l8
+l9
+l10
+TEN
+}
+steps() {  # child dir, fix: run the commands its note quotes, as written
+  (cd "$1" && head-status note) > "$_t/note"
+  grep -o '`[^`]*`' "$_t/note" | tr -d '`' > "$_t/cmds"
+  _d="$(grep -o '/tmp/land-[0-9a-f]*' "$_t/cmds" | head -1)"
+  (cd "$1" && eval "$(grep 'worktree add' "$_t/cmds")" &&
+    { eval "$(grep 'cherry-pick' "$_t/cmds")"; (cd "$_d" && eval "$2"); } &&
+    eval "$(grep 'update-ref' "$_t/cmds")") > "$_t/steps" 2>&1
+}
+
+newhead abc-30-head
+child abc-31-lam n.txt "$(ten)" 'feat(lam): create n (ABC-31)'
+land
+_a="$_r/.worktrees/abc-31-lam"
+_a1="$(git -C "$_a" rev-parse HEAD)"
+ten 's/l9/l9 sib/' > "$_h/n.txt"
+sib abc-32-mu 'feat(mu): edit n (ABC-32)'
+_was="$(tip)"
+child abc-31-lam n.txt "$(ten 's/l1$/l1 more/')" 'fix(lam): n again (ABC-31)'
+land
+check "a child's new commit lands on a file it created and a sibling edits" \
+  'grep -q "^l1 more" "$_h/n.txt" && grep -q "l9 sib" "$_h/n.txt" &&
+   test "$(git -C "$_h" rev-parse HEAD^)" = "$_was"'
+git -C "$_a" commit -q --allow-empty -m 'style: prettier (pre-push)'
+echo fixed > "$_a/o.txt"; git -C "$_a" add o.txt
+git -C "$_a" commit -q --amend -m 'style: prettier (pre-push)'
+echo s > "$_h/s.txt"; git -C "$_h" add s.txt
+sib abc-33-nu 'feat(nu): add s (ABC-33)'
+land
+check "a hook's fix landing alone stays its child's, not the sibling's below" \
+  'test "$(git -C "$_h" log -1 --format=%s)" = \
+     "style: prettier (pre-push) (ABC-31)" && test -f "$_h/o.txt"'
+child abc-31-lam p.txt p 'feat(lam): add p (ABC-31)'
+_was="$(tip)"
+land
+check 'and the next commit still lands on top' \
+  'test "$(git -C "$_h" rev-parse HEAD^)" = "$_was" && test -f "$_h/p.txt"'
+git -C "$_r" worktree add -q --detach "$_t/nb" "$_base"
+echo nb > "$_t/nb/nb.txt"; git -C "$_t/nb" add nb.txt
+git -C "$_t/nb" commit -q -m 'base moves'
+git -C "$_a" rebase -q "$(git -C "$_t/nb" rev-parse HEAD)" 2> /dev/null
+git -C "$_r" update-ref refs/remotes/origin/main \
+  "$(git -C "$_t/nb" rev-parse HEAD)"
+child abc-31-lam q.txt q 'feat(lam): add q (ABC-31)'
+_was="$(tip)"
+land
+check 'rebased on a newer base, its patches the same: only the new one' \
+  'test "$(git -C "$_h" rev-parse HEAD^)" = "$_was" && test -f "$_h/q.txt"'
+git -C "$_r" update-ref refs/remotes/origin/main main
+
+# Content: a sibling built on what the child then changes elsewhere.
+newhead abc-40-head
+child abc-41-xi m.txt "$(ten)" 'feat(xi): create m (ABC-41)'
+child abc-41-xi m.txt "$(ten 's/l8/l8 xi/')" 'feat(xi): l8 (ABC-41)'
+land
+ten 's/l8/l8 xi omi/' > "$_h/m.txt"
+sib abc-42-omi 'feat(omi): l8 too (ABC-42)'
+_was="$(tip)"
+child abc-41-xi m.txt "$(ten 's/l8/l8 xi/;s/l2/l2 xi/')" 'fix(xi): l2 (ABC-41)'
+land
+check "the same where the sibling's edit is a content conflict" \
+  'grep -q "l8 xi omi" "$_h/m.txt" && grep -q "l2 xi" "$_h/m.txt" &&
+   test "$(git -C "$_h" rev-parse HEAD^)" = "$_was"'
+
+# A real content conflict of its own new commit, after a clean one.
+_x="$_r/.worktrees/abc-41-xi"
+child abc-41-xi r.txt r 'feat(xi): add r (ABC-41)'
+child abc-41-xi m.txt "$(ten 's/l8/l8 XI/;s/l2/l2 xi/')" 'fix(xi): XI (ABC-41)'
+_was="$(tip)"
+land
+check 'a conflict names the new commit, never the sibling' \
+  'test "$(tip)" = "$_was" && jq -e --arg g "$(git -C "$_x" rev-parse HEAD)" \
+     ".[\"abc-41-xi\"].sha == \$g" "$_j" > /dev/null'
+steps "$_x" 'ten "s/l8/l8 XI omi/;s/l2/l2 xi/" > m.txt; git add m.txt'
+land
+check "its note's commands, run as written, land it" \
+  'grep -q "l8 XI omi" "$_h/m.txt" && test -f "$_h/r.txt"'
+
+# Modify/delete: rerere records none, the note's way still works.
+git -C "$_h" rm -q m.txt
+sib abc-43-pi 'refactor(pi): drop m (ABC-43)'
+child abc-41-xi m.txt "$(ten 's/l8/l8 XI/;s/l2/l2 new/')" 'fix(xi): new (ABC-41)'
+land
+check 'a sibling deleted the file: a conflict, in that file' \
+  'jq -e ".[\"abc-41-xi\"].files == [\"m.txt\"]" "$_j" > /dev/null'
+steps "$_x" 'git rm -q m.txt; echo new > moved.txt; git add moved.txt'
+land
+check "resolved by the note's commands, the edit moved to another file" \
+  'test ! -f "$_h/m.txt" && test "$(cat "$_h/moved.txt")" = new &&
+   jq -e ".[\"abc-41-xi\"].bad == null" "$_j" > /dev/null'
+child abc-41-xi m.txt "$(ten 's/l8/l8 XI/;s/l2/l2 newer/')" 'fix(xi): er (ABC-41)'
+land
+steps "$_x" 'git rm -q m.txt'
+land
+child abc-41-xi t.txt t 'feat(xi): add t (ABC-41)'
+_was="$(tip)"
+land
+check 'one resolved to nothing is remembered: the next lands on top' \
+  'test -f "$_h/t.txt" && test "$(git -C "$_h" rev-parse HEAD^)" = "$_was"'
+
+# An amended first commit a sibling builds on: the note's way out.
+newhead abc-50-head
+child abc-51-rho u.txt "$(ten)" 'feat(rho): create u (ABC-51)'
+land
+ten 's/l9/l9 sib/' > "$_h/u.txt"
+sib abc-52-sig 'feat(sig): edit u (ABC-52)'
+_p="$_r/.worktrees/abc-51-rho"
+ten 's/l1$/l1 amended/' > "$_p/u.txt"
+git -C "$_p" commit -q -a --amend --no-edit
+_was="$(tip)"
+land
+(cd "$_p" && head-status note) > "$_t/note"
+grep -o '`[^`]*`' "$_t/note" | tr -d '`' > "$_t/note.cmds"
+grep 'reset --soft' "$_t/note.cmds" > "$_t/cmds"
+check 'amended under a sibling: head keeps, the note says how to land it' \
+  'test "$(tip)" = "$_was" && test -s "$_t/cmds" &&
+   ! grep -q "your commit" "$_t/note"'
+echo wip > "$_p/wip.txt"
+git -C "$_p" add wip.txt  # work in progress, staged
+(cd "$_p" && eval "$(grep 'merge-base' "$_t/note.cmds")" &&
+  eval "$(cat "$_t/cmds")" &&
+  git commit -q -m 'fix(rho): amended (ABC-51)') > "$_t/steps" 2>&1
+land
+check 'and that lands it, the sibling kept' \
+  'grep -q "l1 amended" "$_h/u.txt" && grep -q "l9 sib" "$_h/u.txt" &&
+   test -f "$_h/wip.txt" && test -n "$(git -C "$_p" branch --show-current)"'
+
+# A head that lost a commit of the child gets the whole child again.
+newhead abc-60-head
+child abc-61-tau v.txt v 'feat(tau): add v (ABC-61)'
+land
+git -C "$_h" reset -q --hard "$_base"
+echo w > "$_h/w2.txt"; git -C "$_h" add w2.txt
+sib abc-62-ups 'feat(ups): add w2 (ABC-62)'
+child abc-61-tau v2.txt v2 'feat(tau): add v2 (ABC-61)'
+land
+check 'head lost its first commit: all of the child lands, not the new one' \
+  'test -f "$_h/v.txt" && test -f "$_h/v2.txt" && test -f "$_h/w2.txt"'
+
+# A rebase that only shifts the context of a landed commit.
+newhead abc-70-head
+child abc-71-phi a.txt "$(printf 'one\ntwo\nthree\nfour')" 'feat(phi): four (ABC-71)'
+land
+printf 'one\ntwo\nthree\nfour sib\n' > "$_h/a.txt"
+sib abc-72-chi 'feat(chi): four too (ABC-72)'
+_p="$_r/.worktrees/abc-71-phi"
+git -C "$_t/nb" checkout -q "$_base"
+printf 'ONE\ntwo\nthree\n' > "$_t/nb/a.txt"
+git -C "$_t/nb" commit -q -a -m 'base moves one'
+_nb="$(git -C "$_t/nb" rev-parse HEAD)"
+git -C "$_r" update-ref refs/remotes/origin/main "$_nb"
+git -C "$_p" rebase -q "$_nb" 2> /dev/null
+child abc-71-phi phi.txt p 'feat(phi): add phi (ABC-71)'
+_was="$(tip)"
+land
+check 'rebased where base changed the lines beside its own: only the new one' \
+  'test "$(git -C "$_h" rev-parse HEAD^)" = "$_was" && test -f "$_h/phi.txt"'
+git -C "$_r" update-ref refs/remotes/origin/main main
+
+# An amend of whitespace only is an amend.
+newhead abc-80-head
+child abc-81-psi w.py "$(printf 'if a:\n    b()\n    c()')" 'feat(psi): w (ABC-81)'
+land
+_p="$_r/.worktrees/abc-81-psi"
+printf 'if a:\n    b()\nc()\n' > "$_p/w.py"
+git -C "$_p" commit -q -a --amend --no-edit
+child abc-81-psi z.txt z 'feat(psi): z (ABC-81)'
+land
+check 'a whitespace-only amend with a new commit on top lands both' \
+  'grep -q "^c()" "$_h/w.py" && test -f "$_h/z.txt"'
+
+# A landing taken back for its load errors: the next one only adds.
+newhead abc-90-head
+child abc-91-om n.txt "$(ten)" 'feat(om): n (ABC-91)'
+land
+ten 's/l9/l9 sib/' > "$_h/n.txt"
+sib abc-92-al 'feat(al): n (ABC-92)'
+_was="$(tip)"
+child abc-91-om bad.txt b 'feat(om): bad (ABC-91)'
+land
+python3 -B - "$_bin/head-status" "$_h" "$_was" "$(tip)" <<'PY' > /dev/null
+import sys, importlib.machinery as m, importlib.util as u
+l = m.SourceFileLoader('hs', sys.argv[1])
+h = u.module_from_spec(u.spec_from_loader('hs', l))
+l.exec_module(h)
+h.unland('app', 'abc-90-head', sys.argv[2], 'feat/me/abc-90-head',
+         *sys.argv[3:5], ['abc-91-om'], ['x.txt(1,1): e'], 'x')
+PY
+check 'a landing taken back leaves head as it was' 'test "$(tip)" = "$_was"'
+child abc-91-om good.txt g 'fix(om): good (ABC-91)'
+land
+check "its fix lands with it, the sibling's commit untouched" \
+  'test -f "$_h/bad.txt" && test -f "$_h/good.txt" &&
+   test "$(git -C "$_h" rev-parse HEAD~2)" = "$_was"'
+
+_h="$_r/.worktrees/abc-1-head"
 printf 'abc-1-head\n' > "$LOCAL_CONFIG/worktrees/app.head"
 cp "$_t/children" "$LOCAL_CONFIG/worktrees/app.children"
 

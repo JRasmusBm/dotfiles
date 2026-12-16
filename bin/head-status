@@ -33,16 +33,26 @@ head.
                                  logged and skips the cache and the
                                  hook (fed by the render), nothing else
   head-status autoland           land every live child whose branch
-                                 moved since its last landing: its
-                                 commits base..tip (no merges) replace
-                                 head's commits naming its ticket (the
-                                 head copy of a commit naming no ticket,
-                                 or another, gets ` (<TICKET>)`
-                                 appended), replayed in memory with
-                                 rerere after the rest of head, all
-                                 children in one move of head. When
-                                 taking its old commits out conflicts
-                                 (a later commit leans on them, or a
+                                 moved since its last landing, its
+                                 commits base..tip (no merges) as
+                                 they land (a subject naming no
+                                 ticket, or another, gets ` (<TICKET>)`
+                                 appended), all children in one move
+                                 of head. Head still holds the tip
+                                 that last landed (but for commits
+                                 that came out empty or that base
+                                 has) and the branch only grew, its
+                                 tip's commits or patches with more
+                                 on top: just the new ones are picked
+                                 onto head's tip, with rerere, so
+                                 nothing a sibling built on its older
+                                 ones can conflict. Else (rewritten,
+                                 or never landed) its commits replace
+                                 head's commits naming its ticket,
+                                 replayed in memory with rerere after
+                                 the rest of head. When taking its
+                                 old commits out conflicts (a later
+                                 commit leans on them, or a
                                  broken-revert sits on head), they and
                                  any reverts stay, a revert of the
                                  ones not yet reverted goes on top,
@@ -63,8 +73,16 @@ head.
                                  card, `wls
                                  land.state:conflict` and `head-status
                                  note`, which hands the child's agent
-                                 how to resolve it (with rerere) at
-                                 its next turn; it retries every
+                                 at its next turn how to resolve its
+                                 commit where it conflicts: picked in
+                                 a scratch worktree, the result kept
+                                 as refs/land-fix/<sha>, which the
+                                 next pick uses (a modify/delete too).
+                                 A sibling's commit conflicting is
+                                 not the child's to resolve, but for
+                                 one its rewrite of landed commits
+                                 caused: it is told to keep those and
+                                 commit on top; it retries every
                                  minute and the note goes once it
                                  lands. A child whose slug names no
                                  ticket can't land: its agent is told
@@ -490,6 +508,27 @@ def pairs(commits):
                 used.add(c['sha'])
             out.append((c, r))
     return out
+
+
+def tagged(subj, t):
+    """subj as it lands for ticket t: ` (<t>)` added when it names no
+    ticket or another; a pre-push hook's fix keeps its own."""
+    return subj if ticket_of(subj) == t or HOOK_FIX.search(subj) \
+        else f'{subj} ({t})'
+
+
+def standing(commits, t):
+    """Subjects of ticket t's commits, as they land, whose change still
+    stands: none wholly reverted, no revert, no hook's fix. None when
+    one is reverted in part."""
+    cs = [dict(c, subj=tagged(c['subj'], t)) for c in commits]
+    gone = set()
+    for c, r in pairs(cs):
+        if REVERT.match(r['subj']).group(2):
+            return None
+        gone |= {c['sha'], r['sha']}
+    return [c['subj'] for c in cs if c['sha'] not in gone
+            and not HOOK_FIX.search(c['subj'].removesuffix(f' ({t})'))]
 
 
 def undo_groups(commits):
@@ -1421,12 +1460,13 @@ BUSY = ('rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'MERGE_HEAD',
 def replay(hpath, onto, commits, rerere=False):
     """Cherry-pick commits onto `onto` in memory (merge-tree, no
     worktree): (new tip, None), or (None, the commit that conflicts).
-    With rerere, a conflict gets a second try where rerere's recorded
-    resolutions apply (rerere_tree). A commit left empty is dropped,
-    as a rebase does; one already on tip is kept as is; a pre-push
-    hook's fix (HOOK_FIX) is folded into the commit before it. A commit
-    with c['as'] (a ticket) whose subject names no ticket or another
-    gets ` (<as>)` appended to its subject."""
+    With rerere, a conflict gets a second try with the resolution its
+    agent pinned (fixed_tree), then with rerere's recorded ones
+    (rerere_tree); c['on'] is the commit it conflicts on. A commit left
+    empty is dropped (c['empty']), as a rebase does; one already on tip
+    is kept as is; a pre-push hook's fix (HOOK_FIX) is folded into the
+    commit before it. A commit with c['as'] (a ticket) lands with its
+    subject tagged; a hook's fix with nothing of its own below it too."""
     meta = {}
     raw = sh('git', '-C', hpath, 'log', '--no-walk=unsorted', '--date=raw',
              '--format=%H%x00%P%x00%an%x00%ae%x00%ad%x00%B%x01',
@@ -1438,9 +1478,8 @@ def replay(hpath, onto, commits, rerere=False):
     for c in commits:
         m = meta[c['sha']]
         subj, nl, body = m[4].partition('\n')
-        if c.get('as') and ticket_of(subj) != c['as'] \
-                and not HOOK_FIX.search(subj):
-            m[4] = f'{subj} ({c["as"]}){nl}{body}'
+        if c.get('as') and tagged(subj, c['as']) != subj:
+            m[4] = f'{tagged(subj, c["as"])}{nl}{body}'
             c['tagged'] = True
     tip = onto
     for c in commits:
@@ -1454,15 +1493,21 @@ def replay(hpath, onto, commits, rerere=False):
         tree, _, rest = p.stdout.partition('\n')
         if p.returncode:
             c['files'] = rest.split('\n\n', 1)[0].split()
-            tree = rerere and rerere_tree(hpath, tip, c)
+            c['on'] = tip
+            tree = rerere and (fixed_tree(hpath, tip, c)
+                               or rerere_tree(hpath, tip, c))
             if not tree:
                 return None, c
         if tree == tree_of(hpath, tip):
+            c['empty'] = True
             continue
         if tip != onto and HOOK_FIX.search(c['subj']):
             tip = fold(hpath, tip, tree)
             continue
         _, name, email, date, msg = meta[c['sha']][:5]
+        if c.get('as') and HOOK_FIX.search(c['subj']):
+            subj, nl, body = msg.partition('\n')
+            msg = f'{subj} ({c["as"]}){nl}{body}'
         tip = sh('git', '-C', hpath, 'commit-tree', tree, '-p', tip,
                  stdin=msg, env=dict(os.environ, GIT_AUTHOR_NAME=name,
                                      GIT_AUTHOR_EMAIL=email,
@@ -1485,6 +1530,18 @@ def fold(hpath, tip, tree):
               env=dict(os.environ, GIT_AUTHOR_NAME=name,
                        GIT_AUTHOR_EMAIL=email,
                        GIT_AUTHOR_DATE=date)).strip()
+
+
+def fixed_tree(hpath, tip, c):
+    """c's resolution pinned as refs/land-fix/<sha> (pick_steps) picked
+    onto tip: its tree, or None without one or where it conflicts too.
+    Unlike rerere it holds a modify/delete, and is c's alone."""
+    fix = sh('git', '-C', hpath, 'rev-parse', '-q', '--verify',
+             f'refs/land-fix/{c["sha"]}').strip()
+    p = fix and subprocess.run(
+        ['git', '-C', hpath, 'merge-tree', '--write-tree', '--name-only',
+         f'--merge-base={fix}^', tip, fix], capture_output=True, text=True)
+    return p.stdout.partition('\n')[0] if p and not p.returncode else None
 
 
 def rerere_tree(hpath, tip, c, op='cherry-pick'):
@@ -1786,20 +1843,50 @@ def tell_child(root, slug, key, tell):
         pass
 
 
-def resolve_msg(head, base, bad, why, then=None):
-    then = then or 'the next minute replays head with it'
-    return (f'{why}: your commit {bad["short"]} "{bad["subj"]}" conflicts '
-            f'on head {head} ({" ".join(bad.get("files") or [])}). Code '
-            'lands your branch on head every minute; head has no agent, '
-            'nothing to tell it. Resolve it on your own branch: `git fetch '
-            f'&& git -c rerere.enabled=true rebase {base}`, and where it '
-            f'does not conflict there, in a scratch detached worktree off '
-            f'head\'s tip: `git -c rerere.enabled=true cherry-pick '
-            f'{bad["sha"][:11]}`, resolve, `git -c rerere.enabled=true '
-            'commit`, drop the worktree. rerere records the resolution and '
-            f'{then}. One that never '
-            'reproduces is a head-status bug: put it on your doc\'s '
-            '`Open:` line.')
+def pick_steps(bad):
+    """How a child's agent resolves its commit bad where autoland hit
+    the conflict (bad['on']), as commands to run in its worktree."""
+    d, sha = f'/tmp/land-{bad["sha"][:11]}', bad['sha']
+    return (f'`git worktree add --detach {d} {bad["on"]}`, then '
+            f'`git -C {d} -c rerere.enabled=true cherry-pick {sha}`. '
+            'Resolve every file there (check what rerere filled in: it may '
+            'be from another order) and `git add` or `git rm` it, then '
+            f'`git -C {d} -c rerere.enabled=true commit --no-verify '
+            f'--allow-empty --no-edit && git update-ref refs/land-fix/{sha} '
+            f'$(git -C {d} rev-parse HEAD) && git worktree remove --force '
+            f'{d}`. The next minute lands it that way')
+
+
+def resolve_msg(head, base, bad, why):
+    files = ' '.join(bad.get('files') or [])
+    what = f'{bad["short"]} "{bad["subj"]}"'
+    if bad.get('theirs') and bad.get('kept'):
+        d = f'/tmp/land-{bad["kept"][:11]}'
+        return (f'{why}: your branch rewrote commits head {head} has, and '
+                f'another child\'s {what} builds on them ({files}), so they '
+                'can\'t be replaced. Nothing to resolve: keep the commits '
+                'head has and put your change in a new one on top. '
+                f'`git worktree add -q --detach {d} {bad["kept"]} && '
+                f'git -C {d} merge -q --no-edit --no-verify '
+                f'$(git merge-base {base} HEAD)`, then `git reset --soft '
+                f'$(git -C {d} rev-parse HEAD) && git worktree remove '
+                f'--force {d}` leaves the difference staged: commit it (the '
+                f'merge conflicts? Resolve and commit it in {d} first). The '
+                'next minute picks just that onto head.')
+    if bad.get('theirs') or not bad.get('on'):
+        return (f'{why}: taking your commits off head {head} to replace '
+                f'them conflicts in {what} ({files}), not yours to resolve. '
+                'Autoland retries every minute; put it on your doc\'s '
+                '`Open:` line.')
+    rebase = '' if bad.get('kept') else (
+        f'If it conflicts with {base} too, `git fetch && git -c '
+        f'rerere.enabled=true rebase {base}` on your branch is the fix. '
+        'Else resolve it where it conflicts: ')
+    return (f'{why}: your commit {what} conflicts on head {head} ({files}). '
+            'Code lands your branch on head every minute; head has no '
+            f'agent, nothing to tell it. {rebase}{pick_steps(bad)}. One '
+            'that never reproduces is a head-status bug: put it on your '
+            'doc\'s `Open:` line.')
 
 
 def owner(root, repo, kids, bad):
@@ -1854,9 +1941,9 @@ def git_op(path):
 def log_of(hpath, rng):
     cs = []
     for ln in sh('git', '-C', hpath, 'log', '--reverse', '--no-merges',
-                 '--format=%H\x1f%s', rng).splitlines():
-        sha, subj = ln.split('\x1f', 1)
-        cs.append({'sha': sha, 'short': sha[:11], 'subj': subj,
+                 '--format=%H\x1f%at\x1f%s', rng).splitlines():
+        sha, at, subj = ln.split('\x1f', 2)
+        cs.append({'sha': sha, 'short': sha[:11], 'subj': subj, 'at': int(at),
                    'ticket': ticket_of(subj)})
     fold_tickets(cs)
     return cs
@@ -1868,41 +1955,97 @@ def pids(hpath, cs):
     out = sh('git', '-C', hpath, 'show', '--no-color', '--format=%H',
              *[c['sha'] for c in cs])
     return sorted(ln.split()[0] for ln in sh(
-        'git', '-C', hpath, 'patch-id', '--stable', stdin=out).splitlines())
+        'git', '-C', hpath, 'patch-id', '--verbatim',
+        stdin=out).splitlines())
 
 
-def land_one(hpath, base, tip, t, cur):
-    """Child tip cur (ticket t) replayed onto head's tip: its commits
-    replace head's for t, the rest of head kept, with rerere. Where
+def grown(hpath, base, tip_was, mine):
+    """mine's commits past those of tip_was, the child's tip that last
+    landed: the same commits, or (rebased) ones giving the very tree
+    tip_was gives replayed where mine starts. None when it rewrote one."""
+    old = log_of(hpath, f'{base}..{tip_was}')
+    had = {c['sha'] for c in old}
+    if had <= {c['sha'] for c in mine}:
+        return [c for c in mine if c['sha'] not in had]
+    if not mine:
+        return None
+    onto = sh('git', '-C', hpath, 'rev-parse', f'{mine[0]["sha"]}^').strip()
+    new, _ = replay(hpath, onto, old)
+    tree = new and tree_of(hpath, new)
+    return next((mine[i:] for i in range(len(mine), -1, -1) if tree ==
+                 tree_of(hpath, mine[i - 1]['sha'] if i else onto)), None)
+
+
+def holds(hpath, base, was, held, t, empty):
+    """Whether head still holds all of child tip was (ticket t): its
+    commits whose change stands are held's, in order, but for the ones
+    that came out empty (empty) and the ones base has (restack drops
+    them once they ship)."""
+    old = log_of(hpath, f'{base}..{was}')
+    stands, hs = standing(old, t), standing(held, t)
+    if stands is None or hs is None:
+        return False
+    gone = [x for x in stands if x not in hs]
+    cands = [c for c in old if tagged(c['subj'], t) in gone
+             and tagged(c['subj'], t) not in empty]
+    confirm_inbase(hpath, base, cands)
+    return [x for x in stands if x not in gone] == hs and \
+        all(c['inbase'] for c in cands)
+
+
+def land_one(hpath, base, tip, t, cur, r):
+    """Child tip cur (ticket t, landing record r) onto head's tip, with
+    rerere. Head holds all of what last landed and the branch only grew:
+    its new commits are picked onto tip, the rest of head untouched, so
+    what siblings built on its older ones can't conflict. Else its
+    commits replace head's for t, the rest of head replayed. Where
     taking head's out conflicts (a later commit needs them), they stay
     and a revert of them (revert; ones a head revert undid already
     revert to nothing) is stacked on head with the child's commits on
-    top. (new tip, None); (None, None) when head has the same patches
-    already; (None, the commit that conflicts)."""
+    top. (new tip, None, empty); new is None when head has the same
+    patches already; (None, the commit that conflicts, empty): one of
+    the child's own where there is one, else marked `theirs`; `kept` is
+    the landed tip head still holds. empty: subjects of the child's
+    commits that came out empty on head."""
     mine = log_of(hpath, f'{base}..{cur}')
     hc = log_of(hpath, f'{base}..{tip}')
-    if pids(hpath, mine) == pids(hpath, [c for c in hc
-                                          if c['ticket'] == t]):
-        return None, None
-    first = next((i for i, c in enumerate(hc) if c['ticket'] == t), None)
-    if first is None:
-        onto, rest = tip, []
-    else:
-        onto = sh('git', '-C', hpath, 'rev-parse',
-                  f'{hc[first]["sha"]}^').strip()
-        rest = [c for c in hc[first:] if c['ticket'] != t]
+    held = [c for c in hc if c['ticket'] == t]
+    was, empty = r.get('tip') or r.get('held'), r.get('empty') or []
+    if pids(hpath, mine) == pids(hpath, held):
+        return None, None, empty
     for c in mine:
         c['as'] = t
+
+    def blank():
+        return [tagged(c['subj'], t) for c in mine if c.pop('empty', None)]
+    first = next((i for i, c in enumerate(hc) if c['ticket'] == t), None)
+    new_ones = kept = None
+    if was and holds(hpath, base, was, held, t, empty):
+        kept, new_ones = was, grown(hpath, base, was, mine)
+    if new_ones is None and first is None:
+        new_ones = mine
+    if new_ones is not None:
+        new, bad = replay(hpath, tip, new_ones, rerere=True)
+        if bad:
+            return None, dict(bad, kept=kept), empty
+        return (new if new != tip else None, None,
+                (empty if kept else []) + blank())
+    onto = sh('git', '-C', hpath, 'rev-parse',
+              f'{hc[first]["sha"]}^').strip()
+    rest = [c for c in hc[first:] if c['ticket'] != t]
     new, bad = replay(hpath, onto, rest + mine, rerere=True)
-    if not bad or first is None:
-        return new, bad
-    undos = {r['sha'] for _, r in pairs(hc)}
-    top, rbad = revert(hpath, tip, [c for c in hc[first:] if c['ticket']
-                                    == t and c['sha'] not in undos], t)
-    if rbad:
-        return None, bad
-    new, mbad = replay(hpath, top, mine, rerere=True)
-    return (new, None) if not mbad else (None, bad)
+    if not bad:
+        return new, None, blank()
+    blank()
+    undos = {x['sha'] for _, x in pairs(hc)}
+    top, rbad = revert(hpath, tip, [c for c in held
+                                    if c['sha'] not in undos], t)
+    if not rbad:
+        new, mbad = replay(hpath, top, mine, rerere=True)
+        if not mbad:
+            return new, None, blank()
+        bad = mbad
+    return None, dict(bad, kept=kept, theirs=not bad.get('as')), empty
 
 
 def autoland():
@@ -1919,6 +2062,9 @@ def autoland():
     if (q.get('next') or q.get('run') and not q['run'].get('end')) and \
             not checking(repo, head):
         run_checks(os.path.join(root, '.worktrees', head))
+
+
+LAND_KEYS = 'on', 'kept', 'theirs'  # a conflict's, for resolve_msg
 
 
 def land(root, repo, head, base, kids):
@@ -1971,13 +2117,17 @@ def land(root, repo, head, base, kids):
         left = []
         for item in todo:
             _, t, slug, cur = item
-            new, bad = land_one(hpath, base, tip, t, cur)
+            r = rec.get(slug, {})
+            new, bad, empty = land_one(hpath, base, tip, t, cur, r)
             if bad:
                 bads[slug] = (cur, bad)
                 left.append(item)
                 continue
             bads.pop(slug, None)
-            rec[slug] = {'tip': cur}
+            before = {'tip': r.get('tip') or r.get('held'),
+                      'empty': r.get('empty')}
+            rec[slug] = {'tip': cur, **{k: v for k, v in (
+                ('empty', empty), ('before', before['tip'] and before)) if v}}
             if new:
                 tip = new
                 moved.append(slug)
@@ -1992,9 +2142,11 @@ def land(root, repo, head, base, kids):
                        f'"{cut(bad["subj"], 60)}": '
                        f'{" ".join(bad.get("files") or [])}',
                 'conflict': {k: bad.get(k) for k in
-                             ('sha', 'short', 'subj', 'files')}}, base)
+                             ('sha', 'short', 'subj', 'files', 'on')}}, base)
             continue
-        rec[slug] = {'tip': r.get('tip'), 'bad': cur,
+        rec[slug] = {'tip': r.get('tip') or r.get('held'), 'bad': cur,
+                     **{k: v for k, v in (('empty', r.get('empty')), *(
+                         (k, bad.get(k)) for k in LAND_KEYS)) if v},
                      'why': f'conflict in {bad["short"]} '
                             f'"{cut(bad["subj"], 60)}": '
                             f'{" ".join(bad.get("files") or [])}',
@@ -2069,8 +2221,9 @@ def land_state(root, repo, slug, head):
                    state='noload', child_tip=cur)
     elif cur and rec.get('bad') == cur:
         out.update({k: rec[k] for k in ('why', 'sha', 'subj', 'files',
-                                         'head_tip', 'since') if k in rec},
-                   state='conflict')
+                                         'head_tip', 'since', *LAND_KEYS)
+                    if k in rec},
+                   state='conflict', child_tip=cur)
     else:
         hpath = os.path.join(root, '.worktrees', head)
         out.update(state='pending', why=(
@@ -2105,7 +2258,7 @@ def note_text(root, repo, slug, head, st):
     if st['state'] != 'conflict' or 'sha' not in st:
         return ''
     bad = {'sha': st['sha'], 'short': st['sha'][:11], 'subj': st['subj'],
-           'files': st['files']}
+           'files': st['files'], **{k: st.get(k) for k in LAND_KEYS}}
     return resolve_msg(head, base, bad, 'head-status autoland (queued for '
                        'your next turn, nothing woke you for it)')
 
@@ -2137,6 +2290,13 @@ def note(args):
     if chat:
         seen = cache_path(at[1], f'.noted-{at[2]}')
         key = f'{chat} {st.get("sha") or st.get("child_tip") or st["state"]}'
+        if st.get('theirs'):
+            key += f' {st["child_tip"]}'
+        elif st.get('sha'):
+            key = f'{key} ' + sh(
+                'git', '-C', top, 'rev-parse', '-q', '--verify',
+                f'refs/land-fix/{st["sha"]}').strip()
+            key = key.rstrip()
         if key in read(seen).splitlines():
             return
         with open(seen, 'a') as fh:
@@ -2878,6 +3038,9 @@ def park_msg(head, base, r):
         fix = (f'resolve the conflict of your {c["short"]} "{c["subj"]}" '
                f'in {" ".join(c.get("files") or [])} as you rebase (rerere '
                'records it, so head replays it the same way)')
+        if c.get('on'):
+            fix += (', or, when the rebase has no such conflict, where head '
+                    f'has it: {pick_steps(c)}')
     else:
         fix = ('fix these errors of the repo\'s head-check on your branch: '
                + '; '.join(cut(e, 200) for e in r.get('load') or []))
@@ -3390,7 +3553,7 @@ def unland(repo, head, hpath, branch, old, new, landed, errs, why):
     for slug in landed:
         r = rec.get(slug) or {}
         cur = r.get('tip')
-        rec[slug] = {'bad': cur, 'noload': True,
+        rec[slug] = {**(r.get('before') or {}), 'bad': cur, 'noload': True,
                      'why': f'head does not load with it: {cut(why, 120)}',
                      'load': errs[:20], 'files': gate_files(errs),
                      'head_tip': old, 'since': int(NOW)}
@@ -4160,11 +4323,13 @@ def pull_off(st, t, why, clash='', commit='', files=(), spots=(),
             done = f'head left as is: {stuck}'
         rec = landings(st['repo'], head)
         tip = rec.get(slug, {}).get('tip') or cur
+        empty = rec.get(slug, {}).get('empty')
         if cur and cur != tip:
-            rec[slug] = {'tip': None}
+            rec[slug] = {'tip': None, 'held': tip, 'empty': empty}
             done += f'; its newer tip {cur[:11]} lands at the next autoland'
         else:
-            rec[slug] = {'tip': None, 'bad': tip, 'broken': True,
+            rec[slug] = {'tip': None, 'held': tip, 'empty': empty,
+                         'bad': tip, 'broken': True,
                          'why': f'broken: {why}', 'reason': why,
                          'clash': clash, 'commit': commit, 'head_tip': old,
                          'since': int(NOW),
@@ -4365,7 +4530,8 @@ def unbroken(args):
         if not rec.get(slug, {}).get('broken'):
             print(f'{t}: not marked broken')
             return
-        rec[slug] = {'tip': None}
+        rec[slug] = {'tip': None, **{k: rec[slug].get(k) for k in
+                                     ('held', 'empty')}}
         write(cache_path(st['repo'], f'.landed-{st["head"]}.json'),
               json.dumps(rec))
     print(f'{t}: unbroken, lands at the next autoland')
