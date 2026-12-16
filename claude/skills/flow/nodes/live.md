@@ -15,6 +15,6 @@
 - Is it breaking anything else? Who else runs this code (shared
   code, other tenants, other jobs)? What do the logs, alerts,
   metrics and costs say since it went out? Read-only.
-- Works: in a shared repo, `wt ra` and stop: no post, no draft.
-  Rasmus announces on demand (`wd tm`), which asks me for a draft
-  then (announce node). A tooling repo: `wt done`.
+- Works: in a shared repo, write its draft now, while I still know
+  the work (announce node), then `wt ra` and stop. Never post it:
+  Rasmus sends it (`wd tm`). A tooling repo: `wt done`.

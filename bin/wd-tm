@@ -8,18 +8,23 @@ draft into one doc I edit, then `wd tmsend` posts it as me.
   wd tm NAME [REF...]    build doc NAME from those units (args or
                          piped), else the TO ANNOUNCE units in topic
                          NAME; then open it in $EDITOR. An existing
-                         doc and no refs: open it (--rebuild: build)
+                         doc and no refs: open it (--rebuild: build it
+                         anew from the same units, edits lost)
   wd tmgroup NAME [REF...]   the same, one post per place: a line
                          per ship under its topic's heading
   wd tmsend NAME [--dry-run]   post the doc (below)
+  wd tm --has SESSION    exit 0 when its draft is there and readable,
+                         else 1 and what is wrong with which file
+  wd tm --ask ROOT...    ask those worktrees' agents for a draft
 
 Drafts: $LOCAL_CONFIG/announce/<slug>.md, written by the unit's agent
-(flow announce node): `to: CHANNEL [THREAD-PERMALINK]` lines (one per
-place), `line: <one line>`, `---`, the full post; or `no post: <why>`.
-A unit without one is told to write it (wt-tell, key
-`wd-tm:<day>:NAME`, `wd told tm` follows up) and waited on (--wait
-SECS, default $WD_TM_WAIT or 600; 0: no wait); who didn't answer, and
-the no-post verdicts, land in the doc's trailing comment.
+(flow announce node) before its `wt ra`, which refuses without one:
+`to: CHANNEL [THREAD-PERMALINK]` lines (one per place), `line: <one
+line>`, `---`, the full post; or `no post: <why>`. Nothing here waits
+on an agent: a unit without a draft (parked by hand or from Linear) is
+asked in the background, quiet or not (wt-tell, key `wd-tm:<day>`,
+once a day; `wd told tm` follows up), and listed with the no-post
+verdicts in the doc's trailing comment.
 
 The doc, $LOCAL_CONFIG/announce/docs/NAME.md, is blocks:
   --- to: #channel  thread: <permalink|->
@@ -45,7 +50,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 from datetime import date
 from importlib.machinery import SourceFileLoader
 
@@ -127,25 +131,31 @@ def draft(u):
     return {"to": to, "line": line, "post": post.strip()}
 
 
-def tell(u, name):
+def ask(us):
     lead = run([os.path.join(BIN, "flow-lead"), "announce"]).stdout
-    msg = (f"{lead}Rasmus runs `wd tm {name}` to announce what shipped. "
-           f"Draft this work's announcement, per the announce node, "
-           f"into {draft_file(u)} (its format is there), or write "
-           f"`no post: <why>` there. Post nothing, send nothing; end "
-           f"the turn once it is written.")
-    p = run(["wt-tell", u["path"], f"wd-tm:{date.today()}:{name}", "",
-             msg], env=dict(os.environ, CLAUDE_MSG_FROM="wd tm (jrb)"))
-    if p.returncode:
-        say(f"{u['key']}: not told ({p.stderr.strip()})")
-    else:
-        say(f"told {u['key']}: draft into {draft_file(u)}")
+    for u in us:
+        msg = (f"{lead}This work is in TO ANNOUNCE without a draft. "
+               f"Write its announcement, per the announce node, into "
+               f"{draft_file(u)} (its format is there), or write "
+               f"`no post: <why>` there. Post nothing, send nothing; "
+               f"end the turn once it is written.")
+        subprocess.Popen(
+            ["wt-tell", u["path"], f"wd-tm:{date.today()}",
+             f"{u['key']}: no announcement draft, its agent can't be "
+             f"asked", msg],
+            env=dict(os.environ, CLAUDE_MSG_FROM="wd tm (jrb)",
+                     WT_QUIET_SEND="1"),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def wait(us, secs):
-    end = time.time() + secs
-    while any(draft(u) is None for u in us) and time.time() < end:
-        time.sleep(min(5, max(0, end - time.time())))
+def has(session):
+    u = {"session": session}
+    d = draft(u)
+    if d and "bad" not in d:
+        return 0
+    print(f"{draft_file(u)}: {d['bad'] if d else 'no draft'}")
+    return 1
 
 
 def topics(us):
@@ -195,7 +205,9 @@ def assemble(name, us, group):
     for u in us:
         d = ds[u["key"]]
         if d is None:
-            rest.append(f"{u['key']}: no draft (did not answer)")
+            rest.append(f"{u['key']}: no draft yet, asked for one (once "
+                        f"it is in: wd {'tmgroup' if group else 'tm'} "
+                        f"{name} --rebuild)")
         elif "no" in d:
             rest.append(f"{u['key']}: no post: {d['no']}")
         elif "bad" in d:
@@ -230,7 +242,7 @@ def listing():
     return names
 
 
-def build(name, refs, group, secs):
+def build(name, refs, group):
     if not refs:
         p = run(["wt", "ls", "--refs", "board:to-announce",
                  f"topic:{name}"])
@@ -242,14 +254,10 @@ def build(name, refs, group, secs):
     if not us:
         return 1
     missing = [u for u in us if draft(u) is None]
-    for u in missing:
-        tell(u, name)
-    if missing and secs > 0:
-        say(f"waiting up to {secs}s for {len(missing)} draft(s)")
-        wait(missing, secs)
-    late = [u["key"] for u in missing if draft(u) is None]
-    if late:
-        say("no draft from: " + " ".join(late))
+    if missing:
+        ask(missing)
+        say("no draft yet, asking in the background (wd told tm): "
+            + " ".join(u["key"] for u in missing))
     assemble(name, us, group)
     print(doc_path(name))
     edit(name)
@@ -397,8 +405,13 @@ def send(name, dry):
 
 def main(argv):
     group = mode_send = dry = rebuild = False
-    secs = int(os.environ.get("WD_TM_WAIT") or 600)
     args, i = [], 0
+    if argv[:1] == ["--has"] and len(argv) == 2:
+        return has(argv[1])
+    if argv[:1] == ["--ask"]:
+        ask([{"path": p, "session": s, "key": key_of(s)} for p in argv[1:]
+             for s in [os.path.basename(p).replace(".", "_")]])
+        return 0
     while i < len(argv):
         a = argv[i]
         if a in ("-h", "--help"):
@@ -412,9 +425,6 @@ def main(argv):
             dry = True
         elif a == "--rebuild":
             rebuild = True
-        elif a == "--wait":
-            i += 1
-            secs = int(argv[i])
         else:
             args.append(a)
         i += 1
@@ -447,7 +457,9 @@ def main(argv):
     if not refs and os.path.exists(doc_path(name)) and not rebuild:
         edit(name)
         return 0
-    return build(name, refs, group, secs)
+    if not refs and rebuild:
+        refs = [u["ref"] for u in unitmap(name).values()]
+    return build(name, refs, group)
 
 
 if __name__ == "__main__":

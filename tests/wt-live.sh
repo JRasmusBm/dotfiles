@@ -76,7 +76,25 @@ check 'Needs announcement not set' \
 
 echo '# live'
 git -C "$_r" pull -q --ff-only origin main
+_df="$LOCAL_CONFIG/announce/y.md"
+export CLAUDECODE=1
 wt_ y ra && _rc=0 || _rc=$?
+check 'wt ra by an agent refuses without a draft, naming the file' \
+  'test "$_rc" != 0 && insec "PROD REVIEW" fix/jrb/y \
+    && grep -qF "$_df: no draft" "$_t/err"'
+mkdir -p "${_df%/*}" && echo 'no post: internal' > "$_df"
+wt_ y ra && _rc=0 || _rc=$?
+check 'and passes with one' \
+  'test "$_rc" = 0 && insec "TO ANNOUNCE" fix/jrb/y'
+unset CLAUDECODE
+rm "$_df"
+wt_ y rp
+: > "$FAKE/calls"
+wt_ y ra && _rc=0 || _rc=$?
+for _i in $(seq 50); do
+  grep -q '^wt-tell .*wd-tm:' "$FAKE/calls" && break; sleep 0.1; done
+check 'by hand without one: parked, its agent asked' \
+  'grep -q "^wt-tell .*/y wd-tm:" "$FAKE/calls"'
 check 'wt ra passes' 'test "$_rc" = 0 && insec "TO ANNOUNCE" fix/jrb/y'
 wt_ x done && _rc=0 || _rc=$?
 check 'wt done passes' 'test "$_rc" = 0'

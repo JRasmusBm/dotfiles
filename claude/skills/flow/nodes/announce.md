@@ -1,13 +1,14 @@
 # Needs announcement
 
-Rasmus asked for a draft (`wd tm`): he sends it, never me. Answer
-these, then write the draft, or a no-post verdict, to the file the
-tell names, and end the turn.
+The draft is ready before `wt ra`, so `wd tm` opens at once: Rasmus
+sends it, never me. Answer these, write the draft, or a no-post
+verdict, to `$LOCAL_CONFIG/announce/<tmux session>.md` (`wt ra` names
+it), then `wt ra` if not parked there yet, and end the turn.
 
-- Is it still unsettled? Is the ticket still in Needs announcement
-  (Rasmus moving it on, e.g. to Done, means he decided it needed no
-  post; an agent's `wt done` doesn't), and has nobody announced it
-  yet, in the channel or from a related ticket?
+- Is it still unsettled? Did Rasmus move the ticket on himself, e.g.
+  to Done (he decided it needed no post; an agent's `wt done` doesn't
+  mean that), or has somebody announced it already, in the channel or
+  from a related ticket?
 - Is the change in a shared repository where communication even
   makes sense?
 - Has it reached the people it's for? An internal fix is for the
