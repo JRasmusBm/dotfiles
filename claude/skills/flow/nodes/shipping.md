@@ -1,22 +1,15 @@
 # Shipping: rolling forward or stopping
 
-- Who decided to ship, Rasmus or me? His word: how hard can I push
-  to roll forward before giving up? My own call: does what came in
-  shake the confidence I shipped on, so I stop sooner?
+Goal is to ship the PR in a safe way (if at all possible).
+
+## Triaging and handling reviews
+
+- Who decided to ship, Rasmus or me?
+  - His word: how hard can I push to roll forward before giving up?
+  - My own call: does what came in shake the confidence I shipped on, so I stop sooner?
 - Have I learned something that could cause an incident or a
-  security risk? Then out of shipping now, whoever decided it
-  (draft again, `wt ip`), and ask him (waiting node).
-- Can I roll forward safely, or am I patching blind? Stopping is
-  always open: out of shipping, and ask him what I need.
-- CI red or a gate refused: my change, or the base, a flake,
-  something others hit too? Is someone already fixing it (an open
-  PR, another agent)? Then wait on theirs (waiting node), don't fix
-  it twice. A merge gate or ship tool rejected the PR: a cause to
-  fix, not a handoff. Its reason says what would pass: change the
-  PR to that (gated files, e.g. CI workflows, to their own PR; a
-  review it waits on: request it now, don't wait out a rate limit)
-  and ship again. Him only when no fix keeps the purpose: why in one
-  line, and ship the rest.
+  security risk? Not safe to continue? Ticket back to owner review, PR back in draft.
+- Can I roll forward and/or fix safely? Then get cracking!
 - Did CI finish on this head, or did a later push cancel it?
   Cancelled is unknown, not green.
 - What does it tell me about the change? Does it lower my
@@ -45,3 +38,15 @@
   review have finished. Each push buys another round.
 - Once it's green: does the plan from before still hold (the ship
   date, the scope), or was it only carried over?
+
+### Broken CI / ship queue
+
+- Is it my change or the base? A flake? Something others will hit too?
+- If affecting others:
+  - It's urgent.
+  Is someone already fixing it (an open PR, another agent)? Wait on theirs (see `flow waiting`)
+
+### Gate refusal
+
+- A merge gate or ship tool rejected the PR. Its reason says what would pass.
+- See the Triage section above, roll forward safely if at all possible.
