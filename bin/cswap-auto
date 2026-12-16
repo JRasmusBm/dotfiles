@@ -54,11 +54,7 @@ _pace_tick() {
 }
 
 _tick() {
-  # priority-consume-first: highest cswap priority first, then the
-  # account whose weekly (and Fable) window resets soonest. Pin an
-  # account by priority (this week magnus is priority 2).
-  cswap auto --once --threshold "${CSWAP_AUTO_THRESHOLD:-98}" \
-    --strategy priority-consume-first --model Fable
+  cswap auto --once --threshold "${CSWAP_AUTO_THRESHOLD:-98}"
   tok-pace --refresh
   _pace_tick
 }
