@@ -7,7 +7,9 @@
 # park the child they come from when its commits are still on head as
 # checked (head's current tip replayed without it, later landings
 # kept), leave one that pushed since to the next check, and never move
-# head back: errors nobody owns keep head as it is.
+# head back: errors nobody owns keep head as it is, told until a check
+# of its tip has none. A hand commit on head is never undone, a merge
+# commit never replayed away. `restack-check OLD NEW` still checks.
 # Temp repo, HOME and LOCAL_CONFIG; notify, wt-tell and gh faked; the
 # hook a trusted fake (as tests/head-load-gate.sh's) that hangs while
 # $FAKE/hang exists.
@@ -200,6 +202,115 @@ check 'the next check says those errors are still there' \
   'grep -q "^kept $_t8 .*still has 1 errors nobody owns" "$_am"'
 check 'the overview says so' \
   '(cd "$_h" && head-status --view) 2>/dev/null | grep -q "^AUTOLAND KEPT"'
+
+# The errors head kept stay known until a check of its tip has none.
+child abc-7-zeta g.txt 'NEEDS:nope.txt' 'feat(zeta): needs nope (ABC-7)'
+land
+settled
+check 'a child parked since: the errors head kept are still told' \
+  'jq -e ".[\"abc-7-zeta\"].parked" "$_j" > /dev/null &&
+   test ! -f "$_h/z.txt" &&
+   grep -q "^kept $(tip) .*still has 1 errors nobody owns" "$_am" &&
+   (cd "$_h" && head-status --view) 2>/dev/null | grep -q "^AUTOLAND KEPT"'
+
+# A hand commit on top of the one move the round checks.
+hand() {  # file, line, subject: his own commit on head
+  printf '%s\n' "$2" > "$_h/$1"
+  git -C "$_h" add "$1" && git -C "$_h" commit -q -m "$3"
+}
+child abc-5-delta d.txt delta2 'feat(delta): d again (ABC-5)'
+touch "$FAKE/hang"
+land
+hung "$(tip)"
+child abc-3-beta b.txt beta4 'feat(beta): b at last (ABC-3)'
+land
+hand h.txt 'NEEDS:nope3.txt' 'chore: my own tweak'
+_t9="$(tip)"
+rm "$FAKE/hang"
+settled
+check 'errors of a hand commit on the landing checked: nothing undone' \
+  'test "$(tip)" = "$_t9" && test "$(cat "$_h/b.txt")" = beta4 &&
+   jq -e ".[\"abc-3-beta\"] | .noload | not" "$_j" > /dev/null &&
+   grep -q "^kept $_t9 .*head also moved by more than autoland" "$_am"'
+check 'new errors head keeps join the ones it kept before' \
+  'jq -e ".kept | length == 2 and (tostring | test(\"z.txt\") and
+     test(\"nope3.txt\"))" "$_q" > /dev/null'
+hand h.txt fixed 'chore: my own tweak, fixed'
+child abc-10-gone z.txt z2 'fix: z back (ABC-10)'
+land
+settled
+check 'a check of a tip without them: gone' \
+  'jq -e ".kept == []" "$_q" > /dev/null && grep -q "; loads$" "$_am"'
+
+# The call of a head-status from before the queue.
+_o="$(tip)"
+hand i.txt i 'feat(beta): i (ABC-3)'
+_t10="$(tip)"
+printf 'checking %s landed abc-3-beta; load check since 10:00' "$_t10" \
+  > "$_am"
+(cd "$_h" && head-status restack-check "$_o" "$_t10" \
+  --autoland abc-3-beta) 2>> "$_t/err"
+check 'restack-check OLD NEW --autoland: that move is checked' \
+  'test "$(runs "$_t10")" = 1 && grep -q "^landed .*; loads$" "$_am" &&
+   jq -e ".next == null and .run == null" "$_q" > /dev/null'
+
+# A hand commit during a restack's check, a child then parked.
+base() {  # subject: what is staged in the main checkout, on base
+  git -C "$_r" commit -q -m "$1" && git -C "$_r" push -q origin main
+}
+git init -q --bare "$_t/o.git"
+git -C "$_r" remote add origin "$_t/o.git"
+echo q > "$_r/q.txt"
+git -C "$_r" add q.txt
+base 'add q'
+(cd "$_h" && head-status restack) > /dev/null 2>> "$_t/err"
+settled
+_base="$(git -C "$_r" rev-parse main)"
+child abc-8-eta j.txt 'NEEDS:q.txt' 'feat(eta): needs q (ABC-8)'
+land
+settled
+git -C "$_r" rm -q q.txt
+base 'drop q'
+touch "$FAKE/hang"
+(cd "$_h" && head-status restack) > /dev/null 2>> "$_t/err"
+hung "$(tip)"
+hand k.txt 'NEEDS:nope4.txt' 'chore: another tweak'
+rm "$FAKE/hang"
+settled
+check 'a child parked under a hand commit: the restack is not undone' \
+  'jq -e ".[\"abc-8-eta\"].parked" "$_j" > /dev/null &&
+   test -f "$_h/k.txt" && test ! -f "$_h/j.txt" &&
+   grep -q "^kept $(tip) " "$_c/.restack-abc-1-head"'
+_t11="$(tip)"
+(cd "$_h" && head-status broken) > "$_t/broken" 2>&1
+check 'nor by `head-status broken`, which says head moved since' \
+  'test "$(tip)" = "$_t11" &&
+   grep -q "head moved since the restack" "$_t/broken"'
+
+# A merge commit on head: parking would drop what it holds.
+child abc-9-theta l.txt 'NEEDS:nope5.txt' 'feat(theta): nope5 (ABC-9)'
+touch "$FAKE/hang"
+land
+_t12="$(tip)"
+hung "$_t12"
+git -C "$_h" branch side
+hand m.txt m 'chore: m'
+git -C "$_r" worktree add -q "$_t/side" side
+echo n > "$_t/side/n.txt"
+git -C "$_t/side" add n.txt
+git -C "$_t/side" commit -q -m 'chore: n'
+git -C "$_h" merge -q --no-ff --no-commit side 2> /dev/null
+echo own > "$_h/o.txt"
+git -C "$_h" add o.txt
+git -C "$_h" commit -q -m 'merge side'
+_t13="$(tip)"
+rm "$FAKE/hang"
+settled
+check 'a merge commit on head: its content kept, the child not parked' \
+  'test "$(tip)" = "$_t13" && test "$(cat "$_h/o.txt")" = own &&
+   jq -e ".[\"abc-9-theta\"] | .parked | not" "$_j" > /dev/null &&
+   grep -q "^kept $_t12 .*ABC-9 off head would lose what merge" "$_am"'
+
 check 'nobody is pinged' '! test -s "$FAKE/notify"'
 
 exit "$_fail"

@@ -28,7 +28,10 @@ head.
                                  base is due: the check after a landing
                                  would put it off (launchd
                                  com.jrasmusbm.head-status-sync, every
-                                 minute)
+                                 minute). A render past
+                                 HEAD_STATUS_RENDER_WAIT seconds (50) is
+                                 logged and skips the cache and the
+                                 hook (fed by the render), nothing else
   head-status autoland           land every live child whose branch
                                  moved since its last landing: its
                                  commits base..tip (no merges) replace
@@ -270,12 +273,14 @@ refs/restack/<head>/), moved there compare-and-swap, and that tip
 checked by the next round. Head may have moved since the round's tip:
 a later landing stays, and so does a child whose tip moved since or
 whose commits left head (the next round judges it). Errors no live
-child owns, when the round checked one move and head is still at its
-tip: an autoland's landing is moved back (its children `noload`,
+child owns, when the round checked one move and head is still at the
+tip that move made: an autoland's landing is moved back (its children `noload`,
 retried when their tip moves), a restack undone as `broken` with no
 ticket does it, marked `reverted`; else head is `kept` as it is, its
-later moves never undone, and the next round that loads says how many
-of those errors are still there. A parked child is `parked` in
+other moves (a hand commit too) never undone, and it stays `kept`
+until a check of its tip has none of those errors. Nor is a child
+parked while head holds a merge commit (the replay would lose its
+content): `kept` too. A parked child is `parked` in
 .landed-<head> (land dim, OFF HEAD in the overview, a note at its
 agent's next turn) and told once per error set or conflict (wt-tell,
 which revives its chat) a work order: rebase on base with rerere, fix
@@ -380,6 +385,7 @@ UP_WAIT = float(os.environ.get('HEAD_STATUS_UP_WAIT') or 90)
 UP_QUIET = float(os.environ.get('HEAD_STATUS_UP_QUIET') or 5)
 RESTACK_EVERY = float(os.environ.get('HEAD_STATUS_RESTACK_EVERY') or H)
 FETCH_WAIT = float(os.environ.get('HEAD_STATUS_FETCH_WAIT') or M)
+RENDER_WAIT = float(os.environ.get('HEAD_STATUS_RENDER_WAIT') or 50)
 ROUNDS = 4
 TICKET = re.compile(r'\b[A-Z][A-Z0-9]*-[0-9]+\b')
 SCOPE = re.compile(r'^(?:\[[^\]]*\]\s*)?[a-z]+\(([^)]+)\)')
@@ -1354,28 +1360,8 @@ def stale(root, slug):
                 '`wt head off` there if done\n')
 
 
-def sync_one(root, slug):
-    out = gone = stale(root, slug)
-    if not gone:
-        try:
-            p = subprocess.run(
-                [sys.executable, os.path.abspath(__file__), '--full', 'all',
-                 '--view'],
-                cwd=os.path.join(root, '.worktrees', slug),
-                capture_output=True, text=True, timeout=50,
-                env=dict(os.environ, HEAD_STATUS_SYNC='1'))
-        except subprocess.TimeoutExpired:
-            print(f'head-status sync: {slug} timed out', file=sys.stderr)
-            return
-        out = p.stdout
-        if p.returncode or not out:
-            print(f'head-status sync: {slug}: {p.stderr.strip()}',
-                  file=sys.stderr)
-            return
-    write(cache_path(os.path.basename(root), slug), out)
-    if gone:
-        return
-    kids = read(cache_path(os.path.basename(root), f'.children-{slug}'))
+def children_hook(root, repo, slug):
+    kids = read(cache_path(repo, f'.children-{slug}'))
     try:
         p = subprocess.run(['jrb-hook', root, 'children', slug],
                            input=kids, text=True, capture_output=True,
@@ -1386,8 +1372,35 @@ def sync_one(root, slug):
     except (OSError, subprocess.TimeoutExpired):
         print(f'head-status children: {slug}: hook failed',
               file=sys.stderr)
+
+
+def sync_one(root, slug):
+    repo = os.path.basename(root)
+    out = gone = stale(root, slug)
+    if not gone:
+        try:
+            p = subprocess.run(
+                [sys.executable, os.path.abspath(__file__), '--full', 'all',
+                 '--view'],
+                cwd=os.path.join(root, '.worktrees', slug),
+                capture_output=True, text=True, timeout=RENDER_WAIT,
+                env=dict(os.environ, HEAD_STATUS_SYNC='1'))
+        except subprocess.TimeoutExpired:
+            print(f'head-status sync: {slug} timed out', file=sys.stderr)
+            p = None
+        out = p and p.stdout
+        if p and (p.returncode or not out):
+            print(f'head-status sync: {slug}: {p.stderr.strip()}',
+                  file=sys.stderr)
+            return
+    if out:
+        write(cache_path(repo, slug), out)
+    if gone:
+        return
+    if out:
+        children_hook(root, repo, slug)
     steps = [['autoland'], ['restack', '--auto']]
-    if catch_up_due(os.path.basename(root), slug):
+    if catch_up_due(repo, slug):
         steps.reverse()
     for step in steps:
         p = subprocess.run([sys.executable, os.path.abspath(__file__),
@@ -2005,7 +2018,7 @@ def land(root, repo, head, base, kids):
                   f'{old[:9]} → {tip[:9]}{note}; load check after it '
                   f'{check_when(repo, head)}; errors it adds park their '
                   'children')
-            check_after(repo, head, hpath, old, 'autoland', moved)
+            check_after(repo, head, hpath, old, tip, 'autoland', moved)
     for slug, r in rec.items():
         if r.get('parked') and 'told' not in r:
             tell_park(root, head, base, slug, r)
@@ -2224,12 +2237,18 @@ def catch_up_due(repo, head):
     return NOW - at >= RESTACK_EVERY
 
 
+def merge_on(hpath, rng):
+    """The newest merge commit in rng, whose own content a replay
+    loses, or ''."""
+    return sh('git', '-C', hpath, 'log', '-1', '--merges',
+              '--format=%h "%s"', rng).strip()
+
+
 def catch_up_loses(hpath, base, mb, old, tip):
     """What moving head from mb, its merge-base, onto base's tip would
     destroy, or '': a merge commit's own content (a replay skips
     merges), or an untracked or ignored file where base adds one."""
-    merge = sh('git', '-C', hpath, 'log', '-1', '--merges',
-               '--format=%h "%s"', f'{base}..{old}').strip()
+    merge = merge_on(hpath, f'{base}..{old}')
     if merge:
         return f'lose what merge commit {cut(merge, 60)} holds'
     there = set()
@@ -2398,7 +2417,7 @@ def restack(auto):
             write(mark, f'checking {new} {done}; load check after it '
                   f'{check_when(repo, head)}; errors it adds park '
                   'their children')
-            check_after(repo, head, hpath, old, 'restack')
+            check_after(repo, head, hpath, old, new, 'restack')
             say(read(mark).removeprefix(f'checking {new} '), False)
         else:
             say('head moved meanwhile; run it again', False)
@@ -2492,6 +2511,8 @@ def move_head(hpath, branch, old, new, why, wait=False):
 
 # --- load gate --------------------------------------------------------
 
+# A safety margin, until checks under sync's Interactive priority are
+# measured.
 GATE_TIMEOUT = 5400
 GATE_RETRY = 600
 LINE_COL = re.compile(r'\(\d+,\d+\)|:\d+:\d+|:\d+(?=:)')
@@ -3037,8 +3058,10 @@ def check_when(repo, head):
 def owed_path(repo, head):
     """.checks-<head>.json: {'next': the moves of head no check took
     yet, 'run': the ones the running (or last failed) check took,
-    'kept': errors nobody owns that head kept}; a set of moves is
-    {'old': the tip they started from, 'moves', 'steps', 'landed'}.
+    'kept': errors head kept, until a check of its tip has none of
+    them}; a set of moves is
+    {'old': the tip they started from, 'tip': the one the last made
+    (None: something else moved head too), 'moves', 'steps', 'landed'}.
     Written under head's lock."""
     return cache_path(repo, f'.checks-{head}.json')
 
@@ -3054,21 +3077,26 @@ def owe(a, b):
     """Two sets of moves as one: a's old tip, both's moves."""
     if not a or not b:
         return dict(a or b or {}) or None
-    return {'old': a['old'], 'moves': a['moves'] + b['moves'],
+    return {'old': a['old'], 'tip': b['tip'],
+            'moves': a['moves'] + b['moves'],
             'steps': sorted(set(a['steps']) | set(b['steps'])),
             'landed': list(dict.fromkeys(a['landed'] + b['landed']))}
 
 
-def check_after(repo, head, hpath, old, step, landed=()):
-    """Head moved from old by step (restack, or autoland landing the
+def check_after(repo, head, hpath, old, new, step, landed=()):
+    """Head moved old → new by step (restack, or autoland landing the
     children landed): the move owes a load check, run by restack-check.
     The caller holds head's lock."""
+    owe_check(repo, head, old, new, step, landed)
+    run_checks(hpath)
+
+
+def owe_check(repo, head, old, new, step, landed=()):
     q = owed(repo, head)
-    q['next'] = owe(q.get('next'), {'old': old, 'moves': 1,
-                                    'steps': [step],
+    q['next'] = owe(q.get('next'), {'old': old, 'tip': new,
+                                    'moves': 1, 'steps': [step],
                                     'landed': list(landed)})
     write(owed_path(repo, head), json.dumps(q))
-    run_checks(hpath)
 
 
 def run_checks(hpath):
@@ -3081,15 +3109,23 @@ def run_checks(hpath):
         stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def restack_check():
+def restack_check(args=()):
     """`head-status restack-check`, detached by each move of head and
     by autoland while a check is owed and none runs: one at a time per
     head (check_lock; another returns at once), it checks head's newest
     tip against the tip the owed moves started from, until none is
     owed. Moves meanwhile wait for the next round; none restarts or
-    stops the running one."""
+    stops the running one. `OLD NEW [--autoland SLUG...]`: the call of
+    a head-status from before the queue, still running as this file
+    replaced it; that move is owed first."""
     os.environ['HEAD_STATUS_GATE_WAIT'] = '1'
     _, repo, head, _, _ = locate()
+    if args:
+        with head_lock(repo, head, UNDO_WAIT) as got:
+            if not got:
+                sys.exit('head-status restack-check: head\'s lock is held')
+            owe_check(repo, head, args[0], args[1],
+                      'autoland' if args[3:] else 'restack', args[3:])
     while True:
         with check_lock(repo, head, 0) as got:
             if not got:
@@ -3124,10 +3160,14 @@ def check_round():
         seen = landings(repo, head)
         branch = sh('git', '-C', hpath, 'branch', '--show-current').strip()
         new = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
-        marks = {}
-        for step in run['steps']:
+        marks, others = {}, {}
+        for step in ('restack', 'autoland'):
             fn = cache_path(repo, f'.{step}-{head}')
             m = read(fn)
+            if step not in run['steps']:
+                if m.startswith('kept '):
+                    others[step] = m
+                continue
             if m.startswith('checking ') and WAITS in m:
                 m = m.replace(WAITS, f'since {hhmm(time.time())}')
                 write(fn, m)
@@ -3154,12 +3194,17 @@ def check_round():
                     q['run'] = dict(run, end=what)
                 else:
                     q['run'] = None
-                    q['kept'] = end[2] if state == 'kept' else []
+                    if state in ('kept', 'loads'):
+                        q['kept'] = end[2] if state == 'kept' else []
+                    elif state == 'reverted' and q.get('kept'):
+                        end = (state, f'{what}; still has '
+                               f'{len(q["kept"])} errors head kept')
                 if state == 'parked':
                     q['next'] = owe(end[2], q.get('next'))
                 write(owed_path(repo, head), json.dumps(q))
             at = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
-            end_marks(repo, head, marks, *end[:2],
+            end_marks(repo, head, dict(marks, **others)
+                      if end[0] == 'loads' else marks, *end[:2],
                       at if end[0] == 'reverted' else new)
     return 'done'
 
@@ -3194,7 +3239,7 @@ def end_marks(repo, head, marks, state, what, sha):
 
 def verdict(repo, head, hpath, branch, run, old, new, seen, kept):
     """The load gate of new against old, and what follows: (state,
-    what[, extra]). 'loads'; 'kept' (errors nobody owns stay on head,
+    what[, extra]). 'loads'; 'kept' (errors stay on head,
     extra: them); 'unchecked' (the check failed, or what errors it found
     has to wait for the next round); 'parked' (children taken off head,
     extra: the moves that owes); 'reverted' (head moved back to old)."""
@@ -3205,13 +3250,13 @@ def verdict(repo, head, hpath, branch, run, old, new, seen, kept):
         return 'unchecked', errs[0] + (
             ', `head-status broken` undoes it'
             if run['steps'] == ['restack'] else '')
+    was = {LINE_COL.sub('', ln) for ln in kept}
+    try:
+        still = [ln for ln in gate_errors(repo, head, hpath, new)
+                 if LINE_COL.sub('', ln) in was]
+    except GateDown as e:
+        return 'unchecked', str(e)
     if ok:
-        was = {LINE_COL.sub('', ln) for ln in kept}
-        try:
-            still = [ln for ln in gate_errors(repo, head, hpath, new)
-                     if LINE_COL.sub('', ln) in was]
-        except GateDown as e:
-            return 'unchecked', str(e)
         return ('kept', f'still has {len(still)} errors nobody owns: '
                 f'{cut(still[0], 80)}', still) if still else ('loads', '')
     root, repo, head, base, kids = locate()
@@ -3237,12 +3282,13 @@ def verdict(repo, head, hpath, branch, run, old, new, seen, kept):
         if end[0] != 'retry' or time.time() >= stop:
             break
         time.sleep(min(30, UNDO_WAIT))
+    still += [ln for ln in errs if LINE_COL.sub('', ln) not in was]
     if end[0] == 'retry':
-        return 'unchecked' if owned else 'kept', end[1], \
-            [ln for ln, _ in lone]
+        return 'unchecked' if owned else 'kept', end[1], still
     if end[0] == 'kept':
-        return 'kept', f'it adds errors nobody owns: {why}; not reverted: ' \
-            f'{end[1]}', [ln for ln, _ in lone]
+        return 'kept', (f'it adds errors: {cut(errs[0], 80)}; {end[1]}'
+                        if owned else f'it adds errors nobody owns: {why}; '
+                        f'not reverted: {end[1]}'), still
     return end
 
 
@@ -3253,11 +3299,17 @@ def park_owners(root, repo, head, base, kids, hpath, branch, run, new, mb,
     commit conflicts then parked too, head moved there and each parked
     and told. Only a child still on head as the round saw it (its
     landed tip unchanged since) and only while head stays on a base
-    that has mb; the rest waits for the next round. The caller holds
-    head's lock."""
+    that has mb; the rest waits for the next round. Head is kept when it
+    holds a merge commit, whose content the replay would lose. The
+    restack undo_restack undoes follows head only when nothing but
+    autoland moved it since. The caller holds head's lock."""
     cur = sh('git', '-C', hpath, 'rev-parse', 'HEAD').strip()
     cmb = sh('git', '-C', hpath, 'merge-base', base, cur).strip()
     names = ' '.join(sorted(t for t, _ in owned.values()))
+    merge = merge_on(hpath, f'{base}..{cur}')
+    if merge:
+        return 'kept', (f'taking {names} off head would lose what merge '
+                        f'commit {cut(merge, 60)} holds')
     if subprocess.run(['git', '-C', hpath, 'merge-base', '--is-ancestor',
                        mb, cmb]).returncode:
         return 'unchecked', (f'errors of {names}, but head went back to '
@@ -3282,11 +3334,12 @@ def park_owners(root, repo, head, base, kids, hpath, branch, run, new, mb,
         return 'kept', (f'taking {parked_names(parked)} off head conflicts '
                         f'in {bad["short"]}, no live child of '
                         f'{bad["ticket"] or "its ticket"} to park')
+    snap = json.loads(read(before_path(repo, head)) or 'null')
+    ours = snap and not since_restack(hpath, branch, snap['new'])
     note = move_head(hpath, branch, cur, n, 'head-status restack')
     if note is None:
         return 'retry', 'head moved meanwhile'
-    snap = json.loads(read(before_path(repo, head)) or 'null')
-    if snap:
+    if ours:
         snap['new'] = n
         write(before_path(repo, head), json.dumps(snap))
     park(root, repo, head, base, parked)
@@ -3297,7 +3350,8 @@ def park_owners(root, repo, head, base, kids, hpath, branch, run, new, mb,
                f'refs/restack/{head}/{c["sha"]}', c['sha'])
     return 'parked', (f'off head till they push: {parked_names(parked)} '
                       f'(told), head {cur[:9]} → {n[:9]}{note}'), \
-        dict(run, landed=[s for s in run['landed'] if s not in parked])
+        dict(run, tip=n if cur == run['tip'] else None,
+             landed=[s for s in run['landed'] if s not in parked])
 
 
 def revert_move(repo, head, hpath, branch, run, old, new, errs, why):
@@ -3309,6 +3363,8 @@ def revert_move(repo, head, hpath, branch, run, old, new, errs, why):
         return 'kept', f'head moved on to {cur[:9]}, those moves stay'
     if run['moves'] != 1:
         return 'kept', f'{run["moves"]} moves checked as one'
+    if new != run['tip']:
+        return 'kept', 'head also moved by more than autoland or restack'
     state, what = unland(repo, head, hpath, branch, old, new,
                          run['landed'], errs, why) \
         if run['steps'] == ['autoland'] else \
@@ -4347,8 +4403,8 @@ def main():
     if args[:1] == ['check']:
         check(args[1:])
         return
-    if args == ['restack-check']:
-        restack_check()
+    if args[:1] == ['restack-check'] and len(args) != 2:
+        restack_check(args[1:])
         return
     if args[:1] == ['gate-run'] and len(args) == 2:
         gate_run(args[1:])

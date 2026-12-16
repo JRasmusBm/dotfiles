@@ -21,9 +21,7 @@
   <key>RunAtLoad</key>
   <true/>
   <key>ProcessType</key>
-  <string>Background</string>
-  <key>Nice</key>
-  <integer>10</integer>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>/Users/jrasmusbm/.config/jrasmusbm/head-status-sync.log</string>
   <key>StandardErrorPath</key>

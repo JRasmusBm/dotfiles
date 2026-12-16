@@ -11,7 +11,8 @@
 # the way or a merge commit on head holds the catch-up, marked, while
 # drops and folds go on. In a whole `head-status sync`, a catch-up that
 # is due goes before autoland, so a child with a new tip at every pass
-# can't put it off. Temp repo with a bare origin, HOME and
+# can't put it off, and a render that runs out of time keeps the last
+# cache and stops neither. Temp repo with a bare origin, HOME and
 # LOCAL_CONFIG; wt-tell and gh faked, the load check a trusted fake
 # that answers clean, or hangs.
 
@@ -238,6 +239,30 @@ check 'sync, catch-up due, the check still running: both move head' \
 rm "$FAKE/hang"
 checked
 git -C "$_r" config --unset remote.origin.uploadpack
+
+cat > "$FAKE/bin/jrb-hook" <<EOF2
+#!/bin/sh
+test "\$2" != children || echo "\$3" >> "$FAKE/children"
+exec "$_bin/jrb-hook" "\$@"
+EOF2
+chmod +x "$FAKE/bin/jrb-hook"
+_view="$XDG_CACHE_HOME/head-status/app/abc-1-head"
+echo 'the last render' > "$_view"
+base_moves c.txt 10
+hour_passes
+child_moves 4
+HEAD_STATUS_RENDER_WAIT=0.01 sync
+check 'sync, the render past its time: logged, the cache kept, no hook' \
+  'grep -q "head-status sync: abc-1-head timed out$" "$_t/sync.log" &&
+   test "$(cat "$_view")" = "the last render" &&
+   test ! -f "$FAKE/children"'
+check 'and head still catches up and lands' \
+  'test "$(cat "$_h/b.txt" "$_h/c.txt" | xargs)" = "4 10" && on_tip'
+checked
+sync
+check 'the next render in time: the cache written, the hook run' \
+  '! grep -q "the last render" "$_view" && test -s "$FAKE/children"'
+checked
 
 nearly_due
 commit o.txt o 'chore: no ticket'
