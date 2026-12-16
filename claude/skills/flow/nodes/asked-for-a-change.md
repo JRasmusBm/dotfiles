@@ -1,16 +1,20 @@
 # Asked for a change, or found one
 
-- Is there a ticket that covers it, and is it claimed? Unclaimed,
-  found or just created: claim it (the repo's claim step) and start
-  its agent (starting-new-work node). Tickets don't sit.
-- Can the change be built in this PR without scope creep? Build it
-  here.
+## Should we do it?
+
+- Is there a ticket that covers it, and is it claimed by others?
+  - If so: Probably not! Let me know and do not start the work.
+  - Otherwise: Yes!
+
+## Where to build it
+
+- Am I not in a worktree? Build it somewhere else.
+- Can the change be built in this PR without scope creep? Build it here.
 - Will the current release lead to a poor/pointless experience for
   the user without the change? Build it here.
-- Otherwise, would it make more sense in another PR? Or is it one
-  of many small changes to the same code while the design still
-  moves? Then one branch we iterate on beats a PR each: each PR
-  pays its own review loop.
-  - Create the ticket (see the drafting-a-ticket node) if it doesn't
-    exist.
-  - Start its agent (starting-new-work node).
+- Otherwise: Build it somewhere else.
+
+## How to start it somewhere else
+
+- If missing: Draft the ticket covering the work (!flow drafting-a-ticket)
+- Start an agent on it (!flow starting-new-work)
