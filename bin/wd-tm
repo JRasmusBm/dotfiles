@@ -20,7 +20,9 @@ draft into one doc I edit, then `wd tmsend` posts it as me.
 Drafts: $LOCAL_CONFIG/announce/<slug>.md, written by the unit's agent
 (flow announce node) before its `wt ra`, which refuses without one:
 `to: CHANNEL [THREAD-PERMALINK]` lines (one per place), `line: <one
-line>`, `---`, the full post; or `no post: <why>`. Nothing here waits
+line>`, `---`, the full post; a place that needs its own text gets
+another such draft in the file, after a `---` (its `line:` defaults to
+the first's); or `no post: <why>`. Nothing here waits
 on an agent: a unit without a draft (parked by hand or from Linear) is
 asked in the background, quiet or not (wt-tell, key `wd-tm:<day>`,
 once a day; `wd told tm` follows up), and listed with the no-post
@@ -62,6 +64,7 @@ SENT = os.path.join(A, "sent")
 TICKET = re.compile(r"^([a-z]+-\d+)", re.I)
 BLOCK = re.compile(r"^--- to: (\S+)\s+thread: (\S+)\s*$")
 LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
+NEXT = re.compile(r"\n---\n\s*(?=to:)")
 TOKEN = re.compile(r"<(?:https?://|[@#!])[^<>\n]*>")
 
 
@@ -117,18 +120,22 @@ def draft(u):
     first = text.strip().splitlines()[:1]
     if first and first[0].startswith("no post:"):
         return {"no": first[0][8:].strip()}
-    head, sep, post = text.partition("\n---\n")
-    to, line = [], ""
-    for ln in head.splitlines():
-        k, _, v = ln.partition(":")
-        if k.strip() == "to" and v.split():
-            w = v.split()
-            to.append((w[0], w[1] if len(w) > 1 else "-"))
-        elif k.strip() == "line":
-            line = v.strip()
-    if not sep or not to or not post.strip():
-        return {"bad": "no `to:` line, `---` or post"}
-    return {"to": to, "line": line, "post": post.strip()}
+    posts, line = [], ""
+    for part in NEXT.split(text):
+        head, sep, post = part.partition("\n---\n")
+        to, own = [], ""
+        for ln in head.splitlines():
+            k, _, v = ln.partition(":")
+            if k.strip() == "to" and v.split():
+                w = v.split()
+                to.append((w[0], w[1] if len(w) > 1 else "-"))
+            elif k.strip() == "line":
+                own = v.strip()
+        if not sep or not to or not post.strip():
+            return {"bad": "no `to:` line, `---` or post"}
+        line = line or own
+        posts += [(dest, own or line, post.strip()) for dest in to]
+    return {"posts": posts}
 
 
 def ask(us):
@@ -177,30 +184,30 @@ def block(to, thread, keys, body):
 
 def assemble(name, us, group):
     ds = {u["key"]: draft(u) for u in us}
-    ok = [u for u in us if ds[u["key"]] and "to" in ds[u["key"]]]
+    ok = [u for u in us if ds[u["key"]] and "posts" in ds[u["key"]]]
     out = [f"<!-- wd {'tmgroup' if group else 'tm'} {name}: edit, then "
            f"`wd tmsend {name}`. Delete a block to skip it. -->\n"]
     if group:
         tp = topics(ok)
         places = {}
         for u in ok:
-            for dest in ds[u["key"]]["to"]:
-                places.setdefault(dest, []).append(u)
-        for (to, thread), pus in places.items():
-            names = list(dict.fromkeys(tp[u["key"]] for u in pus))
+            for dest, line, _ in ds[u["key"]]["posts"]:
+                places.setdefault(dest, []).append((u["key"], line))
+        for (to, thread), ships in places.items():
+            names = list(dict.fromkeys(tp[k] for k, _ in ships))
             names.sort(key=lambda n: n == "other")
             parts = []
             for n in names:
-                lines = [f"• {ds[u['key']]['line'] or u['key']}"
-                         for u in pus if tp[u["key"]] == n]
+                lines = [f"• {line or k}" for k, line in ships
+                         if tp[k] == n]
                 parts.append(f"*{n}*\n" + "\n".join(lines))
-            out.append(block(to, thread, [u["key"] for u in pus],
+            out.append(block(to, thread,
+                             list(dict.fromkeys(k for k, _ in ships)),
                              "\n\n".join(parts)))
     else:
         for u in ok:
-            for to, thread in ds[u["key"]]["to"]:
-                out.append(block(to, thread, [u["key"]],
-                                 ds[u["key"]]["post"]))
+            for (to, thread), _, post in ds[u["key"]]["posts"]:
+                out.append(block(to, thread, [u["key"]], post))
     rest = []
     for u in us:
         d = ds[u["key"]]
