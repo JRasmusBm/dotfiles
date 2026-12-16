@@ -188,10 +188,11 @@ head.
                                  conflict with no child to park waits
                                  as long, an undone restack too, and
                                  then for a base tip other than the one
-                                 it was undone from. Not moved (HEAD
-                                 HELD) while it would overwrite an
-                                 untracked file or lose a merge
-                                 commit's content. Either way a
+                                 it was undone from. A head only behind
+                                 isn't moved (HEAD HELD) while that
+                                 would overwrite an untracked file or
+                                 lose a merge commit's content. Either
+                                 way a
                                  pre-push hook's fix commit folded
                                  into the commit before it
                                  (merge-tree; a conflict retried in a
@@ -2361,6 +2362,7 @@ def restack(auto):
                   f'{" ".join(c["short"] for c in dropped)} ({ns}/)',
                   file=sys.stderr)
         if note is not None:
+            write(held_path(repo, head), '')
             if catch_up or to_tip:
                 write(caught_up_path(repo, head), tip)
             if parked:

@@ -376,4 +376,7 @@ auto
 check 'a merge commit on head: held, its own content kept' \
   'test "$(tip)" = "$_was" && test "$(cat "$_h/glue.txt")" = glue &&
    grep -q "^$_was .*merge commit" "$_held" && ! stamped'
+(cd "$_h" && head-status restack) > /dev/null 2>&1
+check 'by hand it moves, and an undo would not show the old hold' \
+  'test "$(tip)" != "$_was" && test ! -s "$_held"'
 exit $_fail
