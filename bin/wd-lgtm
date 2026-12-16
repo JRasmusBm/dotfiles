@@ -13,7 +13,7 @@
 # agent gets a wt-tell, in parallel (GNU parallel, $WD_JOBS at once,
 # default 8): my LGTM, NOTE verbatim, and its next step: stop its own
 # live checks, `wt ra` in a shared repo (`wt done` in a tooling one)
-# and stop, no post or draft (live node). Key `wd-lgtm:<day>`: a second
+# once its draft is written, no post (live node). Key `wd-lgtm:<day>`: a second
 # run the same day sends nothing to a unit already told. A quiet unit
 # (`wt quiet`) has it held, as any tell. --dry-run: print the path and
 # the message, send nothing.
@@ -43,8 +43,9 @@ fi
 _msg="LGTM from Rasmus (jrb): he tested it live and is happy with it.${_args:+
 His note, verbatim: $_args}
 That is the prod review's verdict: it works. Stop any live checks of
-your own. A shared repo: \`wt ra\` and stop, no post, no draft (he
-announces on demand). A tooling repo: \`wt done\`."
+your own. A shared repo: write the announcement draft (\`flow
+announce\`), \`wt ra\` and stop; post nothing, he sends it. A tooling
+repo: \`wt done\`."
 _key="wd-lgtm:$(date +%F)"
 _t="$(mktemp -d "${TMPDIR:-/tmp}/wd-lgtm.XXXX")"
 trap 'rm -rf "$_t"' EXIT

@@ -108,6 +108,6 @@ tools, repos and teams, that can't be public).
   `flow shipping`
 - Merged or deployed, checking it works in prod → `flow live`
 - Infra to apply by hand → `flow applying-infra`
-- Asked to draft an announcement (`wd tm`) → `flow announce`
+- Live and working, or asked for its announcement draft → `flow announce`
 - About to end a turn or wait → `flow waiting`
 - Learned something worth remembering → `flow learned-something`

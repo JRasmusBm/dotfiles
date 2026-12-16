@@ -1896,6 +1896,11 @@ _wt_settle() {
       _unblock_dependents "$_st_name" merged || true ;;
   esac
   test -z "$_st_path" || _notif_clear "$_st_path"
+  if test "$2" = 'TO ANNOUNCE' && test -n "$_st_path" \
+    && ! wd-tm --has "$(tmux-session-name-from-path "$_st_path")" \
+      >/dev/null; then
+    wd-tm --ask "$_st_path"
+  fi
 }
 
 # `wt deployed [<branch|slug>]` (default: this worktree): its deploy
@@ -2956,7 +2961,7 @@ case "${1:-}" in
       END { exit !f }' "$(_waiting_file)" 2>/dev/null; then
       _wt_w8 --on "deploy:#$_m_pr" \
         "PR #$_m_pr deploy to production, then verify it live, then \
-wt ra (announced on demand)"
+write its draft (flow announce), wt ra"
     fi
     _unblock_dependents "$(basename "$(git rev-parse --show-toplevel)")" \
       merged
@@ -2966,6 +2971,17 @@ wt ra (announced on demand)"
   ra) _require_worktree
     _live_gate "$(git branch --show-current)" \
       "$(git rev-parse --show-toplevel)" || exit 1
+    _ra_root="$(git rev-parse --show-toplevel)"
+    if ! _ra_why="$(wd-tm --has \
+      "$(tmux-session-name-from-path "$_ra_root")")"; then
+      if test -n "${CLAUDECODE:-}"; then
+        echo "wt: not parked: $_ra_why. Write the draft there, or" \
+          "\`no post: <why>\` (flow announce), then wt ra." >&2
+        exit 1
+      fi
+      wd-tm --ask "$_ra_root"
+      echo "wt: no announcement draft; asking its agent for one" >&2
+    fi
     _wt_park 'TO ANNOUNCE' 'Needs announcement' ;;
   done) shift; _WT_STATE=Done; _wt_evict "${1:-.}" ;;
   cancel) shift; _WT_STATE=Canceled; _wt_evict "${1:-.}" ;;
