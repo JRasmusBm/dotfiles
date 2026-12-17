@@ -325,14 +325,14 @@ _check "asks: an ask 64 hours old no longer keeps it open (RAS-164)" \
 _check "asks: within ASK_MIN it does" \
   'RUN_SLOT_ASK_MIN=4000 run-slot close -n -v | grep -q "^keep	old	asked me"'
 
-# --- w8: an open (overdue) wt w8 keeps its chat up for the tell
+# --- w8: an open wt w8 keeps nothing open, its tell revives the chat
 printf 'old\tfeat/x\t2026-11-06T17:43\tCI on rebased #8918\t1793979805\n' \
   > "$LOCAL_CONFIG/worktrees/repo.waiting"
-_check "w8: a chat whose worktree has a wt w8 is not closed" \
-  'run-slot close -n -v | grep -q "^keep	old	wt w8 until 2026-11-06 17:43"'
+_check "w8: a chat whose worktree has a wt w8 still closes (RAS-201)" \
+  'run-slot close -n | grep -q "^close	old	"'
 
-# --- park (wd park): a named chat closes past its w8 and its ask
-_check "park: a named session is closed past its wt w8" \
+# --- park (wd park): a named chat closes past its ask
+_check "park: a named session is closed" \
   'run-slot close -n old | grep -q "^close	old	"'
 _check "park: a name with no Claude says so" \
   'run-slot close -n gone | grep -qx "keep	gone	no Claude running"'
@@ -549,8 +549,8 @@ _check "needs-open: a turn that just ended comes back" \
   'run-slot needs-open snew new | grep -q "^turn ended 0m ago"'
 printf 'old\tfeat/x\t2026-11-06T17:43\tCI\t1793979805\n' \
   > "$LOCAL_CONFIG/worktrees/repo.waiting"
-_check "needs-open: an open wt w8 comes back" \
-  'run-slot needs-open sold old | grep -q "^wt w8 until"'
+_check "needs-open: an open wt w8 stays closed, its tell revives it" \
+  '! run-slot needs-open sold old >/dev/null'
 
 # --- parked: an agent whose Bash only waits in the pool (RAS-31)
 # parker(): Claude 1 runs a shell (2); its children are the cases.
