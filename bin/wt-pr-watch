@@ -221,9 +221,10 @@ tell me what it was." || _rc=1
   return "$_rc"
 }
 
-# _cr_covers <pr> <sha> — CodeRabbit's summary comment names <sha> as
-# reviewed and no CodeRabbit review object is on <sha>. Exit 2 when
-# GitHub did not answer.
+# _cr_covers <pr> <sha> — CodeRabbit's summary comment's
+# final_review_risk_coverage marker has <sha> as its coveredCommitId,
+# kind reviewed, and no CodeRabbit review object is on <sha>. Exit 2
+# when GitHub did not answer.
 _cr_covers() {
   _revs="$(timeout 20 gh api --paginate \
     "repos/{owner}/{repo}/pulls/$1/reviews" --jq '.[]
@@ -231,8 +232,11 @@ _cr_covers() {
     | .id' 2>/dev/null)" || return 2
   _sum="$(timeout 20 gh api --paginate \
     "repos/{owner}/{repo}/issues/$1/comments" --jq '.[]
-    | select((.user.login | test("coderabbit")) and (.body
-      | contains("change_assessment_commit:\"'"$2"'\"")))
+    | select((.user.login | test("coderabbit")) and ([.body
+      | scan("final_review_risk_coverage:(\\{[^>]*\\}) -->")[0]
+      | try fromjson catch {}
+      | select(.coveredCommitId == "'"$2"'" and .kind == "reviewed")]
+      | length > 0))
     | .id' 2>/dev/null)" || return 2
   test -n "$_sum" && test -z "$_revs"
 }
