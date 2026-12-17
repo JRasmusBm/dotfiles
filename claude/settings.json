@@ -153,6 +153,16 @@
         ]
       },
       {
+        "matcher": "Agent|Edit|Write|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.bin/wt-focus-work",
+            "timeout": 40
+          }
+        ]
+      },
+      {
         "matcher": "Read",
         "hooks": [
           {

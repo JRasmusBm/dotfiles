@@ -120,12 +120,29 @@ _nf_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).needsfocus"
 }
 
+# A `wt fx` row its agent's real work took to # IN PROGRESS (`wt
+# fx-work`): its .needsfocus row, kept aside here so no reader shows
+# it, until the stall sweep returns it (`wt stall`). Any park drops it.
+_nfa_file() {
+  echo "$LOCAL_CONFIG/worktrees/$(_repo_name).focusaway"
+}
+
 _nf_drop() {
-  _nf="$(_nf_file)"
-  test -f "$_nf" || return 0
   _board_lock
-  awk -F '\t' -v s="$1" '$1 != s' "$_nf" | sponge "$_nf"
+  for _nf in "$(_nf_file)" "$(_nfa_file)"; do
+    test ! -f "$_nf" \
+      || awk -F '\t' -v s="$1" '$1 != s' "$_nf" | sponge "$_nf"
+  done
   _board_unlock
+}
+
+# Move slug $1's row from side file $2 to side file $3 (caller holds
+# the board lock); fails when $2 has none.
+_nf_shift() {
+  _ns_row="$(awk -F '\t' -v s="$1" '$1 == s' "$2" 2>/dev/null)"
+  test -n "$_ns_row" || return 1
+  awk -F '\t' -v s="$1" '$1 != s' "$2" | sponge "$2"
+  printf '%s\n' "$_ns_row" >> "$3"
 }
 
 # When each snoozed worktree comes back, and to which board section:
@@ -1908,8 +1925,30 @@ _wt_stall() {
         if (moved) print "wt: " e " → # P0 (from " t ")" > "/dev/stderr"
       }' "$_sl_of.p0" | sponge "$_sl_of.p0"
   elif test "$_sl_sec" = "$_sl_from"; then
+    # Real work took it out of # NEEDS FOCUS (`wt fx-work`): done, it
+    # goes back with its note, silently, not to # STALLED.
+    test "$_sl_to" = STALLED \
+      && _nf_shift "$2" "$(_nfa_file)" "$(_nf_file)" \
+      && _sl_to='NEEDS FOCUS'
     _board_move "$1" "$2" "$_sl_to"
   fi
+  _board_unlock
+}
+
+# `wt fx-work` (wt-focus-work, the PreToolUse hook on real work: a
+# builder Agent, an edit, a background shell), run in the worktree: a
+# row `wt fx` parked under # NEEDS FOCUS goes to # IN PROGRESS while
+# its agent works, its note kept aside; `wt stall` returns it once
+# nothing moves it. Board only: the ticket stays Owner review. A Q&A
+# turn calls none of those tools, so it never leaves.
+_wt_fx_work() {
+  _require_worktree
+  _fw_s="$(basename "$(git rev-parse --show-toplevel)")"
+  _fw_b="$(git branch --show-current)"
+  _board_lock
+  test "$(_board_section "$_fw_b" "$_fw_s")" != 'NEEDS FOCUS' \
+    || ! _nf_shift "$_fw_s" "$(_nf_file)" "$(_nfa_file)" \
+    || _board_move "$_fw_b" "$_fw_s" 'IN PROGRESS'
   _board_unlock
 }
 
@@ -2947,6 +2986,7 @@ case "${1:-}" in
   rb) shift; _wt_block "$@" ;;
   pr-gone) _wt_pr_gone ;;
   fx|focus) shift; _wt_focus "$@" ;;
+  fx-work) _wt_fx_work ;;
   sz|snooze) shift; _wt_snooze "$@" ;;
   w8|wait) shift; _wt_w8 "$@" ;;
   wake) shift; _wt_wake "$@" ;;
