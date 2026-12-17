@@ -1,4 +1,4 @@
-# To announce
+# Live and working, or asked for its announcement draft
 
 This is the part where we communicate the changes we've made. General flow is:
 

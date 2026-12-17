@@ -1,4 +1,4 @@
-# Waiting or stopping
+# About to end a turn or wait
 
 Before ending a turn: what am I waiting for? Waking more than an
 hour after my last turn hits a cold prompt cache and costs about 2x,

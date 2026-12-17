@@ -2,7 +2,8 @@
 #
 # flow [-e] [NODE | :] — print a flow skill node, merged across layers.
 #
-#   flow            list the nodes; "+ N" counts its extra layers
+#   flow            list the nodes and when each applies (its first
+#                   layer's `# ` title); "+ N" counts extra layers
 #   flow :          fuzzy-pick a node, then print it
 #   flow shipping   the public node, then each extra layer's node
 #   flow -e NODE    edit it in $EDITOR (vim); in several layers, -q
@@ -42,8 +43,17 @@ _list() {
     _m=''
     [ "$_x" -gt 0 ] && _m="  + $_x"
     [ -f "$_pub/$_n.md" ] || _m="$_m (no public node)"
-    printf '%s%s\n' "$_n" "$_m"
-  done
+    _w="$(_layers | while read -r _d; do
+      [ -f "$_d/$_n.md" ] && sed -n '1s/^# *//p' "$_d/$_n.md" && break
+    done || :)"
+    printf '%s%s\t%s\n' "$_n" "$_m" "$_w"
+  done | awk -F '\t' '
+    { l[NR] = $1; w[NR] = $2; if (length($1) > n) n = length($1) }
+    END {
+      for (i = 1; i <= NR; i++)
+        if (w[i] == "") print l[i]
+        else printf "%-" n "s  %s\n", l[i], w[i]
+    }'
 }
 
 _show() {
@@ -89,6 +99,6 @@ case "${1:-}" in
     _n="$(_pick)"
     [ -n "$_n" ] && _show "$_n"
     ;;
-  -h|--help) sed -n '3,17s/^# \{0,1\}//p' "$0" ;;
+  -h|--help) sed -n '3,18s/^# \{0,1\}//p' "$0" ;;
   *) _show "$1" ;;
 esac
