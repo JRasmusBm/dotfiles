@@ -115,7 +115,10 @@ session: never `kill-server` it, and a test's tmux gets its own
   schedules a wake-up; a SHIPPING row stays put and
   reads SHIPPING <date>: it ships then).
 - My next step needs real focus (manual setup, a direction check):
-  `wt fx "<what I must do>"`.
+  `wt fx "<what I must do>"`. Real work on my answer (a builder
+  dispatched, an edit outside .jrb/, a background shell) moves it to
+  IN PROGRESS, and back with its note once nothing runs (`wt
+  fx-work`): no `wt ip`/`wt fx` of your own for it; a Q&A turn stays.
 - Park: `wt rt` team review, `wt rd` owner review (done, on the
   repo's head for me to try, waits on my ship word: it joins head
   first; an agent's is refused until the doc holds Your review and

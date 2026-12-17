@@ -1,0 +1,52 @@
+#!/bin/sh
+#
+# wt-focus-work — PreToolUse hook (Agent, Edit, Write, NotebookEdit,
+# Bash): real work in a worktree `wt fx` parked under # NEEDS FOCUS
+# moves its row to # IN PROGRESS (`wt fx-work`); the stall sweep
+# brings it back with its note once nothing moves it (RAS-311).
+#
+# Real work: a non-read-only Agent, an edit to a file inside the
+# worktree but outside its .jrb/ (the doc is updated every turn), a
+# background Bash. Anything else, a Q&A turn, leaves it. Stdin is the
+# hook's JSON; silent, always exits 0.
+
+_in="$(cat)"
+_f="$(printf '%s' "$_in" | jq -r '[.tool_name // "",
+  .tool_input.subagent_type // "",
+  .tool_input.file_path // .tool_input.notebook_path // "",
+  (.tool_input.run_in_background // false | tostring),
+  .cwd // ""] | join("\u001f")' 2>/dev/null)" || exit 0
+IFS="$(printf '\037')" read -r _tool _kind _path _bg _cwd <<EOF
+$_f
+EOF
+
+test -d "$_cwd" || exit 0
+_top="$(git -C "$_cwd" rev-parse --show-toplevel 2>/dev/null)" || exit 0
+case "$_top" in */.worktrees/?*) ;; *) exit 0 ;; esac
+
+case "$_tool" in
+  Agent)
+    case "$_kind" in
+      Explore|Plan|claude-code-guide|web-fetch|statusline-setup) exit 0 ;;
+    esac ;;
+  Edit|Write|NotebookEdit)
+    case "$_path" in
+      "$_top"/.jrb/*) exit 0 ;;
+      "$_top"/*) ;;
+      *) exit 0 ;;
+    esac ;;
+  Bash) test "$_bg" = true || exit 0 ;;
+  *) exit 0 ;;
+esac
+
+# Cheap gate before wt: is this worktree parked by `wt fx` at all?
+_common="$(git -C "$_top" rev-parse --git-common-dir 2>/dev/null)" \
+  || exit 0
+_repo="$(basename "$(dirname "$(cd "$_top" && cd "$_common" && pwd)")")"
+_slug="$(basename "$_top")"
+awk -F '\t' -v s="$_slug" '$1 == s { f = 1 } END { exit !f }' \
+  "${LOCAL_CONFIG:-$HOME/.local-config}/worktrees/$_repo.needsfocus" \
+  2>/dev/null || exit 0
+
+(cd "$_top" && gtimeout 30 wt fx-work </dev/null >/dev/null 2>&1) || true
+exit 0
