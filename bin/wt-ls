@@ -16,8 +16,10 @@ flag is given; nothing is started at boot (RAS-187).
         --unstarted: it has no worktree for a wd subcommand to act on
   wt wc [FILTER...] [--by DIMS] [--tsv] [--offline]   counts only:
         the room line (run-slot's verdict for a new start, as `load`
-        prints it), the quiet line, then per status its total, per repo, and
-        indented under it per board section and per topic:
+        prints it), the quiet line, a line per highlight (below): its
+        units, per repo, and per slot kind under it, then per status
+        its total, per repo, and indented under it per board section
+        and per topic:
           dormant 152  (big 140, small 12)
             board  none 120, IN PROGRESS 20, SHIPPING 12
             topic  other 130, Threads 15, Tooling 7
@@ -26,7 +28,18 @@ flag is given; nothing is started at boot (RAS-187).
         row. Topic: the unit's topic, `other` when it has none.
         Linear: its ticket's state, `none` with no ticket.
         --tsv: status dim value count, one row per nonzero count
-        (unstarted: dim team where the others have repo).
+        (unstarted: dim team where the others have repo; a highlight:
+        its name as status, dims repo and kind).
+
+Highlights mark a row (`slot:run,pool:stack 3d`) and lead wc, colored
+with a `# legend:` line on top on a terminal only (not piped, --tsv
+or NO_COLOR): slot, it holds a slot: run-slot's (busy, starting),
+a pool lease (its kind and age) or a docker-slot check-in; queued,
+it waits for one: run-slot's (queued, parked) or
+pool's queue (or behind its session's own heavy job). Pool entries
+its reap would drop (a dead pid, a lease idle past POOL_IDLE) don't
+count. Read from run-slot's state and the pool and
+docker-slot state files, by tmux session.
         Piped (no --tsv/--view): the counted refs, as `wt ls` piped.
         Drill into a count: `wt ls dormant board:SHIPPING` (FILTER)
   wt ls FILTER... --revive [--agents]   bring dormant units back:
@@ -215,6 +228,18 @@ HOLDS = [("asked me", "asked me"), ("focused", "focused"),
          ("prompt not empty", "typed"), ("background work", "background"),
          ("tell on its way", "tell"), ("wt w8", "w8"), ("wakeup", "timer"),
          ("cron", "timer"), ("keep list", "keep"), ("busy", "parked")]
+# Highlights, in this order on a tty: name → (SGR color, meaning, the
+# slot kinds a unit has it for). The legend, the row marks and wc's
+# lines read it.
+HIGHLIGHTS = {
+    "slot": ("36", "holds a slot (run-slot, pool, docker-slot)",
+             lambda u: (["run"] if {"busy", "starting"} & set(u["slot"])
+                        else []) + u["holds"]),
+    "queued": ("33", "waits for a slot (run-slot, pool)",
+               lambda u: (["run"] if {"queued", "parked"} & set(u["slot"])
+                          else [])
+               + u["waits"]),
+}
 NOW = time.time()
 NOT_STALE = {"PROD REVIEW", "TO ANNOUNCE", "SHIPPING", "DEPLOYING"}
 SHIP_ETA = {"SHIPPING", "DEPLOYING", "PROD REVIEW"}
@@ -549,7 +574,7 @@ def unstarted(units, issues):
             "why": [] if a and a.get("isMe") else
             ["for " + a["name"] if a else "unassigned"],
             "saved": [], "agents": [], "closed": None, "main": False,
-            "touched": t, "slot": [], "hold": "-", "eta": "-", "moves": None,
+            "touched": t, "slot": [], "holds": [], "waits": [], "hold": "-", "eta": "-", "moves": None,
             "url": i.get("url") or "-", "linear": st.get("name") or "?",
             "title": i.get("title") or "",
             "age": ago(t) if t else "-"})
@@ -739,6 +764,44 @@ def moves(u, wake, w8):
     return ""
 
 
+def other_slots():
+    """pool's leases and queue and docker-slot's check-ins, read from
+    their state files (less what pool's reap would drop: a dead pid, a
+    lease idle past POOL_IDLE), by owner as a tmux session names it:
+    held {session: ["pool:stack 40d", "docker"]}, waiting
+    {session: ["pool:heavy"]}."""
+    held, wait = {}, {}
+    cfg = os.environ.get("LOCAL_CONFIG") or os.path.join(HOME, ".config")
+    idle = int(os.environ.get("POOL_IDLE", "600"))
+    try:
+        with open(os.path.join(cfg, "pool", "state.json")) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    for h in st.get("holders", []):
+        if h["kind"] == "heavy" and not (h.get("pid") and alive(h["pid"])) or (
+                h["kind"] != "heavy" and not h.get("human")
+                and not h.get("shared") and NOW - h.get("seen", 0) > idle):
+            continue
+        held.setdefault(h["owner"].replace(".", "_"), []).append(
+            f"pool:{h['kind']} {ago(h.get('since') or NOW)}")
+    for q in st.get("queue", []) + st.get("behind", []):
+        if q.get("waiter") and alive(q["waiter"]) and (not q.get("pid")
+                                       or alive(q["pid"])):
+            wait.setdefault(q["owner"].replace(".", "_"), []).append(
+                f"pool:{q['kind']}")
+    d = os.path.join(cfg, "docker-slot", "in")
+    for o in os.listdir(d) if os.path.isdir(d) else []:
+        try:
+            with open(os.path.join(d, o)) as f:
+                until = int(f.read().split()[0])
+        except (OSError, ValueError, IndexError):
+            continue
+        if until > NOW:
+            held.setdefault(o, []).append("docker")
+    return held, wait
+
+
 def short(why):
     """An idle chat's keep reason as its short label, for wc's breakdown."""
     return next((k for p, k in HOLDS if why.startswith(p)),
@@ -796,7 +859,7 @@ def collect(offline, moving=True):
             "status": None, "up": sess in live_panes,
             "saved": saved.get(sess, []), "agents": agents.get(sess, []),
             "closed": closed.get(sess), "main": False, "touched": None,
-            "slot": [], "hold": "-", "eta": "-", "title": ""})
+            "slot": [], "holds": [], "waits": [], "hold": "-", "eta": "-", "title": ""})
 
     for root, repo, wts, bd, (hs, kids), pr, gone in info:
         etas = eta_m.labels(repo)
@@ -840,6 +903,9 @@ def collect(offline, moving=True):
     for s, v in slots.items():
         if s in units:
             units[s]["slot"] = v
+    held, waiting = other_slots()
+    for s, u in units.items():
+        u["holds"], u["waits"] = held.get(s, []), waiting.get(s, [])
     holds = box.get("hold", {})
     wake, w8 = box.get("wake", {}), w8s()
     issues, states = linear_cache(offline)
@@ -1197,6 +1263,8 @@ def show(sel, tsv):
     for u in sel:
         if rules and u["path"] != "-" and quiet(u["path"], rules):
             u["why"] = list(u["why"]) + ["quiet"]
+    if not tsv:
+        legend()
     if not tsv and rules:
         print("# quiet: " + "; ".join(
             f"{s} {'default' if sc == 'all' else sc}" for s, sc in rules))
@@ -1219,6 +1287,9 @@ def show(sel, tsv):
                 extra.append(f"closes {u['hold']}")
             elif u["status"] == "idle":
                 extra.append(f"kept: {u['hold']}")
+            for n, (_, _, f) in HIGHLIGHTS.items():
+                if f(u):
+                    extra.append(hl(n, f"{n}:{','.join(f(u))}"))
             if u["agent"] != "-":
                 extra.append(u["agent"])
             for c in ("head", "pr", "linear", "eta"):
@@ -1281,6 +1352,19 @@ def counts(sel, tsv, dims):
             whys[k] = whys.get(k, 0) + 1
     whys = sorted(whys.items(), key=lambda x: (-x[1], x[0]))
     warm = sorted(u["hold"] for u in sel if u["status"] == "warm")
+    marks = {n: ({}, {}) for n in HIGHLIGHTS}
+    for u in sel:
+        for n, (_, _, f) in HIGHLIGHTS.items():
+            ks = f(u)
+            if not ks:
+                continue
+            rb, kb = marks[n]
+            rb[home(u)] = rb.get(home(u), 0) + 1
+            for k in ks:
+                k = k.split()[0]
+                kb[k] = kb.get(k, 0) + 1
+    marks = {n: [sorted(b.items(), key=lambda x: (-x[1], x[0]))
+                 for b in bs] for n, bs in marks.items()}
     if tsv:
         for st in ORDER:
             for d in dims:
@@ -1290,7 +1374,12 @@ def counts(sel, tsv, dims):
             if st == "idle":
                 for v, c in whys:
                     print(f"idle\twhy\t{v}\t{c}")
+        for n, (rb, kb) in marks.items():
+            for d, b in (("repo", rb), ("kind", kb)):
+                for v, c in b if d in dims + ["kind"] else []:
+                    print(f"{n}\t{d}\t{v}\t{c}")
         return
+    legend()
     if collect.room:
         m, st = collect.room
         print(f"# room: {m.gate(st)}, {st.room.free_after:.1f} GB free")
@@ -1302,6 +1391,12 @@ def counts(sel, tsv, dims):
         print("# quiet: " + "; ".join(
             f"{s} {'default' if sc == 'all' else sc}" for s, sc in rules))
     w = len(str(len(sel)))
+    for n, (rb, kb) in marks.items():
+        print(hl(n, f"{n:<7}") + f" {sum(c for _, c in rb):>{w}}"
+              + ("  (" + ", ".join(f"{r} {c}" for r, c in rb) + ")"
+                 if rb and "repo" in dims else ""))
+        if kb:
+            print("\n".join(wrap("  kind  ", [f"{v} {c}" for v, c in kb])))
     for st in ORDER:
         n = sum(1 for u in sel if u["status"] == st)
         line = f"{st:<7} {n:>{w}}"
@@ -1321,6 +1416,24 @@ def counts(sel, tsv, dims):
             if d != "repo" and by[st][d]:
                 print("\n".join(wrap(f"  {d}  ", [
                     f"{v} {c}" for v, c in by[st][d]])))
+
+
+def paint(s, sgr):
+    """s in SGR code sgr on a terminal (not NO_COLOR), else as is."""
+    if not sgr or not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+        return s
+    return f"\033[{sgr}m{s}\033[0m"
+
+
+def hl(name, text=None):
+    """TEXT (NAME) painted in NAME's HIGHLIGHTS color."""
+    return paint(name if text is None else text, HIGHLIGHTS[name][0])
+
+
+def legend():
+    if hl("slot") != "slot":
+        print("# legend: " + ", ".join(
+            f"{hl(n)} = {m}" for n, (_, m, _) in HIGHLIGHTS.items()))
 
 
 def say(state, u, detail=""):
