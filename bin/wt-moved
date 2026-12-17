@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """wt moved — how my work moved per day or week: my Linear tickets
 outside $WT_MOVED_SKIP teams (default RAS) that started (startedAt),
-were cancelled (canceledAt) or shipped (completedAt) then. One ticket counts in each movement it made. Days
-are local.
+were cancelled (canceledAt) or shipped then: went live, the first time
+it entered a post-merge state (Needs live verification, Needs
+announcement), not when it was announced and Done; completedAt only
+for a Done ticket that never passed one. One ticket counts in each
+movement it made. Days are local.
 
   wt moved [DAY] [--days N | --weeks N] [FILTER...] [--totals] [--tsv]
   wt moved FROM..TO [FILTER...] [--totals] [--tsv]
@@ -24,7 +27,8 @@ are local.
         (not wt refs: `wt ls` takes refs, not ids)
 
 Linear is bin/prio's client (its key, its fake), one paginated query
-for the whole range; topics are bin/topic's.
+for the whole range (a ticket's history past its first page paged on
+its own); topics are bin/topic's.
 """
 import datetime as dt
 import importlib.util
@@ -34,11 +38,16 @@ from importlib.machinery import SourceFileLoader
 
 BIN = os.path.dirname(os.path.realpath(__file__))
 MOVES = [("started", "startedAt"), ("cancelled", "canceledAt"),
-         ("shipped", "completedAt")]
-QUERY = """query($f: IssueFilter, $a: String) {
+         ("shipped", None)]
+LIVE = ["Needs live verification", "Needs announcement"]
+HIST = """history(first: 50, after: $h) { nodes { createdAt toState { name } }
+      pageInfo { hasNextPage endCursor } }"""
+QUERY = """query($f: IssueFilter, $a: String, $h: String) {
   issues(first: 100, after: $a, filter: $f, includeArchived: true) {
-    nodes { identifier startedAt completedAt canceledAt }
-    pageInfo { hasNextPage endCursor } } }"""
+    nodes { id identifier startedAt completedAt canceledAt state { name }
+      %s }
+    pageInfo { hasNextPage endCursor } } }""" % HIST
+MORE = """query($i: String!, $h: String) { issue(id: $i) { %s } }""" % HIST
 
 
 def module(name):
@@ -88,15 +97,34 @@ def fetch(lo, hi):
     skip = os.environ.get("WT_MOVED_SKIP", "RAS").split()
     f = {"assignee": {"isMe": {"eq": True}},
          "team": {"key": {"nin": skip}},
-         "or": [{k: r} for _, k in MOVES]}
+         "or": [{k: r} for _, k in MOVES if k]
+         + [{"completedAt": {"gte": r["gte"]}},
+            {"state": {"name": {"in": LIVE}}}]}
     out, after = [], None
     for _ in range(100):
-        d = gql(QUERY, {"f": f, "a": after})["issues"]
+        d = gql(QUERY, {"f": f, "a": after, "h": None})["issues"]
         out += d["nodes"]
         if not d["pageInfo"]["hasNextPage"]:
             break
         after = d["pageInfo"]["endCursor"]
+    for x in out:
+        h = x["history"]
+        while h["pageInfo"]["hasNextPage"]:
+            h = gql(MORE, {"i": x["id"], "h": h["pageInfo"]["endCursor"]}
+                    )["issue"]["history"]
+            x["history"]["nodes"] += h["nodes"]
     return out
+
+
+def at(x, k):
+    """When ticket x made movement k (a Linear timestamp), or None."""
+    if k:
+        return x.get(k)
+    if not x.get("completedAt") and x["state"]["name"] not in LIVE:
+        return None
+    live = [h["createdAt"] for h in x["history"]["nodes"]
+            if (h.get("toState") or {}).get("name") in LIVE]
+    return min(live) if live else x.get("completedAt")
 
 
 def local(ts):
@@ -231,8 +259,9 @@ def main(argv):
         if not keep(x["identifier"], inc, exc):
             continue
         for m, k in MOVES:
-            if x.get(k) and lo <= local(x[k]) <= hi:
-                b = bucket_of(local(x[k]), weeks)
+            t = at(x, k)
+            if t and lo <= local(t) <= hi:
+                b = bucket_of(local(t), weeks)
                 by_b.setdefault(b, {}).setdefault(m, []).append(
                     x["identifier"])
     if not tsv and not view and not sys.stdout.isatty():
