@@ -377,6 +377,51 @@ check 'and that lands it, the sibling kept' \
   'grep -q "l1 amended" "$_h/u.txt" && grep -q "l9 sib" "$_h/u.txt" &&
    test -f "$_h/wip.txt" && test -n "$(git -C "$_p" branch --show-current)"'
 
+# Parked past its ship word: its land-fix ref lands the same tip.
+newhead abc-100-head
+mkdir -p "$(dirname "$_j")"; echo '{}' > "$_j"
+echo sib > "$_h/y.txt"; git -C "$_h" add y.txt
+sib abc-102-ome 'feat(ome): add y (ABC-102)'
+child abc-101-psi y.txt psi 'feat(psi): add y too (ABC-101)'
+_k="$_r/.worktrees/abc-101-psi"
+_g="$(git -C "$_k" rev-parse HEAD)"
+_was="$(tip)"
+jq --arg g "$_g" --arg h "$_was" --argjson n "$(($(date +%s) - 60))" \
+  '.["abc-101-psi"] = {parked: true, bad: $g, base: "main", since: $n,
+     why: "conflict on main in psi: y.txt", files: ["y.txt"],
+     key: $g[:11], told: $n, told_tip: $g,
+     conflict: {sha: $g, short: $g[:11], subj: "feat(psi): add y too",
+                files: ["y.txt"], on: $h}}' "$_j" > "$_t/j" && cp "$_t/j" "$_j"
+printf '{"open":[{"number":101,"headRefName":"fix/me/abc-101-psi",%s}],%s}' \
+  '"state":"OPEN","isDraft":false' '"prs":{}' \
+  > "$XDG_CACHE_HOME/head-status/app/.prs.json"
+land
+check 'parked at its tip, no land-fix ref: left off head' \
+  'test "$(tip)" = "$_was"'
+(cd "$_k" && head-status note) > "$_t/note"
+check 'past its ship word, its work order is the land-fix ref alone' \
+  'grep -q "refs/land-fix/$_g" "$_t/note" &&
+   ! grep -q "rerere.enabled=true rebase" "$_t/note" &&
+   ! grep -q "force-with-lease" "$_t/note"'
+git -C "$_r" worktree add -q --detach "$_t/bogus" "$_base"
+echo bogus > "$_t/bogus/y.txt"; git -C "$_t/bogus" add y.txt
+git -C "$_t/bogus" commit -q -m bogus
+_f="$(git -C "$_t/bogus" rev-parse HEAD)"
+git -C "$_r" update-ref "refs/land-fix/$_g" "$_f"
+_n="$(lines tell)"
+land
+land
+check 'a land-fix that still conflicts: tried once, the child told once' \
+  'test "$(tip)" = "$_was" && test "$(lines tell)" = $((_n + 1)) &&
+   jq -e --arg f "$_f" ".[\"abc-101-psi\"].tried == \$f" "$_j" > /dev/null'
+steps "$_k" 'echo resolved > y.txt; git add y.txt'
+land
+check 'a newer land-fix lands the same tip, no push' \
+  'test "$(cat "$_h/y.txt")" = resolved && test "$(tip)" != "$_was" &&
+   test "$(git -C "$_k" rev-parse HEAD)" = "$_g" &&
+   jq -e --arg g "$_g" ".[\"abc-101-psi\"].tip == \$g" "$_j" > /dev/null'
+rm -f "$XDG_CACHE_HOME/head-status/app/.prs.json"
+
 # A head that lost a commit of the child gets the whole child again.
 newhead abc-60-head
 child abc-61-tau v.txt v 'feat(tau): add v (ABC-61)'

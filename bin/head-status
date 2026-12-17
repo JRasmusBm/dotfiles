@@ -311,9 +311,13 @@ agent's next turn) and told once per error set or conflict (wt-tell,
 which revives its chat) a work order: rebase on base with rerere, fix
 these errors, run the tests, push; its push is the answer: autoland
 lands its moved tip as any other (and parks it again if it still
-breaks head). Unmoved after HEAD_STATUS_RETELL seconds (900), it is
-told once more. HEAD_STATUS_GATE_WAIT=1 runs a check in the
-foreground, as `check` does. Nothing pings: the overview's RESTACK
+breaks head). One past its ship word (its PR ready) can't rebase or
+force: its work order resolves the conflict where head has it as
+refs/land-fix/<sha>, and a fix pinned after the park is the answer
+too: autoland retries the same tip with it, once per fix. Unmoved
+after HEAD_STATUS_RETELL seconds (900), it is told once more.
+HEAD_STATUS_GATE_WAIT=1 runs a check in the foreground, as `check`
+does. Nothing pings: the overview's RESTACK
 and AUTOLAND lines say how the check after a move went (checking,
 unchecked, reverted or kept, and why), OFF HEAD who left head. Sync's
 log (launchd's) stamps each line with the time.
@@ -2126,7 +2130,8 @@ def land(root, repo, head, base, kids):
         r = rec.get(slug, {})
         if not cur or r.get('tip') == cur or git_op(path) or \
                 r.get('broken') and r.get('bad') == cur or \
-                r.get('parked') and r.get('bad') == cur or \
+                r.get('parked') and r.get('bad') == cur and \
+                not land_fix(hpath, r) or \
                 r.get('noload') and r.get('bad') == cur and \
                 r.get('head_tip') == old:
             continue
@@ -2159,12 +2164,17 @@ def land(root, repo, head, base, kids):
     for slug, (cur, bad) in bads.items():
         r = rec.get(slug, {})
         if r.get('parked'):
+            fix = land_fix(hpath, r) if r.get('bad') == cur else ''
             rec[slug] = park_rec(r, cur, {
                 'why': f'conflict on {base} in {bad["short"]} '
                        f'"{cut(bad["subj"], 60)}": '
                        f'{" ".join(bad.get("files") or [])}',
                 'conflict': {k: bad.get(k) for k in
                              ('sha', 'short', 'subj', 'files', 'on')}}, base)
+            if fix:
+                rec[slug]['tried'] = fix
+                if rec[slug]['key'] == r.get('key'):
+                    rec[slug].pop('told', None)
             continue
         rec[slug] = {'tip': r.get('tip') or r.get('held'), 'bad': cur,
                      **{k: v for k, v in (('empty', r.get('empty')), *(
@@ -2229,7 +2239,7 @@ def land_state(root, repo, slug, head):
         out.update(state='noticket', why=f'{slug} names no ticket')
     elif cur and rec.get('bad') == cur and rec.get('parked'):
         out.update({k: rec[k] for k in ('why', 'load', 'files', 'conflict',
-                                         'since', 'told', 'retold')
+                                         'since', 'told', 'retold', 'tried')
                     if k in rec},
                    state='parked', child_tip=cur)
     elif cur and rec.get('bad') == cur and rec.get('broken'):
@@ -2272,7 +2282,8 @@ def note_text(root, repo, slug, head, st):
                           st.get('stuck', '')) + \
             ' (queued for your next turn)'
     if st['state'] == 'parked':
-        return park_msg(head, base, st) + ' (queued for your next turn)'
+        return park_msg(head, base, st, worded(root, slug)) + \
+            ' (queued for your next turn)'
     if st['state'] == 'noload':
         return noload_msg(head, base, repo, st.get('load') or [st['why']],
                           'head-status autoland (queued for your next '
@@ -3140,10 +3151,47 @@ def unowned_why(unowned):
                if names else '; no head commit explains them'))
 
 
-def park_msg(head, base, r):
-    """A parked child's work order."""
-    if r.get('conflict'):
-        c = r['conflict']
+def land_fix(hpath, r):
+    """The refs/land-fix/<sha> of parked r's conflicting commit when
+    it was pinned since the park and not tried yet, else ''."""
+    sha = (r.get('conflict') or {}).get('sha')
+    out = sha and sh('git', '-C', hpath, 'for-each-ref',
+                     '--format=%(objectname) %(committerdate:unix)',
+                     f'refs/land-fix/{sha}').split()
+    if not out or int(out[1]) < r.get('since', 0) or \
+            out[0] == r.get('tried'):
+        return ''
+    return out[0]
+
+
+def worded(root, slug):
+    """Whether the child is past its ship word: its PR (kept by sync)
+    is ready. It may then only merge base in, never rebase or force."""
+    br = sh('git', '-C', os.path.join(root, '.worktrees', slug), 'branch',
+            '--show-current').strip()
+    return bool(br) and any(
+        p.get('headRefName') == br and p.get('state') == 'OPEN'
+        and not p.get('isDraft') for p in cached_prs(root))
+
+
+def park_msg(head, base, r, ready=False):
+    """A parked child's work order; ready: past its ship word, so it
+    neither rebases nor pushes, its land-fix refs land it."""
+    c = r.get('conflict')
+    if ready and c:
+        tried = (f' Your refs/land-fix/{c["sha"]} still conflicts on head: '
+                 'pin it again.' if r.get('tried') else '')
+        return (f'head-status: your commits are off head {head}: '
+                f'{r["why"]}.{tried} Head moved on to base\'s tip without '
+                'them. Past your ship word: no rebase, no force-push, nothing '
+                'to push. Work order: 1. Resolve '
+                f'{c["short"]} "{c["subj"]}" where head has it: '
+                f'{pick_steps(dict(c, on=c.get("on") or base))}. 2. Run '
+                'the tests of the files you touched. Nobody reads a reply: '
+                'the ref is the answer. Autoland retries your same tip '
+                'with it within a minute; a commit of yours that conflicts '
+                'next is told the same way.')
+    if c:
         fix = (f'resolve the conflict of your {c["short"]} "{c["subj"]}" '
                f'in {" ".join(c.get("files") or [])} as you rebase (rerere '
                'records it, so head replays it the same way)')
@@ -3172,7 +3220,9 @@ def tell_park(root, head, base, slug, r, again=False):
     r['told'] = int(NOW)
     r['told_tip'] = child_tip(os.path.join(root, '.worktrees', slug))
     tell_child(root, slug, f'park:{head}:{slug}:{key}'
-               + (':again' if again else ''), park_msg(head, base, r))
+               + (f':{r["tried"][:9]}' if r.get('tried') else '')
+               + (':again' if again else ''),
+               park_msg(head, base, r, worded(root, slug)))
 
 
 def park_rec(prev, cur, p, base):
@@ -3188,7 +3238,7 @@ def park_rec(prev, cur, p, base):
     else:
         r['key'] = errs_key(r['load'])
     if prev.get('parked') and prev.get('key') == r['key']:
-        for k in ('told', 'told_tip', 'retold'):
+        for k in ('told', 'told_tip', 'retold', 'tried'):
             if k in prev:
                 r[k] = prev[k]
     return r
