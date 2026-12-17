@@ -27,14 +27,18 @@
 # chat (the caller's $TMUX_PANE, kept as WT_TELL_FROM), else that
 # pane. A busy Claude gets it as a Claude Code message, queued till
 # its next turn (claude-msg); one claude-msg refuses is not delivered
-# (as above, the ping naming the chat and why) and exit 0: no retry. Taken is not told: the tell stays pending
-# (w8, wt-told, inbox row) in $LOCAL_CONFIG/wt-tell-sent until the
-# chat's transcript shows it read, and `wt-tell --settle` (wt-sync,
-# each minute) ends it then. A Remote Control "isn't connected" dialog
+# (as above, the ping naming the chat and why) and exit 0: no retry,
+# unless that chat is just starting or closing: then it pends. Taken is
+# not told: the tell stays pending (w8, wt-told, inbox row) in
+# $LOCAL_CONFIG/wt-tell-sent and in `run-slot pend` until the chat's
+# transcript shows it read and the chat began its answer (or its turn
+# ended), and `wt-tell --settle` (wt-sync, each minute) ends it then.
+# A chat closed at any moment before that drops its sent row, and the
+# pending tell is delivered again. Pending for 3 days: not delivered,
+# a ping, never silence. A Remote Control "isn't connected" dialog
 # holds a chat's queue (12-02: 34 h), so it is closed (Esc) before the
 # tell and on each settle; unread 10 minutes in a chat that isn't busy
-# pings me "tell stuck in %N" once. A chat that stops running unread
-# drops the row, so the next call tells it again. Only the agent
+# pings me "tell stuck in %N" once. Only the agent
 # knows whether a tell is what its `wt w8` waits on, so any other tell
 # leaves the w8 open and ends with what it waits on, until when (or
 # that it is overdue), and to `wt w8 done` if this was it. A w8:* tell
@@ -50,7 +54,8 @@
 # chat (`head-status note`): autoland tells nobody.
 
 _told="${LOCAL_CONFIG:?}/wt-told"
-# Sent, not yet read: worktree, key, chat, msg id, epoch, pinged (0/1).
+# Sent, not yet answered: worktree, key, chat, msg id (`prompt`: a fresh
+# chat's first one), epoch, pinged (0/1).
 _sent="$LOCAL_CONFIG/wt-tell-sent"
 _ctx() {
   _root="$1" _key="$2"
@@ -108,10 +113,18 @@ _sent_k() {
     END { exit !f }' "$_sent" 2>/dev/null
 }
 # Chat $1's transcript holds message id $2: the chat read it.
+# _answered: and began its answer.
 _read() {
   _tr="$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -mindepth 2 \
     -maxdepth 2 -name "$1.jsonl" 2>/dev/null | head -1)"
-  test -n "$_tr" && grep -qF "\"msg_id\":\"$2\"" "$_tr"
+  _m="\"msg_id\":\"$2\""
+  test "$2" != prompt || _m='"type":"user"'
+  test -n "$_tr" && grep -qF "$_m" "$_tr"
+}
+_answered() {
+  _read "$1" "$2" && LC_ALL=C awk -v m="$_m" \
+    'r && /"type":"assistant"/ { f = 1; exit } index($0, m) { r = 1 }
+    END { exit !f }' "$_tr"
 }
 # Chat $1 is busy. One session record at a time, its first object:
 # Claude Code can leave junk after it ('}}', 12-07), and one bad
@@ -128,25 +141,58 @@ _rc_close() {
   tmux send-keys -t "$1" Escape
   sleep 1
 }
-# One wt-tell-sent row: read, it is told; else it is printed back,
-# pending, unless its chat runs nowhere or it is 3 days old.
+# Chat $1 runs a Claude started after epoch $2 (default: 3 minutes
+# ago, so its socket may not be up yet).
+_new() {
+  for _f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/sessions/*.json; do
+    jq -n --arg s "$1" --argjson t "${2:-$(($(date +%s) - 180))}" \
+      'input | select(.sessionId == $s and (.startedAt // 0) > $t * 1000)
+      | 1' "$_f" 2>/dev/null
+  done | grep -q .
+}
+# One wt-tell-sent row: answered (or read, its turn over), it is told;
+# else it is printed back, unless its chat runs nowhere (run-slot's
+# pending tell is then delivered again) or it is 3 days old.
 _settle() {
   _ctx "$1" "$2"
+  _age="$(($(date +%s) - $5))"
   _p="$(claude-pane "$3" 2>/dev/null)" || _p=""
-  if _read "$3" "$4"; then
+  _live=""
+  # Resumed since (same chat, new Claude): the queue it had is gone.
+  test -z "$_p" || test "$(claude-pane of "$_p" 2>/dev/null)" != "$3" \
+    || { _new "$3" "$5" && ! _read "$3" "$4"; } || _live=1
+  if _answered "$3" "$4" || { test -n "$_live" && test "$_age" -ge 60 \
+    && ! _busy "$3" && _read "$3" "$4"; }
+  then
     echo "$_root	$_key" >> "$_told"
     _w8_done
     test -z "$_p" || notif seen "$_p" all >/dev/null 2>&1 || true
     return 0
   fi
   # Runs nowhere, or handed on (claude-fresh) with it unread: the old
-  # chat's queue is gone, so the row goes and the next call tells it.
-  test -n "$_p" && test "$(claude-pane of "$_p" 2>/dev/null)" = "$3" \
-    || return 0
-  test "$(( $(date +%s) - $5 ))" -lt 259200 || return 0
+  # chat's queue is gone, so the row goes and the pending tell is
+  # delivered again. A fresh chat may only be starting; one that never
+  # took its prompt failed to start: a ping, not a start each minute.
+  if test -z "$_live"; then
+    if test "$4" != prompt; then
+      run-slot ended "tell:$_slug:$_key" >/dev/null 2>&1 || true
+    elif test "$_age" -lt 30 || claude-pane starting "$3"; then
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$@"
+    elif _read "$3" prompt; then
+      run-slot ended "revive:$_slug" >/dev/null 2>&1 || true
+    else
+      echo "$_root	$_key" >> "$_told"
+      ( { cd "$_root" 2>/dev/null || cd "${_root%%/.worktrees/*}"; } \
+        && NOTIFY_CLASS=check NOTIFY_SOURCE=wt notify "$_slug" \
+          "tell $_key not delivered: a fresh chat with it didn't start" \
+      ) >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
+  test "$_age" -lt 259200 || return 0
   _rc_close "$_p"
   _s="$6"
-  if test "$_s" = 0 && test "$(( $(date +%s) - $5 ))" -ge 600 \
+  if test "$_s" = 0 && test "$_age" -ge 600 \
     && ! _busy "$3"
   then
     _s=1
@@ -194,8 +240,10 @@ _pending="${RUN_SLOT_PENDING:-}"
 # from elsewhere): told if the tell dies waiting.
 _from="${WT_TELL_FROM-${TMUX_PANE:-}}"
 _send="${WT_QUIET_SEND:-}"
+# Since when run-slot has it, and whether that is too long.
+_asked="${RUN_SLOT_ASKED:-}" _expired="${RUN_SLOT_EXPIRED:-}"
 unset WT_QUIET_SEND
-unset RUN_SLOT_PENDING WT_TELL_FROM
+unset RUN_SLOT_PENDING WT_TELL_FROM RUN_SLOT_ASKED RUN_SLOT_EXPIRED
 _is_head() {
   test -n "$1" && test "$1" = \
     "$(head -1 "$LOCAL_CONFIG/worktrees/$_repo.head" 2>/dev/null)"
@@ -207,6 +255,35 @@ case "$_key" in w8:*|w8over:*) ;; *)
     exit 0
   fi ;;
 esac
+# Not delivered ($_why): the sender learns it (stderr now; a queued
+# tell's sender, its pane), I get <ping> once (none if it is empty).
+_undelivered() {
+  if ! grep -qxF "$_root	ping:$_key" "$_told" 2>/dev/null; then
+    echo "$_root	ping:$_key" >> "$_told"
+    _w8_done
+    # A gone worktree pings from its main checkout.
+    test -z "$_msg" || ( { cd "$_root" 2>/dev/null \
+      || cd "${_root%%/.worktrees/*}"; } \
+      && TMUX_PANE='' NOTIFY_CLASS=check NOTIFY_SOURCE=wt \
+        notify "$_slug" "$_msg" )
+    test -z "$_pending" || test -z "$_from" || {
+      _n="Your wt-tell $_key to $_slug, queued earlier, was not \
+delivered: $_why.${_msg:+ Rasmus got its ping instead.}"
+      _fc="$(claude-pane of "$_from" 2>/dev/null)" || _fc=""
+      { test -n "$_fc" && claude-msg "$_fc" "$_n"; } >/dev/null 2>&1 \
+        || TMUX_PANE="$_from" NOTIFY_CLASS=check NOTIFY_SOURCE=wt \
+          notify "$_slug" "$_n" \
+          >/dev/null 2>&1 || true
+    }
+  fi
+  echo "wt-tell: not delivered to $_slug ($_key): $_why" \
+    "${_msg:+(pinged Rasmus instead)}" >&2
+}
+# Chat $1 was handed the tell as message $2.
+_record() {
+  printf '%s\t%s\t%s\t%s\t%s\t0\n' "$_root" "$_key" "$1" "$2" \
+    "$(date +%s)" >> "$_sent"
+}
 _why=""
 case "$_key" in
   w8:*|w8over:*)
@@ -229,7 +306,14 @@ case "$_key" in
       "$LOCAL_CONFIG/run-slots/pending" 2>/dev/null || exit 0 ;;
   *) ! _told_k "$_key" || _used "told, read" ;;
 esac
-# Sent and not read yet: --settle has it.
+if test -n "$_expired"; then
+  _why="it waited 3 days"
+  _msg="${_msg:+$_msg: }tell $_key not delivered: $_why"
+  _undelivered
+  exit 0
+fi
+# Sent and not read yet: --settle has it, and a pending run stays.
+! _sent_k || test -z "$_pending" || exit 1
 ! _sent_k || _used "sent $(date -r "$(awk -F '\t' -v r="$_root" \
   -v k="$_key" '$1 == r && $2 == k { t = $5 } END { print t + 0 }' \
   "$_sent")" '+%m-%d %H:%M'), not read yet"
@@ -239,7 +323,7 @@ test -n "$_send" || wt-quiet ok "$_root" || exec wt-quiet hold "$_root" "$_key" 
 # $1: a run-slot id, revive per worktree (two tells, one revive) or
 # tell per key. A pumped rerun keeps WT_TELL_NO_REVIVE.
 _rerun() {
-  "$@" env WT_TELL_NO_REVIVE="${WT_TELL_NO_REVIVE:-}" \
+  RUN_SLOT_ASKED="$_asked" "$@" env WT_TELL_NO_REVIVE="${WT_TELL_NO_REVIVE:-}" \
     WT_QUIET_SEND="$_send" \
     WT_TELL_SID="${_sid:-}" WT_TELL_FROM="$_from" \
     CLAUDE_MSG_FROM="${CLAUDE_MSG_FROM:-}" \
@@ -247,6 +331,10 @@ _rerun() {
 }
 _gate() { _rerun run-slot gate tell "$1" --; }
 # A pending run (run-slot pump) reports back: 1 = not told yet.
+# _started PANE ID: run-slot frees ID once PANE's Claude is closed.
+_started() {
+  case "$1" in %*) run-slot started "$2" "$1" >/dev/null 2>&1 || true ;; esac
+}
 _pend() {
   test -z "$_pending" || return 1
   _rerun run-slot pend "tell:$(basename "$_root"):$_key" --
@@ -263,9 +351,11 @@ if test -n "$_sid"; then
     test -z "${WT_TELL_NO_REVIVE:-}" || exit 1
     _cwd="$(claude-pane cwd "$_sid" 2>/dev/null)" || _cwd=""
     if test -d "$_root" && test -n "$_cwd" && test -d "$_cwd"; then
-      if _gate "revive:$_sid"; then
-        run-slot revive "$_sid" >/dev/null 2>&1 \
-          || claude-pane open "$_sid" >/dev/null 2>&1 || true
+      # Resumed by hand a moment ago: a second Claude on one session
+      # is worse than waiting for it.
+      if ! claude-pane starting "$_sid" && _gate "revive:$_sid"; then
+        _started "$(run-slot revive "$_sid" 2>/dev/null \
+          || claude-pane open "$_sid" 2>/dev/null)" "revive:$_sid"
       fi
       _pend
       exit
@@ -319,20 +409,22 @@ if test -n "$_revive" && test -z "$_sid" && _chatless; then
   esac
   if test -n "$_cr" && { claude-pane "$_cr" >/dev/null 2>&1 \
     || test -d "$(claude-pane cwd "$_cr" 2>/dev/null)"; }; then
-    RUN_SLOT_PENDING="$_pending" WT_TELL_SID="$_cr" exec wt-tell \
+    RUN_SLOT_PENDING="$_pending" RUN_SLOT_ASKED="$_asked" \
+      WT_TELL_SID="$_cr" exec wt-tell \
       "$_root" "$_key" "$_msg" "For worktree $_root, which you made \
 and no chat has run in: $_prompt"
   fi
   _gate "revive:$_slug" || {
     test -z "$_pending" || exit 1
     echo "queued: run-slot starts a chat in $_slug once there is room"
-    exit 0
+    _pend
+    exit
   }
   test -n "$_pane" || {
     ( cd "$_root" && WT_NO_ATTACH=1 wt open "$_slug" ) >/dev/null 2>&1
     _pane="$(tmux display-message -p -t "=$_slug:cli" '#{pane_id}' \
       2>/dev/null)"
-  } || exit 1
+  } || { _pend; exit; }
   _pf="$(mktemp -t wt-tell)"
   _p="No chat ran in this worktree before you. $_prompt"
   test -z "${CLAUDE_MSG_FROM:-}" || _p="<cross-session-message \
@@ -340,52 +432,36 @@ from=\"$CLAUDE_MSG_FROM\">
 $_p
 </cross-session-message>"
   printf '%s' "$_p" > "$_pf"
-  tmux send-keys -t "$_pane" "hash -r; claude \"\$(cat $_pf)\" \
-|| claude-pane failed 'a fresh chat with $_pf'" Enter || exit 1
-  echo "$_root	$_key" >> "$_told"
-  _w8_done
+  _new_sid="$(uuidgen | tr 'A-Z' 'a-z')"
+  _lock
+  tmux send-keys -t "$_pane" "hash -r; claude --session-id $_new_sid \
+\"\$(cat $_pf)\" || claude-pane failed 'a fresh chat with $_pf'" Enter \
+    || { _unlock; _pend; exit; }
+  _record "$_new_sid" prompt
+  _unlock
+  _started "$_pane" "revive:$_slug"
   echo "started a chat in $_slug with the tell"
-  exit 0
+  _pend
+  exit
 fi
 if test -n "$_revive"; then
   if _gate "revive:$(basename "$_root")"; then
     if test -n "$_pane"; then
       _a="$(claude-fresh resume - "$_root" 2>/dev/null)" || _a=--continue
-      run-slot revive "$_pane" >/dev/null \
-        || tmux send-keys -t "$_pane" \
-          "hash -r; claude $_a || claude-pane failed $_a" Enter
+      _started "$(run-slot revive "$_pane" 2>/dev/null \
+        || { tmux send-keys -t "$_pane" \
+          "hash -r; claude $_a || claude-pane failed $_a" Enter \
+          && echo "$_pane"; })" "revive:$_slug"
     else
       ( cd "$_root" && _WT_CONTINUE=1 WT_NO_ATTACH=1 \
         wt open "$(basename "$_root")" ) >/dev/null 2>&1 || true
+      _started "$(tmux display-message -p -t "=$_slug:cli" \
+        '#{pane_id}' 2>/dev/null)" "revive:$_slug"
     fi
   fi
   _pend
   exit
 fi
-# Not delivered ($_why): the sender learns it (stderr now; a queued
-# tell's sender, its pane), I get <ping> once (none if it is empty).
-_undelivered() {
-  if ! grep -qxF "$_root	ping:$_key" "$_told" 2>/dev/null; then
-    echo "$_root	ping:$_key" >> "$_told"
-    _w8_done
-    # A gone worktree pings from its main checkout.
-    test -z "$_msg" || ( { cd "$_root" 2>/dev/null \
-      || cd "${_root%%/.worktrees/*}"; } \
-      && TMUX_PANE='' NOTIFY_CLASS=check NOTIFY_SOURCE=wt \
-        notify "$_slug" "$_msg" )
-    test -z "$_pending" || test -z "$_from" || {
-      _n="Your wt-tell $_key to $_slug, queued earlier, was not \
-delivered: $_why.${_msg:+ Rasmus got its ping instead.}"
-      _fc="$(claude-pane of "$_from" 2>/dev/null)" || _fc=""
-      { test -n "$_fc" && claude-msg "$_fc" "$_n"; } >/dev/null 2>&1 \
-        || TMUX_PANE="$_from" NOTIFY_CLASS=check NOTIFY_SOURCE=wt \
-          notify "$_slug" "$_n" \
-          >/dev/null 2>&1 || true
-    }
-  fi
-  echo "wt-tell: not delivered to $_slug ($_key): $_why" \
-    "${_msg:+(pinged Rasmus instead)}" >&2
-}
 if test -z "$_pane"; then
   test -d "$_root" || _why="${_why:-its worktree $_root is gone}"
   _why="${_why:-no Claude runs in $_slug}"
@@ -409,7 +485,8 @@ if ! _busy "$_chat"; then
   _gate "tell:$(basename "$_root"):$_key" || {
     test -z "$_pending" || exit 1
     echo "queued: run-slot tells $_slug once there is room"
-    exit 0
+    _pend
+    exit
   }
 fi
 _rc_close "$_pane"
@@ -419,19 +496,27 @@ _rc_close "$_pane"
 _lock
 if _told_k "$_key" || _sent_k; then
   _unlock
+  test -z "$_pending" || exit 1
   _used "sent by another run just now"
 fi
-# Its socket refused it, or its record is unreadable: retrying won't
-# help, so it is not delivered, loudly, once, and nobody retries.
+# Refused by a chat just starting or closing: it pends. By any other,
+# or its record is unreadable: retrying won't help, so it is not
+# delivered, loudly, once, and nobody retries.
 _mid="$(claude-msg "$_chat" \
   "$_prompt$(_w8_open)$(_head_note "$_chat")")" || {
   _unlock
+  _new "$_chat" || sleep 2
+  if _new "$_chat" || ! claude-pane runs "$_pane" >/dev/null 2>&1; then
+    run-slot ended "tell:$_slug:$_key" >/dev/null 2>&1 || true
+    _pend
+    exit
+  fi
   _why="claude-msg could not hand it to chat $_chat"
   _msg="${_msg:+$_msg: }not delivered: $_why"
   _undelivered
   exit 0
 }
-printf '%s\t%s\t%s\t%s\t%s\t0\n' "$_root" "$_key" "$_chat" "$_mid" \
-  "$(date +%s)" >> "$_sent"
+_record "$_chat" "$_mid"
 _unlock
 echo "sent $_slug: told once its chat reads it (wt-tell --settle)"
+_pend

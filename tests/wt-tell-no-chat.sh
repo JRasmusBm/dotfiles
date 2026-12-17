@@ -142,10 +142,18 @@ _out="$(tell ci)"
 sleep 1
 check "claude starts with the tell as its prompt" \
   "grep -q 'No chat ran in this worktree before you. do ci' '$FAKE/claude.log'"
-check "it is told" "grep -qxF '$_w	ci' '$LOCAL_CONFIG/wt-told'"
+check "sent to the chat it started, not told yet" \
+  "grep -q '^$_w	ci	[0-9a-f-]*	prompt	' '$LOCAL_CONFIG/wt-tell-sent' \
+    && ! test -s '$LOCAL_CONFIG/wt-told'"
 check "it says so" "test '$_out' = 'started a chat in w with the tell'"
 check "no --continue" "! grep -q -- --continue '$FAKE/claude.log'"
-check "nothing pends" "! grep -q '^pend' '$FAKE/slot' 2>/dev/null"
+check "pends until that chat answers" "grep -q '^pend tell:w:ci' '$FAKE/slot'"
+awk -F '\t' -v OFS='\t' '{ $5 -= 31 } 1' "$LOCAL_CONFIG/wt-tell-sent" \
+  > "$_t/s2" && mv "$_t/s2" "$LOCAL_CONFIG/wt-tell-sent"
+wt-tell --settle
+check "it never took the prompt: told, with a ping" \
+  "grep -qxF '$_w	ci' '$LOCAL_CONFIG/wt-told' \
+    && grep -q \"fresh chat with it didn't start\" '$FAKE/pinged'"
 tell ci
 check "a second call is a no-op" "test \"\$(grep -c . '$FAKE/claude.log')\" = 1"
 

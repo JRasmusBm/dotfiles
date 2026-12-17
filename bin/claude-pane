@@ -13,6 +13,9 @@
 #                         also under a wrapper script (cr), which
 #                         tmux shows as its shell; <cmd>: the pane's
 #                         pane_current_command, when known
+# claude-pane starting <sid>  succeed when a claude started for <sid>
+#                         (--resume, --session-id) in the last 3
+#                         minutes runs, its session file there or not
 # claude-pane failed <args>  after `claude <args>` exits non-zero in
 #                         a pane: say so and ping, instead of a
 #                         fresh chat that buries the one it resumed
@@ -152,6 +155,16 @@ _runs() {
   esac
 }
 
+_starting() {
+  ps -A -ww -o etime=,command= | awk -v s="$1" '
+    $1 ~ /^ *0[0-2]:[0-9][0-9]$/ && /(^|[ \/])claude(\.[a-z]+)? / {
+      for (i = 2; i < NF; i++)
+        if (($i == "--resume" || $i == "-r" || $i == "--session-id") \
+          && $(i + 1) == s) f = 1
+    }
+    END { exit !f }'
+}
+
 # One pending inbox row per worktree and reason (RAS-147: a retried
 # revive pinged 806 times): tagged, and skipped while one is there.
 _failed() {
@@ -170,12 +183,13 @@ _failed() {
 _next() { claude-fresh next "$1" 2>/dev/null || echo "$1"; }
 
 case "${1:-}" in
-  "") sed -n '3,18s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+  "") sed -n '3,21s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
   cwd) _cwd "$(_next "${2:?sid}")" ;;
   of) _of "${2:?pane}" ;;
   open) _open "$(_next "${2:?sid}")" ;;
   map) _map ;;
   runs) _runs "${2:?pane}" ${3+"$3"} ;;
+  starting) _starting "$(_next "${2:?sid}")" ;;
   failed) shift; _failed "$@" ;;
   *) _live "$(_next "$1")" ;;
 esac
