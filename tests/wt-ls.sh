@@ -170,12 +170,41 @@ _check "filter: a Linear team prefix picks its tickets, any case" \
     && test "$(_ls gone --tsv | cut -f2)" = gone-1'
 _check "filter: kinds narrow (status and repo)" \
   'test "$(_ls r idle --tsv | cut -f2)" = x-11'
-_wc="working 1  (r 1);warm    0;idle    1  (r 1);  why  no turn yet 1;"
+_wc="slot    1  (r 1);  kind  run 1;queued  0;working 1  (r 1);warm    0;idle    1  (r 1);  why  no turn yet 1;"
 _wc="${_wc}dormant 2  (r 2);stale   2  (r 2);unstarted 0;"
 _check "wc: --by repo is one count line per status, per repo, its why" \
   'test "$(_ls --wc --by repo | grep -v "^#" | tr "\n" ";")" = "$_wc"'
 _check "wc: a filter narrows what is counted" \
-  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 5'
+  'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 7'
+# x-11 holds a pool stack lease and a docker-slot check-in, waits
+# for a heavy job; x-12's check-in expired.
+mkdir -p "$LOCAL_CONFIG/pool" "$LOCAL_CONFIG/docker-slot/in"
+# Pool's reap would drop x-12's idle lease and dead heavy job.
+printf '{"holders": [{"kind": "stack", "owner": "x-11", "units": 4,
+"since": %s, "seen": %s}, {"kind": "browser", "owner": "x-12",
+"since": 0, "seen": 0}, {"kind": "heavy", "owner": "x-12", "pid": 1999999,
+"since": 0}], "queue": [{"kind": "heavy", "owner": "x-11",
+"units": 4, "at": 0, "waiter": %s}]}' "$(( $(date +%s) - 3 * 86400 ))" \
+  "$(date +%s)" "$$" > "$LOCAL_CONFIG/pool/state.json"
+echo "$(( $(date +%s) + 600 ))" > "$LOCAL_CONFIG/docker-slot/in/x-11"
+echo "$(( $(date +%s) - 600 ))" > "$LOCAL_CONFIG/docker-slot/in/x-12"
+_check "highlight: a unit marks the slots it holds and waits for" \
+  '_ls x-11 | grep -q "  slot:pool:stack 3d,docker  queued:pool:heavy  " \
+    && ! _ls x-12 | grep -q "slot:"'
+_check "highlight: wc counts them per repo and kind" \
+  '_ls --wc idle | grep -A1 "^slot" | tr "\n" ";" | grep -qx \
+    "slot    1  (r 1);  kind  docker 1, pool:stack 1;" \
+    && _ls --wc idle --tsv | grep -qx "queued	kind	pool:heavy	1"'
+_tty() { script -q /dev/null wt-ls --offline "$@" 2>&1 | tr -d "\r"; }
+_esc="$(printf "\033")"
+_check "highlight: color and a legend on a tty only, never piped" \
+  '_tty --wc | head -1 | grep -q "# legend: ${_esc}\[36mslot" \
+    && _tty x-11 | grep -q "${_esc}\[33mqueued:pool:heavy" \
+    && ! _ls --wc | grep -q "legend\|$_esc" \
+    && ! _ls x-11 | grep -q "legend\|$_esc" \
+    && ! _ls --wc --tsv | grep -q "$_esc" \
+    && ! NO_COLOR=1 _tty --wc | grep -q "legend\\|$_esc"'
+rm -rf "$LOCAL_CONFIG/pool" "$LOCAL_CONFIG/docker-slot"
 _check "wc: --by rejects an unknown dimension" \
   '! _ls --wc --by repo,nope >/dev/null'
 
@@ -250,7 +279,7 @@ _check "wc: --tsv is status dim value count" \
     && _ls --wc --tsv | grep -qx "dormant	board	IN PROGRESS	1" \
     && _ls --wc --tsv | grep -qx "stale	topic	other	2" \
     && _ls --wc --tsv | grep -qx "idle	why	no turn yet	1" \
-    && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 5'
+    && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 7'
 
 _check "filter: board:value, any case, - or _ for space" \
   'test "$(_ls dormant board:SHIPPING --tsv | cut -f2)" = x-12 \
@@ -296,7 +325,7 @@ _check "filter: -FILTER excludes what it alone picks (status, repo, dim)" \
     && test -z "$(_ls -r --tsv)" \
     && test "$(_ls dormant -t:ship-it --tsv | cut -f2)" = x-12 \
     && test "$(_ls --wc -stale --tsv | cut -f1 | sort -u | tr "\n" " ")" \
-      = "dormant idle working "'
+      = "dormant idle slot working "'
 _check "filter: an exclude counts as an action's filter" \
   '_ls -r --clean >/dev/null && ! grep -qs "wt done" "$FAKE/log"'
 _check "filter: an unknown dim is refused" \
