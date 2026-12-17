@@ -122,7 +122,10 @@ session: never `kill-server` it, and a test's tmux gets its own
   Asked (flow skill, The doc); refused when it can't, or its
   autoland conflicts, naming the fix; one opted out, `wt parent off "<why>"`, parks as is),
   `wt sh` shipping (the word given), `wt rp` prod review, `wt ra` to
-  announce, `wt ip` back in progress.
+  announce, `wt ip` back in progress. A head child reworked in OWNER
+  REVIEW (a builder dispatched, edits, new commits) moves itself to
+  IN PROGRESS and back once the rework lands on head (`head-status
+  rework`): no `wt ip`/`wt rd` of your own for it.
 - PR merged: you get told; run what `jrb-hook merged-hint` says.
   A deploy or rollout tell that says it is handled already: one line
   saying so, stop. Where
