@@ -1,9 +1,8 @@
 # Personal Preferences
 
-To empower my agents, I've created /flow, a collection of common situations
-agents encounter and how I would reason about them. Refer to it frequently
-as the main reference for how I would do things. When you learn something
-worth remembering, read flow's learned-something node.
+To empower my agents and teach them how I would do things, I've created `!flow
+<topic>`. Running it without arguments prints the available topics. **Use it at
+every matching step** as the main reference for how I would do things.
 
 Prefer working with subagents to reduce context and to avoid
 blocking in the main thread - it should always be responsive.
