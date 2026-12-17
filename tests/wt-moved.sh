@@ -29,6 +29,8 @@ printf 'X-1\tt1\nX-2\tt1\nX-3\tt2\n' > "$LOCAL_CONFIG/topics.tickets"
 # 10th; X-2 shipped at 23:30Z on the 9th, the 10th locally; X-3
 # started on the 9th; X-4 (no topic) cancelled on the 10th, started
 # on Mon 11-30. RAS-1 (my tooling) shipped on the 10th: never counts.
+# X-5 (no topic) went live on Tue 12-08 and was Done on the 9th, its
+# history two pages; X-6 went live on the 8th, then was reopened.
 # Two pages.
 cat > "$_t/linear" <<'X'
 #!/usr/bin/env python3
@@ -36,15 +38,31 @@ import json, os, sys
 b = sys.stdin.read()
 open(os.environ["LOCAL_CONFIG"] + "/bodies", "a").write(b + "\n")
 v = json.loads(b)["variables"]
-n = lambda i, s=None, c=None, x=None: {
-    "identifier": i, "startedAt": s, "completedAt": c, "canceledAt": x,
-    "team": i.split("-")[0]}
+h = lambda *e, more=False: {
+    "nodes": [{"createdAt": t, "toState": {"name": s}} for t, s in e],
+    "pageInfo": {"hasNextPage": more, "endCursor": "h1"}}
+if "issue(id" in json.loads(b)["query"]:
+    print(json.dumps({"data": {"issue": {"history": h(
+        ("2026-12-08T09:00:00.000Z", "Needs live verification"),
+        ("2026-12-01T08:00:00.000Z", "In Progress"))}}}))
+    sys.exit()
+n = lambda i, s=None, c=None, x=None, st=None, hi=None: {
+    "id": i, "identifier": i, "startedAt": s, "completedAt": c,
+    "canceledAt": x, "state": {"name": st or ("Done" if c else "Todo")},
+    "history": hi or h(), "team": i.split("-")[0]}
 p1 = [n("X-1", "2026-12-10T08:00:00.000Z", "2026-12-10T15:00:00.000Z"),
       n("X-2", "2026-12-01T08:00:00.000Z", "2026-12-09T23:30:00.000Z")]
 p2 = [n("X-3", "2026-12-09T10:00:00.000Z"),
       n("X-4", "2026-11-30T10:00:00.000Z", None,
         "2026-12-10T10:00:00.000Z"),
-      n("RAS-1", "2026-12-10T08:00:00.000Z", "2026-12-10T15:00:00.000Z")]
+      n("RAS-1", "2026-12-10T08:00:00.000Z", "2026-12-10T15:00:00.000Z"),
+      n("X-5", "2026-12-01T08:00:00.000Z", "2026-12-09T09:00:00.000Z",
+        hi=h(("2026-12-09T09:00:00.000Z", "Done"),
+             ("2026-12-08T16:00:00.000Z", "Needs announcement"),
+             more=True)),
+      n("X-6", "2026-12-01T08:00:00.000Z", st="In Progress",
+        hi=h(("2026-12-08T12:00:00.000Z", "In Progress"),
+             ("2026-12-08T09:00:00.000Z", "Needs live verification")))]
 skip = v["f"].get("team", {}).get("key", {}).get("nin", [])
 keep = lambda ns: [{k: x[k] for k in x if k != "team"} for x in ns
                    if x["team"] not in skip]
@@ -67,14 +85,14 @@ _check "default: --days 7 ending today, topics; --totals the days only" \
 _check "day: one row, each movement's total; a ticket in each it made" \
   'test "$(_m 2026-12-10 --days 1 --totals | tr -s " " | tr "\n" ";")" \
     = "day started cancelled shipped;2026-12-10 1 1 2;"'
-_check "day: one query, local midnight to midnight, mine, paged" \
+_check "day: one issues query, local midnight to midnight, mine, paged" \
   '_b="$(head -1 "$LOCAL_CONFIG/bodies")" \
-    && test "$(wc -l < "$LOCAL_CONFIG/bodies")" -eq 2 \
+    && test "$(grep -c "issues(" "$LOCAL_CONFIG/bodies")" -eq 2 \
     && echo "$_b" | grep -qF "\"gte\": \"2026-12-09T22:00:00.000Z\", \"lt\": \"2026-12-10T22:00:00.000Z\"" \
     && echo "$_b" | grep -qF "\"isMe\": {\"eq\": true}" \
     && echo "$_b" | grep -qF "\"team\": {\"key\": {\"nin\": [\"RAS\"]}}" \
     && echo "$_b" | grep -qF "\"canceledAt\": {" \
-    && tail -1 "$LOCAL_CONFIG/bodies" | grep -qF "\"a\": \"c1\""'
+    && grep -qF "\"a\": \"c1\"" "$LOCAL_CONFIG/bodies"'
 _check "day: topics by default, a row each, counts in movement columns" \
   'test "$(_m 2026-12-10 --days 1)" = "$(printf "%s\n" \
     "day         started  cancelled  shipped" \
@@ -96,13 +114,21 @@ _check "piped: the counted ticket ids" \
   'test "$(wt-moved 2026-12-10 --days 1 | tr "\n" " ")" = "X-1 X-2 X-4 "'
 _check "history: --days N, one row per day, newest first, zeros kept" \
   'test "$(_m 2026-12-10 --days 3 --totals | tr -s " " | tr "\n" ";")" \
-    = "day started cancelled shipped;2026-12-10 1 1 2;2026-12-09 1 0 0;2026-12-08 0 0 0;"'
+    = "day started cancelled shipped;2026-12-10 1 1 2;2026-12-09 1 0 0;2026-12-08 0 0 1;"'
 _check "history: FROM..TO the same, either way round" \
   'test "$(_m 2026-12-08..2026-12-10)" = "$(_m 2026-12-10 --days 3)" \
     && test "$(_m 2026-12-10..2026-12-08)" = "$(_m 2026-12-10 --days 3)"'
+_check "shipped: the day it went live, not the day it was Done" \
+  ': > "$LOCAL_CONFIG/bodies" \
+    && test "$(wt-moved 2026-12-09 --days 2 | tr "\n" " ")" = "X-3 X-5 " \
+    && test "$(_m 2026-12-09 --days 2 --totals | tr -s " " | tr "\n" ";")" \
+      = "day started cancelled shipped;2026-12-09 1 0 0;2026-12-08 0 0 1;" \
+    && grep -qF "\"completedAt\": {\"gte\": \"2026-12-07T22" \
+      "$LOCAL_CONFIG/bodies" \
+    && grep -qF "\"h\": \"h1\"" "$LOCAL_CONFIG/bodies"'
 _check "history: --weeks N buckets by ISO week from its Monday" \
   'test "$(_m 2026-12-10 --weeks 2 --totals | tr -s " " | tr "\n" ";")" \
-    = "week started cancelled shipped;2026-12-07 2 1 2;2026-11-30 2 0 0;" \
+    = "week started cancelled shipped;2026-12-07 2 1 3;2026-11-30 4 0 0;" \
     && grep -qF "\"gte\": \"2026-11-29T22:00:00.000Z\", \"lt\": \"2026-12-13T22:00:00.000Z\"" \
       "$LOCAL_CONFIG/bodies"'
 _check "history: topic rows under each bucket; tsv a bucket" \
