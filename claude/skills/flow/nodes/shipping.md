@@ -1,4 +1,4 @@
-# Shipping: rolling forward or stopping
+# Shipping: CI, review bots, a gate; roll forward or stop
 
 Goal is to ship the PR in a safe way (if at all possible).
 

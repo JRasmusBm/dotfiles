@@ -19,11 +19,11 @@ has() { printf '%s\n' "$2" | grep -qF -- "$3" && ok "$1" || no "$1" "$2"; }
 lacks() { printf '%s\n' "$2" | grep -qF -- "$3" && no "$1" "$2" || ok "$1"; }
 
 mkdir -p "$_t/pub" "$_t/a" "$_t/b" "$_t/conf"
-echo 'PUBLIC SHIP' > "$_t/pub/shipping.md"
+printf '# When shipping\nPUBLIC SHIP\n' > "$_t/pub/shipping.md"
 echo 'PUBLIC WAIT' > "$_t/pub/waiting.md"
 echo 'A SHIP' > "$_t/a/shipping.md"
 echo 'B SHIP' > "$_t/b/shipping.md"
-echo 'A ONLY' > "$_t/a/extra.md"
+printf '# When extra\nA ONLY\n' > "$_t/a/extra.md"
 printf '# layers\n%s\n\n%s\n%s\n' "$_t/a" "$_t/missing" "$_t/b" \
   > "$_t/conf/flow-locations"
 
@@ -34,9 +34,14 @@ has  "list counts extra layers" "$out" "shipping  + 2"
 has  "list shows a public-only node" "$out" "waiting"
 lacks "public-only node unmarked" "$out" "waiting  +"
 has  "list shows an extra-only node" "$out" "extra  + 1 (no public node)"
+has  "title is the when column" "$out" \
+  "shipping  + 2                When shipping"
+has  "extra-only node: its layer's title" "$out" "(no public node)  When extra"
+printf '%s\n' "$out" | grep -qx waiting && ok "no title: name alone" \
+  || no "no title: name alone" "$out"
 
 out="$("$_bin/flow" shipping)"
-has  "node starts with public" "$(printf '%s\n' "$out" | head -1)" \
+has  "node starts with public" "$(printf '%s\n' "$out" | sed -n 2p)" \
   "PUBLIC SHIP"
 has  "layer header" "$out" "## Layer: $_t/a"
 _order="$(printf '%s\n' "$out" | grep SHIP | tr '\n' ' ')"
@@ -75,7 +80,8 @@ EDITOR="$_t/ed" "$_bin/flow" -e brand-new
 
 export LOCAL_CONFIG="$_t/none"
 out="$("$_bin/flow" shipping 2>&1)"
-[ "$out" = "PUBLIC SHIP" ] && ok "silent without flow-locations" \
+[ "$out" = "$(printf '# When shipping\nPUBLIC SHIP')" ] \
+  && ok "silent without flow-locations" \
   || no "silent without flow-locations" "$out"
 
 exit "$_fail"
