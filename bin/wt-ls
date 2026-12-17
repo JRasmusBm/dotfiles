@@ -16,24 +16,25 @@ flag is given; nothing is started at boot (RAS-187).
         --unstarted: it has no worktree for a wd subcommand to act on
   wt wc [FILTER...] [--by DIMS] [--tsv] [--offline]   counts only:
         the room line (run-slot's verdict for a new start, as `load`
-        prints it), the quiet line, a line per highlight (below): its
-        units, per repo, and per slot kind under it, then per status
-        its total, per repo, and indented under it per board section
-        and per topic:
-          dormant 152  (big 140, small 12)
-            board  none 120, IN PROGRESS 20, SHIPPING 12
+        prints it), the quiet line, then per status its total, per
+        repo, and indented under it per board section and per topic,
+        each entry with how many of its units carry a highlight
+        (below):
+          dormant 152 [queued 2]  (big 140 [queued 2], small 12)
+            board  none 120, IN PROGRESS 20 [queued 2], SHIPPING 12
             topic  other 130, Threads 15, Tooling 7
         --by repo,board,topic,linear (default all): which
         breakdowns. Board: the unit's board section, `none` with no
         row. Topic: the unit's topic, `other` when it has none.
         Linear: its ticket's state, `none` with no ticket.
-        --tsv: status dim value count, one row per nonzero count
-        (unstarted: dim team where the others have repo; a highlight:
-        its name as status, dims repo and kind).
+        --tsv: status dim value count slot queued (how many of count
+        carry each highlight), one row per nonzero count (unstarted:
+        dim team where the others have repo).
 
-Highlights mark a row (`slot:run,pool:stack 3d`) and lead wc, colored
-with a `# legend:` line on top on a terminal only (not piped, --tsv
-or NO_COLOR): slot, it holds a slot: run-slot's (busy, starting),
+Highlights mark a row (`slot:run,pool:stack 3d`) and wc's entries
+(`STALLED 3 [slot 1, queued 2]`), colored with a `# legend:` line on
+top on a terminal only (not piped, --tsv or NO_COLOR); each is a
+FILTER to its units (`wls stalled queued`): slot, it holds a slot: run-slot's (busy, starting),
 a pool lease (its kind and age) or a docker-slot check-in; queued,
 it waits for one: run-slot's (queued, parked) or
 pool's queue (or behind its session's own heavy job). Pool entries
@@ -118,7 +119,7 @@ yet); one with none shows nothing (--tsv `-`). The cache
 $LOCAL_CONFIG/wt-ls.linear is fetched with the unstarted one, the
 same way.
 
-FILTER: a status, a repo, a Linear team prefix (`ras`, `exp`: its
+FILTER: a status, a highlight (`slot`, `queued`), a repo, a Linear team prefix (`ras`, `exp`: its
 tickets), a session (glob), `all`, or `dim:value`
 for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
@@ -229,8 +230,8 @@ HOLDS = [("asked me", "asked me"), ("focused", "focused"),
          ("tell on its way", "tell"), ("wakeup", "timer"),
          ("cron", "timer"), ("keep list", "keep"), ("busy", "parked")]
 # Highlights, in this order on a tty: name → (SGR color, meaning, the
-# slot kinds a unit has it for). The legend, the row marks and wc's
-# lines read it.
+# slot kinds a unit has it for). The legend, the row marks, wc's
+# entries and the filters of the same name read it.
 HIGHLIGHTS = {
     "slot": ("36", "holds a slot (run-slot, pool, docker-slot)",
              lambda u: (["run"] if {"busy", "starting"} & set(u["slot"])
@@ -1212,6 +1213,9 @@ def test(u, units, f):
     elif f in ORDER:
         ok = u["status"] == f
         k = "status"
+    elif f in HIGHLIGHTS:
+        ok = bool(HIGHLIGHTS[f][2](u))
+        k = "highlight"
     elif any(x["repo"] == f for x in units.values()):
         ok = u["repo"] == f
         k = "repo"
@@ -1317,67 +1321,68 @@ def topic_of(u, _c={}):
     return _c[k]
 
 
+def width(s):
+    """The columns s takes on screen: its colors take none."""
+    return len(re.sub(r"\033\[[0-9;]*m", "", s))
+
+
 def wrap(head, items):
     """HEAD then ITEMS joined by ", ", wrapped at 80 columns under the
     first item."""
-    lines, cur = [], head
+    indent = width(head)
+    lines, cur, w = [], head, indent
     for i, it in enumerate(items):
-        last = i == len(items) - 1
-        add = it + ("" if last else ",")
-        if cur.strip() and len(cur) + 1 + len(add) > 80:
+        add = it + ("" if i == len(items) - 1 else ",")
+        n = width(add)
+        if cur.strip() and w + 1 + n > 80:
             lines.append(cur)
-            cur = " " * len(head) + add
-        else:
-            cur += ("" if cur.endswith(" ") else " ") + add
+            cur, w = " " * indent, indent
+        elif not cur.endswith((" ", "(")):
+            cur, w = cur + " ", w + 1
+        cur, w = cur + add, w + n
     return lines + [cur]
+
+
+def marked(us):
+    """[(highlight, how many of the units US it marks)]."""
+    return [(n, sum(1 for u in us if f(u)))
+            for n, (_, _, f) in HIGHLIGHTS.items()]
+
+
+def marks(us):
+    """US's highlights as a wc entry shows them: ` [slot 3, queued 1]`,
+    nothing when none."""
+    ms = [hl(n, f"{n} {c}") for n, c in marked(us) if c]
+    return f" [{', '.join(ms)}]" if ms else ""
 
 
 def counts(sel, tsv, dims):
     by = {st: {d: {} for d in dims} for st in ORDER}
+    whys = {}
     for u in sel:
         vals = {"repo": home(u),
                 "board": u["board"] if u["board"] != "-" else "none",
                 "topic": topic_of(u) if "topic" in dims else "",
                 "linear": u["linear"] if u["linear"] != "-" else "none"}
         for d in dims:
-            b = by[u["status"]][d]
-            b[vals[d]] = b.get(vals[d], 0) + 1
-    for st in ORDER:
-        for d in dims:
-            by[st][d] = sorted(by[st][d].items(), key=lambda x: (-x[1], x[0]))
-    whys = {}
-    for u in sel:
+            by[u["status"]][d].setdefault(vals[d], []).append(u)
         if u["status"] == "idle":
-            k = short(u["hold"])
-            whys[k] = whys.get(k, 0) + 1
-    whys = sorted(whys.items(), key=lambda x: (-x[1], x[0]))
-    warm = sorted(u["hold"] for u in sel if u["status"] == "warm")
-    marks = {n: ({}, {}) for n in HIGHLIGHTS}
-    for u in sel:
-        for n, (_, _, f) in HIGHLIGHTS.items():
-            ks = f(u)
-            if not ks:
-                continue
-            rb, kb = marks[n]
-            rb[home(u)] = rb.get(home(u), 0) + 1
-            for k in ks:
-                k = k.split()[0]
-                kb[k] = kb.get(k, 0) + 1
-    marks = {n: [sorted(b.items(), key=lambda x: (-x[1], x[0]))
-                 for b in bs] for n, bs in marks.items()}
+            whys.setdefault(short(u["hold"]), []).append(u)
+
+    def entries(b):
+        return sorted(b.items(), key=lambda x: (-len(x[1]), x[0]))
+
+    def texts(b):
+        return [f"{v} {len(us)}{marks(us)}" for v, us in entries(b)]
+
     if tsv:
         for st in ORDER:
-            for d in dims:
-                dn = "team" if st == "unstarted" and d == "repo" else d
-                for v, c in by[st][d]:
-                    print(f"{st}\t{dn}\t{v}\t{c}")
-            if st == "idle":
-                for v, c in whys:
-                    print(f"idle\twhy\t{v}\t{c}")
-        for n, (rb, kb) in marks.items():
-            for d, b in (("repo", rb), ("kind", kb)):
-                for v, c in b if d in dims + ["kind"] else []:
-                    print(f"{n}\t{d}\t{v}\t{c}")
+            rs = [("team" if st == "unstarted" and d == "repo" else d,
+                   by[st][d]) for d in dims]
+            for d, b in rs + ([("why", whys)] if st == "idle" else []):
+                for v, us in entries(b):
+                    print("\t".join([st, d, v, str(len(us))]
+                                    + [str(c) for _, c in marked(us)]))
         return
     legend()
     if collect.room:
@@ -1391,31 +1396,25 @@ def counts(sel, tsv, dims):
         print("# quiet: " + "; ".join(
             f"{s} {'default' if sc == 'all' else sc}" for s, sc in rules))
     w = len(str(len(sel)))
-    for n, (rb, kb) in marks.items():
-        print(hl(n, f"{n:<7}") + f" {sum(c for _, c in rb):>{w}}"
-              + ("  (" + ", ".join(f"{r} {c}" for r, c in rb) + ")"
-                 if rb and "repo" in dims else ""))
-        if kb:
-            print("\n".join(wrap("  kind  ", [f"{v} {c}" for v, c in kb])))
     for st in ORDER:
-        n = sum(1 for u in sel if u["status"] == st)
-        line = f"{st:<7} {n:>{w}}"
-        if "repo" in dims and by[st]["repo"]:
-            line += "  (" + ", ".join(
-                f"{r} {c}" for r, c in by[st]["repo"]) + ")"
+        us = [u for u in sel if u["status"] == st]
+        line = f"{st:<7} {len(us):>{w}}{marks(us)}"
+        if "repo" in dims and us:
+            line = "\n".join(wrap(line + "  (",
+                                  texts(by[st]["repo"]))) + ")"
         print(line)
-        if st == "warm" and warm:
+        if st == "warm" and us:
+            warm = sorted(u["hold"] for u in us)
             # "now" sorts after any HH:MM: it is the earliest.
             first = "now" if "now" in warm else warm[0]
             print(f"  closes {first} earliest"
                   + (f", {warm[-1]} last" if len(set(warm)) > 1
                      and first != warm[-1] else ""))
         if st == "idle" and whys:
-            print("\n".join(wrap("  why  ", [f"{v} {c}" for v, c in whys])))
+            print("\n".join(wrap("  why  ", texts(whys))))
         for d in dims:
             if d != "repo" and by[st][d]:
-                print("\n".join(wrap(f"  {d}  ", [
-                    f"{v} {c}" for v, c in by[st][d]])))
+                print("\n".join(wrap(f"  {d}  ", texts(by[st][d]))))
 
 
 def paint(s, sgr):
