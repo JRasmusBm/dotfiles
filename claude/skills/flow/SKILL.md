@@ -1,6 +1,6 @@
 ---
 name: flow
-description: "!flow ; # How Rasmus would approach various situations"
+description: "!flow ; # How Rasmus would approach various situations. Run `flow <node>` before acting on a request: starting or briefing work, editing code, testing, drafting a ticket, shipping, publishing a page, waiting or handing off."
 ---
 
 # Flow
