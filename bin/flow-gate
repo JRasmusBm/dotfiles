@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""flow-gate: hand a session the flow node for the action it takes.
+
+Maps a tool call to a flow node (RULES). A node this session (or
+subagent) has not seen, or whose `flow <node>` text changed since, is
+delivered with the call: a costly action is blocked once (exit 2, the
+node on stderr; the retry passes), a cheap one runs with the node as
+added context. Reading `flow <node>` in Bash counts as seen. Seen
+nodes and their text hashes: $LOCAL_CONFIG/flow-gate/<session>.json.
+Any internal error passes silently.
+
+  flow-gate hook    PreToolUse: deliver the call's node if unseen
+  flow-gate read    PostToolUse on Bash: `flow <node>` marks it seen
+  flow-gate start   SessionStart: the node menu; after a compaction
+                    or clear, every node counts as unseen again
+"""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+CMD = r"(?:^|[;&|(\n]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
+TMP = r"^(?:/private)?/tmp/"
+
+BLOCK, CONTEXT = "block", "context"
+
+RULES = [
+    ("Agent", None, "starting-new-work", BLOCK),
+    ("Bash", CMD + r"wt\s+(?:fix|feat|add)\b", "starting-new-work", BLOCK),
+    ("Bash", CMD + r"wt\s+rd\b", "is-it-good", BLOCK),
+    ("Bash", CMD + r"gh\s+pr\s+merge\b", "shipping", BLOCK),
+    ("Bash", CMD + r"wt\s+done\b", "live", BLOCK),
+    (r"mcp__.*[Ll]inear.*__save_issue", None, "drafting-a-ticket", BLOCK),
+    ("Artifact", "publish", "artifacts", BLOCK),
+    ("Edit|Write|NotebookEdit", "/\\.worktrees/", "building", CONTEXT),
+    ("Edit|Write|NotebookEdit", "", "asked-for-a-change", BLOCK),
+]
+
+READ = re.compile(CMD + r"flow\s+([A-Za-z0-9][\w.-]*)")
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def subject(tool, inp, cwd):
+    if tool == "Bash":
+        return inp.get("command") or ""
+    if tool == "Artifact":
+        return inp.get("action") or "publish"
+    if tool in ("Edit", "Write", "NotebookEdit"):
+        path = inp.get("file_path") or inp.get("notebook_path") or ""
+        path = os.path.join(cwd, path) if cwd else path
+        return None if re.match(TMP, os.path.realpath(path)) else path
+    return ""
+
+
+def node_for(tool, inp, cwd):
+    subj = subject(tool, inp, cwd)
+    if subj is None:
+        return None
+    for tools, pattern, node, mode in RULES:
+        if not re.fullmatch(tools, tool):
+            continue
+        if pattern is None or re.search(pattern, subj):
+            return node, mode
+    return None
+
+
+def text(node):
+    out = subprocess.run([os.path.join(HERE, "flow"), node],
+                         capture_output=True, text=True, timeout=5)
+    return out.stdout if out.returncode == 0 and out.stdout else None
+
+
+def digest(body):
+    return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+
+def state_path(data):
+    sid = re.sub(r"[^\w-]", "", data.get("session_id") or "")
+    if not sid:
+        return None
+    agent = re.sub(r"[^\w-]", "", data.get("agent_id") or "")
+    base = os.environ.get("LOCAL_CONFIG") or os.path.join(
+        os.environ["HOME"], ".config", os.environ.get("USER", ""))
+    name = sid + ("." + agent if agent else "") + ".json"
+    return os.path.join(base, "flow-gate", name)
+
+
+def load(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save(path, seen):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(seen, f)
+    os.replace(tmp, path)
+
+
+def prune(path):
+    d, cutoff = os.path.dirname(path), time.time() - 14 * 86400
+    for name in os.listdir(d):
+        p = os.path.join(d, name)
+        if os.path.getmtime(p) < cutoff:
+            os.remove(p)
+
+
+def hook(data):
+    tool = data.get("tool_name") or ""
+    hit = node_for(tool, data.get("tool_input") or {}, data.get("cwd"))
+    path = state_path(data)
+    if not hit or not path:
+        return 0
+    node, mode = hit
+    body = text(node)
+    if body is None:
+        return 0
+    seen = load(path)
+    if seen.get(node) == digest(body):
+        return 0
+    changed = node in seen
+    seen[node] = digest(body)
+    save(path, seen)
+    prune(path)
+    head = "flow node `{}` ({}), for this {} call:".format(
+        node, "changed since you read it" if changed else "unread", tool)
+    if mode == CONTEXT:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": head + "\n\n" + body}}))
+        return 0
+    print(head + " held once so you act on it. Weigh it, then "
+          "retry the same call (or change course); it passes now.\n\n"
+          + body, file=sys.stderr)
+    return 2
+
+
+def read(data):
+    cmd = (data.get("tool_input") or {}).get("command") or ""
+    path = state_path(data)
+    nodes = [n.removesuffix(".md") for n in READ.findall(cmd)]
+    if not nodes or not path:
+        return 0
+    seen = load(path)
+    for node in nodes:
+        body = text(node)
+        if body is not None:
+            seen[node] = digest(body)
+    save(path, seen)
+    return 0
+
+
+def start(data):
+    path = state_path(data)
+    if path and data.get("source") in ("compact", "clear"):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    menu = subprocess.run([os.path.join(HERE, "flow")],
+                          capture_output=True, text=True, timeout=5)
+    print("Before acting, run `flow <node>` for the node that fits; a "
+          "prompt that already says what to do (a tell, a brief) is "
+          "input to that node, not the answer.\n\n" + menu.stdout)
+    return 0
+
+
+def main():
+    cmds = {"hook": hook, "read": read, "start": start}
+    if sys.argv[1:2] and sys.argv[1] in cmds:
+        try:
+            raw = sys.stdin.read()
+            data = json.loads(raw) if raw.strip() else {}
+            return cmds[sys.argv[1]](data)
+        except Exception:
+            return 0
+    print(__doc__.strip())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

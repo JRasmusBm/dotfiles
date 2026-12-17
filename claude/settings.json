@@ -53,11 +53,6 @@
           },
           {
             "type": "command",
-            "command": "echo \"$(~/.bin/flow-lead) A prompt that already says what to do (a tell, a brief, your own wait note) is input, not the answer: give the node to a subagent as the flow skill says, then act.\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
             "command": "~/.claude/skill-fresh.sh",
             "timeout": 10
           },
@@ -87,6 +82,11 @@
             "type": "command",
             "command": "~/.bin/pr-push-check hook",
             "timeout": 45
+          },
+          {
+            "type": "command",
+            "command": "~/.bin/flow-gate read",
+            "timeout": 10
           }
         ]
       },
@@ -159,6 +159,16 @@
             "type": "command",
             "command": "~/.bin/wt-focus-work",
             "timeout": 40
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Edit|Write|NotebookEdit|Bash|Artifact|mcp__.*[Ll]inear.*__save_issue",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.bin/flow-gate hook",
+            "timeout": 10
           }
         ]
       },
@@ -236,6 +246,11 @@
             "type": "command",
             "command": "~/.claude/head-start.sh",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "~/.bin/flow-gate start",
+            "timeout": 10
           }
         ]
       }
