@@ -34,9 +34,10 @@ flag is given; nothing is started at boot (RAS-187).
 Highlights mark a row (`slot:run,pool:stack 3d`) and wc's entries
 (`STALLED 3 [slot 1, queued 2]`), colored with a `# legend:` line on
 top on a terminal only (not piped, --tsv or NO_COLOR); each is a
-FILTER to its units (`wls stalled queued`): slot, it holds a slot: run-slot's (busy, starting),
-a pool lease (its kind and age) or a docker-slot check-in; queued,
-it waits for one: run-slot's (queued, parked) or
+FILTER to its units (`wls stalled queued`): slot, it holds a slot:
+run-slot's (busy, starting), a pool lease (its kind and age) or a
+docker-slot check-in; queued, it waits for one: run-slot's (queued,
+parked) or
 pool's queue (or behind its session's own heavy job). Pool entries
 its reap would drop (a dead pid, a lease idle past POOL_IDLE) don't
 count. Read from run-slot's state and the pool and
@@ -119,8 +120,8 @@ yet); one with none shows nothing (--tsv `-`). The cache
 $LOCAL_CONFIG/wt-ls.linear is fetched with the unstarted one, the
 same way.
 
-FILTER: a status, a highlight (`slot`, `queued`), a repo, a Linear team prefix (`ras`, `exp`: its
-tickets), a session (glob), `all`, or `dim:value`
+FILTER: a status, a highlight (`slot`, `queued`), a repo, a Linear
+team prefix (`ras`, `exp`: its tickets), a session (glob), `all`, or `dim:value`
 for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
 children), `pr:merged` (open, closed, `none`: no PR, or a number:
@@ -1400,8 +1401,9 @@ def counts(sel, tsv, dims):
         us = [u for u in sel if u["status"] == st]
         line = f"{st:<7} {len(us):>{w}}{marks(us)}"
         if "repo" in dims and us:
-            line = "\n".join(wrap(line + "  (",
-                                  texts(by[st]["repo"]))) + ")"
+            rs = texts(by[st]["repo"])
+            rs[-1] += ")"
+            line = "\n".join(wrap(line + "  (", rs))
         print(line)
         if st == "warm" and us:
             warm = sorted(u["hold"] for u in us)
