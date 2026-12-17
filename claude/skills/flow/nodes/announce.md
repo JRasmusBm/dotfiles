@@ -33,7 +33,6 @@ harmful.
   as old news?
 - Does it require numbers? (For example improved error percentages)
 
-
 ## Draft file format
 
 The draft file, nothing else in it:
@@ -51,4 +50,9 @@ The draft file, nothing else in it:
 One draft per text, as many as it needs. Same text in several places:
 repeat the `to:` line. A `to:` is a `#channel`, a Slack ID or a Slack
 permalink, nothing else: a place Slack can't reach (Linear, an app
-thread) gets no draft. Nothing to say: one line, `no post: <why>`.
+thread) gets no draft.
+
+## When no communication is needed
+
+- No communication needed? Even as part of a grouped message? Move to the next
+  step (usually `wt done`). 
