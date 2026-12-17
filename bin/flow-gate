@@ -15,16 +15,20 @@ Any internal error passes silently.
                     or clear, every node counts as unseen again
 """
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
-CMD = r"(?:^|[;&|(\n]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
-TMP = r"^(?:/private)?/tmp/"
+ENV = r"\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?"
+CMD = r"(?:^|[;&|({\n]|\$\(|\b(?:then|do|else)\s)" + ENV
+HEREDOC = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)(\w+)\2")
 
 BLOCK, CONTEXT = "block", "context"
 
@@ -36,23 +40,72 @@ RULES = [
     ("Bash", CMD + r"wt\s+done\b", "live", BLOCK),
     (r"mcp__.*[Ll]inear.*__save_issue", None, "drafting-a-ticket", BLOCK),
     ("Artifact", "publish", "artifacts", BLOCK),
-    ("Edit|Write|NotebookEdit", "/\\.worktrees/", "building", CONTEXT),
+    ("Edit|Write|NotebookEdit", r"/\.(?:claude/)?worktrees/", "building",
+     CONTEXT),
     ("Edit|Write|NotebookEdit", "", "asked-for-a-change", BLOCK),
 ]
 
-READ = re.compile(CMD + r"flow\s+([A-Za-z0-9][\w.-]*)")
+READ = re.compile(r"(?:^|;|&&|\|\|)" + ENV + r"flow\s+([A-Za-z0-9][\w.-]*)")
 HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def bare(cmd):
+    out, i, n, docs = [], 0, len(cmd), []
+    while i < n:
+        c = cmd[i]
+        if c == "\\":
+            out.append(" ")
+            i += 2
+        elif c == "'":
+            j = cmd.find("'", i + 1)
+            out.append("''")
+            i = n if j < 0 else j + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and cmd[j] != '"':
+                j += 2 if cmd[j] == "\\" else 1
+            out.append('""')
+            i = j + 1
+        elif c == "<" and (m := HEREDOC.match(cmd, i)):
+            docs.append((m.group(1), m.group(3)))
+            out.append("<<")
+            i = m.end()
+        elif c == "\n" and docs:
+            out.append(c)
+            i += 1
+            for dash, tag in docs:
+                while i < n:
+                    end = cmd.find("\n", i)
+                    end = n if end < 0 else end
+                    line, i = cmd[i:end], end + 1
+                    if (line.lstrip("\t") if dash else line) == tag:
+                        break
+            docs = []
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def scratch(path):
+    real = os.path.realpath(path)
+    home = os.path.realpath(os.path.expanduser("~/.claude"))
+    roots = ["/tmp", "/var/folders", os.environ.get("TMPDIR") or "/tmp"]
+    if any(real.startswith(os.path.realpath(r) + "/") for r in roots):
+        return True
+    return bool(re.match(re.escape(home) + r"/(?:plans|projects/[^/]+/memory)/",
+                         real))
 
 
 def subject(tool, inp, cwd):
     if tool == "Bash":
-        return inp.get("command") or ""
+        return bare(inp.get("command") or "")
     if tool == "Artifact":
         return inp.get("action") or "publish"
     if tool in ("Edit", "Write", "NotebookEdit"):
         path = inp.get("file_path") or inp.get("notebook_path") or ""
         path = os.path.join(cwd, path) if cwd else path
-        return None if re.match(TMP, os.path.realpath(path)) else path
+        return None if scratch(path) else path
     return ""
 
 
@@ -98,19 +151,34 @@ def load(path):
 
 
 def save(path, seen):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(seen, f)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+@contextlib.contextmanager
+def locked(path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(seen, f)
-    os.replace(tmp, path)
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        os.utime(path + ".lock")
+        yield
 
 
 def prune(path):
     d, cutoff = os.path.dirname(path), time.time() - 14 * 86400
     for name in os.listdir(d):
-        p = os.path.join(d, name)
-        if os.path.getmtime(p) < cutoff:
-            os.remove(p)
+        try:
+            p = os.path.join(d, name)
+            if os.path.getmtime(p) < cutoff:
+                os.remove(p)
+        except OSError:
+            pass
 
 
 def hook(data):
@@ -123,38 +191,46 @@ def hook(data):
     body = text(node)
     if body is None:
         return 0
-    seen = load(path)
-    if seen.get(node) == digest(body):
-        return 0
-    changed = node in seen
-    seen[node] = digest(body)
-    save(path, seen)
-    prune(path)
+    with locked(path):
+        seen = load(path)
+        if seen.get(node) == digest(body):
+            return 0
+        changed = node in seen
+        seen[node] = digest(body)
+        save(path, seen)
     head = "flow node `{}` ({}), for this {} call:".format(
         node, "changed since you read it" if changed else "unread", tool)
     if mode == CONTEXT:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
-            "additionalContext": head + "\n\n" + body}}))
-        return 0
-    print(head + " held once so you act on it. Weigh it, then "
-          "retry the same call (or change course); it passes now.\n\n"
-          + body, file=sys.stderr)
-    return 2
+            "additionalContext": head + "\n\n" + body}}), flush=True)
+        rc = 0
+    else:
+        print(head + " held once so you act on it. Weigh it, then "
+              "retry the same call (or change course); it passes now.\n\n"
+              + body, file=sys.stderr, flush=True)
+        rc = 2
+    try:
+        prune(path)
+    except OSError:
+        pass
+    return rc
 
 
 def read(data):
     cmd = (data.get("tool_input") or {}).get("command") or ""
     path = state_path(data)
-    nodes = [n.removesuffix(".md") for n in READ.findall(cmd)]
+    first = bare(cmd).split("\n", 1)[0]
+    nodes = [n.removesuffix(".md") for n in READ.findall(first)]
     if not nodes or not path:
         return 0
-    seen = load(path)
-    for node in nodes:
-        body = text(node)
-        if body is not None:
-            seen[node] = digest(body)
-    save(path, seen)
+    bodies = {n: text(n) for n in nodes}
+    with locked(path):
+        seen = load(path)
+        for node, body in bodies.items():
+            if body is not None:
+                seen[node] = digest(body)
+        save(path, seen)
     return 0
 
 

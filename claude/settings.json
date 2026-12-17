@@ -163,7 +163,7 @@
         ]
       },
       {
-        "matcher": "Agent|Edit|Write|NotebookEdit|Bash|Artifact|mcp__.*[Ll]inear.*__save_issue",
+        "matcher": "^(Agent|Edit|Write|NotebookEdit|Bash|Artifact|mcp__.*[Ll]inear.*__save_issue)$",
         "hooks": [
           {
             "type": "command",
