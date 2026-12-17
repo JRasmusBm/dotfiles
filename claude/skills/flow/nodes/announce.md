@@ -49,4 +49,6 @@ The draft file, nothing else in it:
     <what that thread needs to hear>
 
 One draft per text, as many as it needs. Same text in several places:
-repeat the `to:` line. Nothing to say: one line, `no post: <why>`.
+repeat the `to:` line. A `to:` is a `#channel`, a Slack ID or a Slack
+permalink, nothing else: a place Slack can't reach (Linear, an app
+thread) gets no draft. Nothing to say: one line, `no post: <why>`.

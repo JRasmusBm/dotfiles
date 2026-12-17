@@ -180,6 +180,42 @@ _check "tmgroup: each draft's own line, else the first's" \
 printf -- '---\nto: #x\nline: no post here\n' >> "$_a/exp-2-b.md"
 _check "--has: one broken draft in the file fails it" \
   '! wd-tm --has exp-2-b >/dev/null'
+cat > "$_a/exp-2-b.md" <<'X'
+to: #product
+line: no post: the parent owns it
+---
+no post: the parent owns it
+---
+to: DM Jamie <https://x.slack.com/archives/D04T77SGF/p1700000000000300>
+line: Faster exports
+---
+Live now.
+X
+wd-tmgroup multin wt1:r/exp-2-b >/dev/null 2>&1 </dev/null
+_check "a no-post part is no block, its why listed; a permalink is found" \
+  'test "$(grep -c "^--- to:" "$_d/multin.md")" = 1 \
+    && grep -qx -- "--- to: D04T77SGF  thread: https://x.slack.com/\
+archives/D04T77SGF/p1700000000000300" "$_d/multin.md" \
+    && grep -qx "exp-2: no post to #product: the parent owns it" \
+      "$_d/multin.md"'
+printf 'to: #ship\nline: no post: x\n---\nno post: x\n' > "$_a/exp-2-b.md"
+_check "--has: only no-post parts is a no-post verdict" 'wd-tm --has exp-2-b'
+for _to in "Jamie, in the thread" "Linear EXP-1, reply" "DM" \
+  "https://app.example.com/threads/1" "#ship in the launch thread"; do
+  printf 'to: %s\nline: New\n---\nText.\n' "$_to" > "$_a/exp-2-b.md"
+  _check "--has: 'to: $_to' is broken" \
+    '! wd-tm --has exp-2-b > "$_t/has" && grep -qF "to: $_to" "$_t/has"'
+done
+printf 'to: #ship\n---\nText.\n' > "$_a/exp-2-b.md"
+_check "--has: no line: is broken" \
+  '! wd-tm --has exp-2-b > "$_t/has" && grep -q "no .line:" "$_t/has"'
+wd-tm multib wt1:r/exp-2-b >/dev/null 2>&1 </dev/null
+_told exp-2-b
+_check "tm: a broken draft is no block, its agent told what is wrong" \
+  'grep -q "broken draft (no .line:" "$_t/told.exp-2-b" \
+    && grep -q "^tell exp-2-b wd-tm:[0-9-]*:fix " "$LOG" \
+    && grep -q "^exp-2: draft broken" "$_d/multib.md" \
+    && ! grep -q "^--- to:" "$_d/multib.md"'
 mv "$_t/exp-2-b.md" "$_a/exp-2-b.md"
 rm "$_d"/multi*
 
@@ -200,6 +236,18 @@ _check "tmsend --dry-run: posts and done-list printed, nothing changes" \
   '! grep -q "^post\|wt done" "$LOG" && cmp -s "$_d/week.md" "$_t/week.before" \
     && echo "$_out" | grep -q "^would wt done exp-1" \
     && echo "$_out" | grep -q "<https://l/EXP-1|EXP-1> &amp; <@U1>\."'
+
+for _bad in "s/^Exports are.*/• no post: not here/" \
+  "s/^--- to: #ship  thread: -/--- to: Jamie  thread: -/" \
+  "s/^--- to: #threads .*/--- to: DM Jamie  thread: -/"; do
+  sed "$_bad" "$_t/week.before" > "$_d/week.md"
+  : > "$LOG"
+  _check "tmsend: one bad block ($_bad), nothing is posted" \
+    '! wd-tmsend week 2>"$_t/err" && ! wd-tmsend week --dry-run 2>/dev/null \
+      && ! grep -q "^post\|wt done" "$LOG" \
+      && grep -q "nothing sent" "$_t/err"'
+done
+cp "$_t/week.before" "$_d/week.md"
 
 sed -i.bak 's/^Exports are 3x faster.$/Exports FAIL/' "$_d/week.md"
 : > "$LOG"
