@@ -81,8 +81,8 @@ ticket number):
            10 minutes, the rule may close it at 13:23 (`now`: at the
            next sweep); wc: the earliest and last close
   idle     Claude up past that age, a keep reason holding it (run-slot
-           close -n -v's): `idle 2h: wt w8 until …`, `asked me`, a
-           tell on its way, a timer, the keep list, focused, a prompt
+           close -n -v's): `idle 2h: asked me`, a tell on its way, a
+           timer, the keep list, focused, a prompt
            typed, background work (a subagent or background shell
            still running: `background work (1 subagent)`, never text
            an old turn left on the screen); or mid-turn but only waiting
@@ -226,7 +226,7 @@ TEAMS = os.environ.get("WT_LS_TEAMS", "RAS").split()
 # An idle chat's run-slot reason (candidate()), as its short label.
 HOLDS = [("asked me", "asked me"), ("focused", "focused"),
          ("prompt not empty", "typed"), ("background work", "background"),
-         ("tell on its way", "tell"), ("wt w8", "w8"), ("wakeup", "timer"),
+         ("tell on its way", "tell"), ("wakeup", "timer"),
          ("cron", "timer"), ("keep list", "keep"), ("busy", "parked")]
 # Highlights, in this order on a tty: name → (SGR color, meaning, the
 # slot kinds a unit has it for). The legend, the row marks and wc's
@@ -753,7 +753,7 @@ def moves(u, wake, w8):
         return "queued"
     if "background shells" in u["why"] or k == "background":
         return "background"
-    if s in w8 or k == "w8":
+    if s in w8:
         return "w8"
     if k == "timer" or (st == "warm" and "timer" in w):
         return "timer"

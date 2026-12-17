@@ -29,7 +29,7 @@ itself, so no move takes it out (its children move as usual).
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
 status (working, warm, idle, dormant, stale) with its board
 row, head and PR (warm: idle under run-slot's close age, closes at a
-time; idle: past it, a keep reason holds it, e.g. a w8), then
+time; idle: past it, a keep reason holds it, e.g. a timer), then
 unstarted: Linear Backlog/Todo tickets, mine or RAS's, no unit yet
 (repo `linear`, shown and counted as its team, EXP or RAS, and
 filtered by it: `wls unstarted exp`; board its state; `wls unstarted
