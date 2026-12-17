@@ -18,7 +18,10 @@
 # with a tell of why). A temp repo with one worktree on
 # branch b; gh and wt-tell are fakes first on PATH (gh answers `pr
 # list` by running its --jq over $FAKE/prs.json, and `api --paginate
-# .../pulls/<path>` over $FAKE/api/<path, / as _>.json, with jq; notify is
+# .../pulls/<path>` over $FAKE/api/<path, / as _>.json, and
+# `.../issues/<path>` over $FAKE/api/issue_<path, / as _>.json, with jq;
+# RAS-313: a clean CodeRabbit review is read off its summary's
+# final_review_risk_coverage marker; notify is
 # a fake too, logging to $FAKE/pings).
 # Nothing real is touched. BIN defaults to this checkout's bin/.
 
@@ -63,7 +66,8 @@ case "$1 $2" in
     echo "types${t}Run x${t}2026-11-18T17:20:05.1Z ##[error]Process completed with exit code 2." ;;
   "pr view") cat "$FAKE/prstate" 2>/dev/null || echo - ;;
   "api --paginate")
-    f="$FAKE/api/$(echo "$3" | sed 's|.*/pulls/||; s|/|_|g').json"
+    f="$FAKE/api/$(echo "$3" \
+      | sed 's|.*/pulls/||; s|.*/issues/|issue_|; s|/|_|g').json"
     test -f "$f" || f=/dev/null
     jq -r "$5" "$f" ;;
   "api repos/{owner}/{repo}/commits/"*) echo 2026-01-01T00:00:00Z ;;
@@ -96,7 +100,8 @@ _pr() {
     _n="${_c%%:*}" _r="${_c#*:}"; _w="${_r%%:*}" _st="${_r#*:}"
     case "$_st" in
       fail) _cs='"conclusion":"FAILURE","status":"COMPLETED"' ;;
-      pass) _cs='"conclusion":"SUCCESS","status":"COMPLETED"' ;;
+      pass) _cs='"conclusion":"SUCCESS","status":"COMPLETED",
+        "completedAt":"2026-11-19T15:00:00Z"' ;;
       run) _cs='"conclusion":"","status":"IN_PROGRESS"' ;;
     esac
     _id=99; case "$_n" in types|lint) _id=11 ;; esac
@@ -332,6 +337,40 @@ check 'retried: tells with the w8 key' 'test "$(told w8:b:4444)" = 1'
 check 'it says no new threads' \
   'grep -q "opened no new threads: the event" "$FAKE/tells"'
 check 'the review is marked seen' 'grep -q "cr:7:520" "$LOCAL_CONFIG/wt-told"'
+
+echo '# RAS-313: CodeRabbit covers the head, no review object on it'
+: > "$_w8f"
+# _summary <sha> <kind> — CodeRabbit's summary comment with that marker.
+_summary() {
+  jq -n --arg s "$1" --arg k "$2" '[{id: 900, user: {login:
+    "coderabbitai[bot]"}, body: ("<!-- final_review_risk_coverage:"
+    + ({sourceCommitId: $s, coveredCommitId: $s, kind: $k} | tojson)
+    + " -->\nLast reviewed commit: \($s)")}]' \
+    > "$FAKE/api/issue_7_comments.json"
+}
+_summary s23 reviewed
+_pr s24 CodeRabbit:CodeRabbit:pass
+_run
+check 'another sha covered: no tell' 'test "$(told cr-head:7:s24)" = 0'
+_summary s25 skipped
+_pr s25 CodeRabbit:CodeRabbit:pass
+_run
+check 'kind not reviewed: no tell' 'test "$(told cr-head:7:s25)" = 0'
+jq -n '[{id: 901, user: {login: "coderabbitai[bot]"},
+  body: "<!-- change_assessment_commit:\"s28\" -->"}]' \
+  > "$FAKE/api/issue_7_comments.json"
+_pr s28 CodeRabbit:CodeRabbit:pass
+_run
+check 'the old marker alone: no tell' 'test "$(told cr-head:7:s28)" = 0'
+_summary s23 reviewed
+_pr s23 CodeRabbit:CodeRabbit:pass
+_run
+check 'the head covered: one tell' 'test "$(told cr-head:7:s23)" = 1'
+check 'it says no new threads' \
+  'grep -q "at s23 and opened no new threads" "$FAKE/tells"'
+_run
+check 'once' 'test ! -s "$FAKE/tells"'
+echo '[]' > "$FAKE/api/issue_7_comments.json"
 
 echo '# RAS-174: in progress, a w8 --on ci:#7 sees CI go green: no tell'
 _row 'IN PROGRESS'
