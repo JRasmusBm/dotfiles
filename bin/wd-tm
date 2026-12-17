@@ -15,6 +15,8 @@ draft into one doc I edit, then `wd tmsend` posts it as me.
   wd tmsend NAME [--dry-run]   post the doc (below)
   wd tm --has SESSION    exit 0 when its draft is there and readable,
                          else 1 and what is wrong with which file
+  wd tm --no-post SESSION   exit 0 when its draft says there is nothing
+                         to announce (`wt ra` then runs `wt done`)
   wd tm --ask ROOT...    ask those worktrees' agents for a draft
 
 Drafts: $LOCAL_CONFIG/announce/<slug>.md, written by the unit's agent
@@ -23,13 +25,13 @@ Drafts: $LOCAL_CONFIG/announce/<slug>.md, written by the unit's agent
 permalink anywhere on it wins), `line: <one line>`, `---`, the full
 post; a place that needs its own text gets another such draft in the
 file, after a `---` (its `line:` defaults to the first's); or `no
-post: <why>`, for the file or as one place's text. Nothing here waits
-on an agent: a unit whose draft is missing (parked by hand or from
-Linear) or broken (no `line:`, a place Slack can't post to) is
-asked in the background, quiet or not (wt-tell, key `wd-tm:<day>`,
-`:fix` after it for a broken one, once a day each; `wd told tm`
-follows up), and listed with the no-post verdicts in the doc's
-trailing comment.
+post: <why>`, for the file or as one place's text. That I announce on
+demand is no <why>: such a draft is broken. Nothing here waits on an
+agent: a unit whose draft is missing (parked by hand or from Linear)
+or broken (no `line:`, a place Slack can't post to) is asked in the
+background, quiet or not (wt-tell, key `wd-tm:<day>`, `:fix` after it
+for a broken one, once a day each; `wd told tm` follows up), and
+listed with the no-post verdicts in the doc's trailing comment.
 
 The doc, $LOCAL_CONFIG/announce/docs/NAME.md, is blocks:
   --- to: #channel  thread: <permalink|->
@@ -46,8 +48,12 @@ $LOCAL_CONFIG/announce/sent/NAME-<day>.md with its permalink; a
 failed one stops the run, it and the rest stay. A unit whose blocks
 all went is `wt done` (skipped when its ticket is Done already), its
 draft moved to sent/. Every block is checked first: one that is a `no
-post` or can't be sent to, and nothing is posted. --dry-run: print each
-post and the units it would finish; change nothing.
+post` or can't be sent to, and nothing is posted. Once all went, or
+with no block at all, the units its comment lists as `no post:` are
+`wt done` too, if still TO ANNOUNCE with that verdict; delete a line
+to keep its unit. The doc's units still in TO ANNOUNCE are then named,
+each with why. --dry-run: print each post and the units it would
+finish; change nothing.
 """
 
 import importlib.util
@@ -73,6 +79,9 @@ PERMALINK = re.compile(
     r"https://[\w.-]+\.slack\.com/archives/([A-Z0-9]+)/p\d{16}[^\s<>|)]*")
 DEST = re.compile(r"#[a-z0-9_-]+|[CGDUW][A-Z0-9]{7,}")
 NO_POST = re.compile(r"^[•\s]*no post:[ \t]*(.*)", re.I | re.M)
+ON_DEMAND = re.compile(r"\bannounc\w*(?: is)? on demand\b", re.I)
+BULLET = re.compile(r"^[•*-]\s+")
+REST = "<!-- not in this doc"
 TOKEN = re.compile(r"<(?:https?://|[@#!])[^<>\n]*>")
 
 
@@ -130,6 +139,13 @@ def place(v):
     return (v, "-") if DEST.fullmatch(v) else None
 
 
+def verdict(why):
+    if ON_DEMAND.search(why):
+        return {"bad": f"`no post: {why}`: announcing on demand needs a "
+                       f"draft, it is no reason to skip one"}
+    return {"no": why}
+
+
 def draft(u):
     try:
         text = open(draft_file(u)).read()
@@ -137,7 +153,7 @@ def draft(u):
         return None
     first = text.strip().splitlines()[:1]
     if first and first[0].startswith("no post:"):
-        return {"no": first[0][8:].strip()}
+        return verdict(first[0][8:].strip())
     posts, skipped, line = [], [], ""
     for part in NEXT.split(text):
         head, sep, post = part.partition("\n---\n")
@@ -147,9 +163,11 @@ def draft(u):
             if k.strip() == "to" and v.strip():
                 to.append(v.strip())
             elif k.strip() == "line":
-                own = v.strip()
+                own = BULLET.sub("", v.strip())
         no = NO_POST.match(own) or NO_POST.match(post)
         if to and no:
+            if "bad" in verdict(no.group(1)):
+                return verdict(no.group(1))
             skipped += [(v, no.group(1)) for v in to]
             continue
         if not sep or not to or not post.strip():
@@ -196,6 +214,10 @@ def has(session):
         return 0
     print(f"{draft_file(u)}: {d['bad'] if d else 'no draft'}")
     return 1
+
+
+def no_post(session):
+    return 0 if "no" in (draft({"session": session}) or {}) else 1
 
 
 def topics(us):
@@ -257,7 +279,8 @@ def assemble(name, us, group):
             rest += [f"{u['key']}: no post to {v}: {why}"
                      for v, why in d["skipped"]]
     if rest:
-        out.append("<!-- not in this doc:\n" + "\n".join(rest) + "\n-->\n")
+        out.append(f"{REST} (tmsend closes the `no post:` ones; delete "
+                   f"a line to keep its unit):\n" + "\n".join(rest) + "\n-->\n")
     os.makedirs(DOCS, exist_ok=True)
     with open(doc_path(name), "w") as f:
         f.write("\n".join(out))
@@ -326,7 +349,7 @@ def parse(name):
                 cur[2] = lines[i + 1][8:].split()
                 i += 1
         elif ln.startswith("<!--") and (cur or "-->" not in ln):
-            if cur:
+            if cur or ln.startswith(REST):
                 break
             skip = "-->" not in ln
         elif skip:
@@ -407,6 +430,31 @@ def finish(us, keys, dry):
             shutil.move(src, os.path.join(SENT, u["session"] + ".md"))
 
 
+def announcing(us):
+    """Those of us whose board row is in TO ANNOUNCE now."""
+    p = run(["wt", "ref", "--keyed"] + [u["ref"] for u in us]) \
+        if us else None
+    rows = [ln.split("\t") for ln in p.stdout.splitlines()] if p else []
+    at = {c[0] for c in rows if len(c) > 7 and c[7] == "TO ANNOUNCE"}
+    return [u for u in us if u["ref"] in at]
+
+
+def why_left(u, blocks, listed):
+    k, d = u["key"], draft(u)
+    if any(k in b[2] for b in blocks):
+        return "not sent yet, its block is still in the doc"
+    if d is None:
+        return "no draft yet"
+    if "bad" in d:
+        return f"draft broken: {d['bad']}"
+    if "no" in d:
+        return f"no post: {d['no']}" + (
+            "" if k in listed else " (its line is not in the doc)")
+    if k in listed:
+        return "its draft is newer than the doc; build a new one"
+    return "its block was deleted from the doc"
+
+
 def problems(blocks):
     out = []
     for t, th, _, body in blocks:
@@ -425,7 +473,9 @@ def problems(blocks):
 
 def send(name, dry):
     blocks, tail = parse(name)
-    if not blocks:
+    listed = dict(re.findall(r"^(\S+): (.*)", tail, re.M))
+    if not blocks and not any(v.startswith("no post:")
+                              for v in listed.values()):
         say(f"{name}: no blocks to send ({doc_path(name)})")
         return 1
     bad = problems(blocks)
@@ -466,6 +516,17 @@ def send(name, dry):
     left = {k for b in blocks for k in b[2]}
     done = [k for k in dict.fromkeys(sent_keys) if k not in left]
     finish(us, done, dry)
+    rest = announcing([u for k, u in us.items() if k not in done])
+    if not rc:
+        none = [u["key"] for u in rest if not no_post(u["session"])
+                and listed.get(u["key"], "").startswith("no post:")]
+        finish(us, none, dry)
+        rest = [u for u in rest if u["key"] not in none]
+        if not dry:
+            write(name, [], tail)
+    for u in rest:
+        say(f"{u['key']}: still in TO ANNOUNCE: "
+            f"{why_left(u, blocks, listed)}")
     return rc
 
 
@@ -474,6 +535,8 @@ def main(argv):
     args, i = [], 0
     if argv[:1] == ["--has"] and len(argv) == 2:
         return has(argv[1])
+    if argv[:1] == ["--no-post"] and len(argv) == 2:
+        return no_post(argv[1])
     if argv[:1] == ["--ask"]:
         ask([{"path": p, "session": s, "key": key_of(s)} for p in argv[1:]
              for s in [os.path.basename(p).replace(".", "_")]])
