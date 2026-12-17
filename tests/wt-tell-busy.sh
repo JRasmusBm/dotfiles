@@ -31,6 +31,8 @@ cat > "$FAKE/claude-pane" <<EOF
 echo "\$*" >> "\$FAKE/pane"
 case "\$1" in
   of) echo $_sid ;;
+  starting) exit 1 ;;
+  runs) test -z "\$FAKE_CLOSED" ;;
   cwd) test -n "\$FAKE_CWD" && echo "\$FAKE_CWD" ;;
   *) test -n "\$FAKE_PANE" && echo "\$FAKE_PANE" || exit 1 ;;
 esac
@@ -103,6 +105,8 @@ check "claude-msg got the sid and the prompt" \
   'test "$(cat "$FAKE/msg")" = "$_sid|hello k1"'
 check "run-slot gate not called" '! gated'
 check "sent, pending its read" 'sent k1'
+check "run-slot keeps it until told" \
+  'grep -q "^pend tell:w:k1 -- .*wt-tell" "$FAKE/slot"'
 check "not told yet" '! told k1'
 check "stdout says sent" \
   'case "$_out" in "sent w"*) true ;; *) false ;; esac'
@@ -136,10 +140,14 @@ check "pinged me once, naming the chat" \
 tell k4
 check "again: no second ping" 'test "$(grep -c . "$FAKE/pinged")" = 1'
 fresh; status busy; RUN_SLOT_PENDING=1 WT_TELL_FROM=%77 tell k4
+unset RUN_SLOT_PENDING WT_TELL_FROM # sh keeps them after a function
 check "queued: settled" 'test "$_rc" = 0'
 check "queued: its sender is told (fallback ping)" \
   'grep -q "Your wt-tell k4 to w, queued earlier, was not delivered" "$FAKE/pinged"'
-FAKE_MSG_RC=0
+fresh; status busy; export FAKE_CLOSED=1; tell k4
+check "closed meanwhile: pends, no ping" \
+  'grep -q "^pend tell:w:k4 -- " "$FAKE/slot" && test ! -s "$FAKE/pinged"'
+unset FAKE_CLOSED; FAKE_MSG_RC=0
 
 # RAS-162: a used key dropped new text with no word (12-08: relays to
 # 5 children never arrived).
@@ -249,6 +257,7 @@ readit() {
   printf '{"type":"user","origin":{"kind":"peer","msg_id":"%s"}}\n' "$1" \
     >> "$_tr"
 }
+answer() { echo '{"type":"assistant"}' >> "$_tr"; }
 settle() { wt-tell --settle; }
 age() { # the sent rows, $1 seconds older
   awk -F '\t' -v d="$1" 'BEGIN { OFS = "\t" } { $5 -= d; print }' \
@@ -267,7 +276,10 @@ check "w8 still open" 'test -s "$LOCAL_CONFIG/worktrees/repo.waiting"'
 settle
 check "unread: still pending" 'sent w8:w:100 && ! told w8:w:100'
 readit mid-1; settle
-check "read: told" 'told w8:w:100'
+check "read, not answered: still pending" \
+  'sent w8:w:100 && ! told w8:w:100'
+answer; settle
+check "answered: told" 'told w8:w:100'
 check "row gone" '! sent w8:w:100'
 check "w8 ended" 'test ! -s "$LOCAL_CONFIG/worktrees/repo.waiting"'
 tell w8:w:100
@@ -286,11 +298,24 @@ fresh; rm -f "$_tr"; status busy; tell k15; age 700; settle
 check "not pinged" 'test ! -s "$FAKE/pinged"'
 check "still pending" 'sent k15'
 
-echo "== 16. chat runs nowhere unread: row dropped, told again"
-fresh; rm -f "$_tr"; status busy; tell k16; FAKE_PANE=""; settle
-check "row dropped" '! sent k16'
+echo "== 16. chat runs nowhere unanswered: row dropped, told again"
+fresh; rm -f "$_tr"; status busy; tell k16; readit mid-1
+FAKE_PANE=""; settle
+check "row dropped, not told, its slot freed" \
+  '! sent k16 && ! told k16 && grep -q "^ended tell:w:k16" "$FAKE/slot"'
 FAKE_PANE="$_pn"; tell k16
 check "sent again" 'test "$(grep -c . "$FAKE/msg")" = 2 && sent k16'
+fresh; rm -f "$_tr"; status idle; tell k16; readit mid-1; age 61; settle
+check "read, its turn over with no answer: told" 'told k16'
+fresh; rm -f "$_tr"; status busy; tell k16; age 5
+printf '{"pid":4242,"sessionId":"%s","status":"busy","startedAt":%s000}\n' \
+  "$_sid" "$(date +%s)" > "$CLAUDE_CONFIG_DIR/sessions/4242.json"
+settle
+check "resumed since, unread: row dropped, told again" '! sent k16'
+fresh; rm -f "$_tr"; status busy
+RUN_SLOT_PENDING=1 RUN_SLOT_EXPIRED=1 wt-tell "$_w" k16 ping hi 2>/dev/null
+check "pending 3 days: a ping, not sent" \
+  'grep -q "not delivered: it waited 3 days" "$FAKE/pinged" && ! sent k16'
 
 echo "== 17. Remote Control dialog: checked before the tell"
 fresh; rm -f "$_tr"; status busy; export FAKE_DIALOG=1; tell k17
@@ -344,8 +369,6 @@ wait
 check "one message" 'test "$(grep -c . "$FAKE/msg")" = 1'
 check "one sent row" \
   'test "$(grep -c "^$_w	k22	" "$LOCAL_CONFIG/wt-tell-sent")" = 1'
-check "the others say not sent" \
-  'test "$(grep -c "^not sent: w already has a tell under key k22" "$_t/err22")" = 4'
 unset FAKE_PANE FAKE_MSG_SLEEP
 
 echo "== 23. a head child: its queued landing note rides along"

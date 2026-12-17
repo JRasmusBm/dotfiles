@@ -32,9 +32,16 @@
   run-slot pend ID -- CMD
         hand run-slot a tell it must deliver to a Claude that is
         starting (wt-tell, after a revive): `pump` runs CMD with
-        RUN_SLOT_PENDING=1 until it exits 0, for up to 3 days, and
+        RUN_SLOT_PENDING=1 until it exits 0, for up to 3 days (then
+        once more, RUN_SLOT_EXPIRED=1 set, to say it wasn't), and
         `close` keeps that session open meanwhile. ID is
-        `tell:<session>:<key>`; the same ID replaces CMD.
+        `tell:<session>:<key>`; the same ID replaces CMD. Every CMD
+        runs with RUN_SLOT_ASKED, when its item was first asked: a
+        gate or pend given it keeps that place in the queue.
+  run-slot started ID PANE
+        ID's Claude was started in PANE: its slot is freed once PANE
+        runs nothing anymore (closed while starting), not 120 s on
+  run-slot ended ID  free ID's slot now
   run-slot pump [--except SID]
         start queued items while there is room, then retry pending
         tells (wt-sync every minute, and the Stop hook: SID is the
@@ -80,7 +87,8 @@ waiters must not fill the slots. One waiting on me (`waiting`,
 admitted start (a row in reserved) counts as working, and as
 RUN_SLOT_START_GB (0.5) less free memory, until its Claude shows a
 status (busy counts as busy then, anything else frees the slot), for
-RUN_SLOT_RESERVE seconds (120) at most: a new Claude takes up to
+RUN_SLOT_RESERVE seconds (120) at most, less when it is closed
+meanwhile (`started`): a new Claude takes up to
 that long to show, so the gauge lags: starts go as fast as that
 leaves room. Its Claude: the one with the session id in a revive's
 ID, else one in the tmux session the ID names, whose status changed
@@ -99,7 +107,7 @@ closed: a session named in keep, one name per line (its Claude
 session name or tmux session).
 
 State in $LOCAL_CONFIG/run-slots/: keep, queue, reserved, pending
-(epoch id cmd), closed (one row per close: epoch sid pane session cwd
+(epoch id cmd pended-at), closed (one row per close: epoch sid pane session cwd
 ctx last_turn_end state).
 Every admit, queue, run, hold, close and revive is a row in
 run-slot.log there: epoch event id working free_gb pressure detail;
@@ -295,8 +303,55 @@ def busy(ss):
     return w, [s for s in b if s not in w]
 
 
+# A start typed into a pane shows there within this many seconds.
+START_GRACE = 30
+
+
 def reserved():
-    return [r for r in rows(RESERVED) if float(r[0]) > NOW]
+    """Reserved rows (expiry, id, used[, pane, epoch started]), bar those
+    whose start was closed since. Only a pane seen gone or back at its
+    shell counts: a slow start is not a closed one."""
+    rs = [r for r in rows(RESERVED) if float(r[0]) > NOW]
+    if not any(r[4:] and NOW - float(r[4]) >= START_GRACE for r in rs):
+        return rs
+    out = tmux('list-panes', '-a', '-F', '#{pane_id}\t#{pane_pid}\t'
+               '#{pane_tty}\t#{pane_current_command}')
+    if out is None:
+        return rs
+    panes = {p[0]: p[1:] for p in
+             (ln.split('\t') for ln in out.splitlines())}
+    return [r for r in rs if not r[4:] or NOW - float(r[4]) < START_GRACE
+            or not back_at_shell(panes.get(r[3]))]
+
+
+def back_at_shell(pane):
+    """PANE (pid, tty, command) is gone, or its shell is all that runs
+    in the foreground (a wrapper script runs as a child of it)."""
+    if not pane:
+        return True
+    pid, tty, cmd = pane
+    if cmd not in ('zsh', 'bash', 'sh', 'fish'):
+        return False
+    ps = sh('ps', '-o', 'pid=,pgid=,tpgid=', '-t',
+            tty.removeprefix('/dev/'))
+    return bool(ps) and not any(
+        g == t and p != pid for p, g, t in map(str.split, ps.splitlines()))
+
+
+def started(id_, pane):
+    with Lock():
+        rs = rows(RESERVED)
+        for r in rs:
+            if r[1] == id_:
+                r[2:] = ['1', pane, f'{NOW:.0f}']
+        write(RESERVED, rs)
+    return 0
+
+
+def ended(id_):
+    with Lock():
+        write(RESERVED, [r for r in rows(RESERVED) if r[1] != id_])
+    return 0
 
 
 SID = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
@@ -307,7 +362,7 @@ def shown(r, ss):
     since r was taken: `revive:[SESSION:]SID` by SID, `revive:SESSION`,
     `tell:SESSION:KEY` and `new:SESSION` by tmux session."""
     kind, _, rest = r[1].partition(':')
-    if r[2:] != ['1'] or not rest:
+    if r[2:3] != ['1'] or not rest:
         return False
     parts = rest.split(':')
     sid = parts[-1] if kind == 'revive' and SID.match(parts[-1]) else None
@@ -385,6 +440,11 @@ def queue():
     return sorted(q, key=lambda r: (PRIO.get(r[1], 9), float(r[0])))
 
 
+def asked():
+    """When the item now run was first asked: now, or RUN_SLOT_ASKED."""
+    return float(os.environ.get('RUN_SLOT_ASKED') or NOW)
+
+
 def gate(kind, id_, cmd):
     if os.environ.get('RUN_SLOT_ID') == id_:
         return 0
@@ -394,7 +454,7 @@ def gate(kind, id_, cmd):
         if held:
             # Admitted already: the first caller to ask uses it, a
             # second (pump's run racing the caller's retry) waits.
-            if held[2:] == ['1']:
+            if held[2:3] == ['1']:
                 return 75
             held[2:] = ['1']
             write(RESERVED, room.res)
@@ -402,19 +462,22 @@ def gate(kind, id_, cmd):
             return 0
         q = queue()
         held = {r[1] for r in room.res}
+        old = next((r for r in q if r[2] == id_), None)
+        # Half a day back at most: queue() drops a day-old row.
+        at = float(old[0]) if old else max(asked(), NOW - 43200)
         ahead = []
         for r in q:
             if r[2] == id_:
                 break
-            if PRIO.get(r[1], 9) <= PRIO.get(kind, 9) and r[2] not in held:
+            if (PRIO.get(r[1], 9), float(r[0])) <= (PRIO.get(kind, 9), at) \
+                    and r[2] not in held:
                 ahead.append(r)
         if room.ok(kind) and not ahead:
             write(QUEUE, [r for r in q if r[2] != id_])
             room.take(id_, True)
             log('admit', id_, room, kind)
             return 0
-        old = next((r for r in q if r[2] == id_), None)
-        row = [old[0] if old else f'{NOW:.0f}', kind, id_, json.dumps(cmd)]
+        row = [f'{at:.0f}', kind, id_, json.dumps(cmd)]
         write(QUEUE, [row if r[2] == id_ else r for r in q]
               + ([] if old else [row]))
         if not old:
@@ -446,6 +509,8 @@ def wait(kind, id_):
         while True:
             NOW = time.time()
             if gate(kind, id_, []) == 0:
+                if os.environ.get('TMUX_PANE'):
+                    started(id_, os.environ['TMUX_PANE'])
                 if last:
                     print('run-slot: your turn', flush=True)
                 return 0
@@ -467,7 +532,8 @@ def pend(id_, cmd):
     with Lock():
         rs = rows(PENDING)
         old = next((r for r in rs if r[1] == id_), None)
-        row = [old[0] if old else f'{NOW:.0f}', id_, json.dumps(cmd)]
+        row = [old[0] if old else f'{asked():.0f}', id_, json.dumps(cmd),
+               time.time()]
         write(PENDING, [row if r[1] == id_ else r for r in rs]
               + ([] if old else [row]))
     if not old:
@@ -475,40 +541,33 @@ def pend(id_, cmd):
     return 0
 
 
-def pending():
-    """Pending tells (ts, id, cmd json), dropping those past the TTL."""
-    with Lock():
-        rs = rows(PENDING)
-        live = [r for r in rs if NOW - float(r[0]) < PENDING_TTL]
-        if len(live) < len(rs):
-            write(PENDING, live)
-    for r in rs:
-        if r not in live:
-            log('drop', r[1], None, 'pending tell expired')
-    return live
-
-
 def deliver():
-    """Run each pending tell once; a 0 exit means it landed."""
+    """Run each pending tell (ts, id, cmd json, pended at) once; a 0
+    exit means it landed. One past the TTL goes, told it expired."""
     env = {k: v for k, v in os.environ.items()
            if k not in ('TMUX_PANE', 'RUN_SLOT_ID')}
-    done = []
-    for r in pending():
+    done = 0
+    for r in rows(PENDING):
+        late = NOW - float(r[0]) >= PENDING_TTL
+        run = dict(env, RUN_SLOT_PENDING='1', RUN_SLOT_ASKED=r[0],
+                   **({'RUN_SLOT_EXPIRED': '1'} if late else {}))
         try:
             with open(OUT, 'a') as out:
                 ok = subprocess.run(json.loads(r[2]),
-                                    env=dict(env, RUN_SLOT_PENDING='1'),
+                                    env=run,
                                     stdin=subprocess.DEVNULL, stdout=out,
                                     stderr=out, timeout=60).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             ok = False
-        if ok:
-            done.append(r[1])
-            log('deliver', r[1], None)
-    if done:
-        with Lock():
-            write(PENDING, [r for r in rows(PENDING) if r[1] not in done])
-    return len(done)
+        if ok or late:
+            done += 1
+            log(*(('drop', r[1], None, 'pending tell expired') if late
+                  else ('deliver', r[1], None)))
+            # At once, and only this very row: one pended again while it
+            # ran (its chat closed) stays.
+            with Lock():
+                write(PENDING, [p for p in rows(PENDING) if p != r])
+    return done
 
 
 def pump(skip=()):
@@ -546,7 +605,8 @@ def pump(skip=()):
     for r in started:
         with open(OUT, 'a') as out:
             subprocess.Popen(json.loads(r[3]),
-                             env=dict(env, RUN_SLOT_ID=r[2]),
+                             env=dict(env, RUN_SLOT_ID=r[2],
+                                      RUN_SLOT_ASKED=r[0]),
                              stdin=subprocess.DEVNULL, stdout=out,
                              stderr=out, start_new_session=True)
     deliver()
@@ -1227,6 +1287,10 @@ def main(a):
         return 0 if why else 1
     if cmd == 'pend' and len(a) >= 4 and a[2] == '--':
         return pend(a[1], a[3:])
+    if cmd == 'started' and len(a) == 3:
+        return started(a[1], a[2])
+    if cmd == 'ended' and len(a) == 2:
+        return ended(a[1])
     if cmd == 'pump':
         skip = a[2:3] if a[1:2] == ['--except'] else []
         print(pump(skip))

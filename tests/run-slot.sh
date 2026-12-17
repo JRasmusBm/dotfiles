@@ -71,7 +71,8 @@ X
 # msg.py SOCK PID: PID's messaging socket, up once .ready exists, for
 # as long as PID lives; logs each claude-msg message's body as a typed
 # line and reads it at once: its transcript gets the message's id
-# (origin.msg_id), as Claude Code writes it.
+# (origin.msg_id), as Claude Code writes it, then its answer begins
+# (not with $PWD/.mute).
 cat > "$FAKE/msg.py" <<'X'
 import glob, json, os, socket, sys, time
 sp, pid = sys.argv[1], int(sys.argv[2])
@@ -112,6 +113,9 @@ while True:
                 'origin': {'kind': 'peer', 'msg_id': m['msg_id'],
                            'body': '\n'.join(body)}},
                 separators=(',', ':')) + '\n')
+            if not os.path.exists('.mute'):
+                open(tr, 'a').write('{"type":"assistant","timestamp":'
+                                    '"%s","message":{}}\n' % at)
             sys.stdout.write('\n\u276f \n-- INSERT --\n')
             sys.stdout.flush()
     c.close()
@@ -161,6 +165,8 @@ _closed() {
   tmux new-session -d -s "$1" -n cli -c "$_t/w/.worktrees/$1" /bin/sh
   _p="$(tmux display-message -p -t "=$1:cli" '#{pane_id}')"
   _transcript "s$1"
+  ln -s p "$CLAUDE_CONFIG_DIR/projects/$(cd "$_t/w/.worktrees/$1" \
+    && pwd -P | sed 's/[^A-Za-z0-9]/-/g')" 2>/dev/null
   printf '%s\ts%s\t%s\t%s\t%s\t1000\t%s\tclosed\n' "$(date +%s)" "$1" \
     "$_p" "$1" "$_t/w/.worktrees/$1" "$(($(date +%s) - 230400))" >> "$_rs/closed"
   echo "$_p"
@@ -217,6 +223,7 @@ _check "tell: delivered once Claude is ready, recorded as told" \
   'test "$(_said pla "PR 9073 is on production")" = 1 \
     && grep -qx "$_t/w/.worktrees/pla	deployed:production:9073" \
       "$LOCAL_CONFIG/wt-told"'
+run-slot pump >/dev/null
 _check "tell: no longer pending" '! run-slot ls | grep -q "^pending"'
 run-slot pump >/dev/null; _tell
 _check "tell: told once, however often it runs again" \
@@ -227,6 +234,107 @@ RUN_SLOT_CLOSE_MIN=0 run-slot close >/dev/null
 _wait 'test "$(_cmd pla)" != claude'
 _check "close: once told and idle, the rule closes it again" \
   'test "$(_cmd pla)" != claude && grep -q "	close	spla	" "$_rs/run-slot.log"'
+
+# --- closes (RAS-306): a tell, sent once by a sender that never asks
+# again, survives its chat being closed at any moment. _kill NAME: I
+# close its Claude. _min: wt-sync's minute. _aged: 31 s went by since
+# the starts run-slot knows of.
+_kill() {
+  tmux respawn-pane -k -t "=$1:cli" /bin/sh
+  _wait '! _up_live '"$1"
+}
+_up_live() {
+  for _f in $(grep -l "\"s$1\"" "$CLAUDE_CONFIG_DIR"/sessions/*.json \
+    2>/dev/null); do
+    ! kill -0 "$(basename "$_f" .json)" 2>/dev/null || return 0
+  done
+  return 1
+}
+_min() { wt-tell --settle; run-slot close; run-slot pump; } >/dev/null 2>&1
+_aged() {
+  awk -F '\t' -v OFS='\t' 'NF > 4 { $5 -= 31 } 1' "$_rs/reserved" \
+    > "$_rs/r2" && mv "$_rs/r2" "$_rs/reserved"
+}
+_starts() { grep -c '^argv' "$_t/w/.worktrees/$1/.got" 2>/dev/null; }
+_one() { wt-tell "$_t/w/.worktrees/$1" k "ping" "one off" >/dev/null; }
+_toldk() { grep -qx "$_t/w/.worktrees/$1	k" "$LOCAL_CONFIG/wt-told" \
+  2>/dev/null; }
+# _live_tell NAME: NAME's running chat was handed the tell.
+_live_tell() {
+  _given; mkdir -p "$_t/w/.worktrees/$1"; rm -f "$_t/w/.worktrees/$1/.got"
+  _closed "$1" >/dev/null; : > "$_t/w/.worktrees/$1/.ready"
+  run-slot revive "s$1" >/dev/null
+  _wait "_up_live $1 && grep -q argv '$_t/w/.worktrees/$1/.got'"
+  _wait "test -S \"\$(echo $CLAUDE_CONFIG_DIR/sessions/*.sock)\""
+}
+
+_live_tell cla; : > "$_t/w/.worktrees/cla/.mute"; _one cla
+_wait 'test "$(_said cla "one off")" = 1'
+_min
+_check "closed: read, not answered yet, is not told" '! _toldk cla'
+_kill cla; _aged; _min
+_check "closed before it answered: its chat is brought back" \
+  '_wait "_up_live cla"; _up_live cla'
+rm "$_t/w/.worktrees/cla/.mute"; : > "$_rs/reserved"
+_wait 'run-slot pump >/dev/null; test "$(_said cla "one off")" = 2'
+_check "closed before it answered: the tell is delivered again" \
+  'test "$(_said cla "one off")" = 2'
+_min; _min
+_check "answered: told, nothing pending, not told thrice" \
+  '_toldk cla && test ! -s "$_rs/pending" \
+    && test "$(_said cla "one off")" = 2'
+_kill cla; _min; _min
+_check "closed after it answered: stays closed" '! _up_live cla'
+
+_given; rm -f "$_t/w/.worktrees/clb/.ready"
+_closed clb >/dev/null; _one clb; _wait '_up_live clb'
+_aged; run-slot pump >/dev/null
+_check "a slow start keeps its slot, and no second Claude starts" \
+  'grep -q "	revive:clb	1	" "$_rs/reserved" && test "$(_starts clb)" = 1'
+_kill clb; _aged; run-slot pump >/dev/null; _wait '_up_live clb'
+_check "closed while starting: the next pump starts it again" \
+  '_up_live clb && test "$(_starts clb)" = 2'
+
+# The chat by its id: resumed by hand, still starting (no session file).
+_given; rm -f "$_t/w/.worktrees/clc/.got"; _closed clc >/dev/null
+printf '{"type":"user","cwd":"%s"}\n' "$(cd "$_t/w/.worktrees/clc" && pwd -P)" \
+  >> "$CLAUDE_CONFIG_DIR/projects/p/sclc.jsonl"
+printf '#!/bin/sh\nexec sleep 600\n' > "$_t/slow.zsh"
+tmux new-window -d -t =clc: -n hand \
+  "FAKE_ZSH=$_t/slow.zsh exec $FAKE/bin/claude --resume sclc"
+_wait 'claude-pane starting sclc'
+WT_TELL_SID=sclc wt-tell "$_t/w/.worktrees/clc" k ping "one off"
+_check "resumed by hand, still starting: pends, no second Claude" \
+  'grep -q "	tell:clc:k	" "$_rs/pending" && test ! -e "$_t/w/.worktrees/clc/.got"'
+tmux kill-window -t =clc:hand
+_wait '! claude-pane starting sclc'
+run-slot pump >/dev/null; _wait '_up_live clc'
+_check "that one closed: the pump starts it" 'test "$(_starts clc)" = 1'
+
+# No chat ran there: the tell is a fresh chat's prompt.
+_given; mkdir -p "$_t/w/.worktrees/cld"; rm -f "$_t/w/.worktrees/cld/.got"
+tmux new-session -d -s cld -n cli -c "$_t/w/.worktrees/cld" /bin/sh
+_one cld; _wait 'test "$(_starts cld)" = 1'
+_min
+_check "a fresh chat still starting: not told, not started twice" \
+  '! _toldk cld && test "$(_starts cld)" = 1'
+_sid="$(cut -f3 "$LOCAL_CONFIG/wt-tell-sent")"
+echo '{"type":"user"}' >> "$CLAUDE_CONFIG_DIR/projects/p/$_sid.jsonl"
+tmux respawn-pane -k -t =cld:cli /bin/sh
+awk -F '\t' -v OFS='\t' '{ $5 -= 31 } 1' "$LOCAL_CONFIG/wt-tell-sent" \
+  > "$_t/s2" && mv "$_t/s2" "$LOCAL_CONFIG/wt-tell-sent"
+_wait '! pgrep -f "$FAKE_ZSH --session-id" >/dev/null'
+_aged; _min; _wait 'test "$(_starts cld)" = 2'
+_check "a fresh chat closed before it answered: started again" \
+  'test "$(_starts cld)" = 2'
+
+# Its place: asked first, closed, it is not queued behind a later one.
+_given
+printf '%s\ttell\ttell:b:k\t["true"]\n' "$(($(date +%s) - 60))" > "$_rs/queue"
+RUN_SLOTS=0 RUN_SLOT_ASKED=$(($(date +%s) - 120)) \
+  run-slot gate tell tell:a:k -- true
+_check "place: a tell asked earlier goes first" \
+  'test "$(run-slot ls | grep ^queued | head -1 | cut -f3)" = tell:a:k'
 
 # --- focus: I focus a closed pane, it is revived, close runs
 _given
