@@ -82,10 +82,32 @@ wt_ y ra && _rc=0 || _rc=$?
 check 'wt ra by an agent refuses without a draft, naming the file' \
   'test "$_rc" != 0 && insec "PROD REVIEW" fix/jrb/y \
     && grep -qF "$_df: no draft" "$_t/err"'
-mkdir -p "${_df%/*}" && echo 'no post: internal' > "$_df"
+mkdir -p "${_df%/*}" && echo 'no post: I announce on demand' > "$_df"
+wt_ y ra && _rc=0 || _rc=$?
+check 'announcing on demand is no reason for no post' \
+  'test "$_rc" != 0 && insec "PROD REVIEW" fix/jrb/y \
+    && grep -q "is no reason to skip one" "$_t/err"'
+printf 'to: #ship\nline: New\n---\nText.\n' > "$_df"
 wt_ y ra && _rc=0 || _rc=$?
 check 'and passes with one' \
   'test "$_rc" = 0 && insec "TO ANNOUNCE" fix/jrb/y'
+git -C "$_r" worktree add -q -b fix/jrb/n "$_r/.worktrees/n"
+echo fix/jrb/n >> "$_of"
+echo 'no post: internal' > "${_df%/*}/n.md"
+echo deadbeefdeadbeefdeadbeefdeadbeefdeadbeef > "$FAKE/merge-n"
+: > "$FAKE/calls"
+wt_ n ra && _rc=0 || _rc=$?
+check 'no post, not live yet: wt ra refuses, not Done' \
+  'test "$_rc" != 0 && test -d "$_r/.worktrees/n" \
+    && insec "PROD REVIEW" fix/jrb/n \
+    && ! grep -q "^lin state Done" "$FAKE/calls"'
+git -C "$_r" rev-parse HEAD > "$FAKE/merge-n"
+wt_ n ra && _rc=0 || _rc=$?
+check 'no post, live: wt ra is wt done' \
+  'test "$_rc" = 0 && grep -q "^wt: removing n " "$_t/err" \
+    && ! insec "TO ANNOUNCE" fix/jrb/n \
+    && grep -q "^lin state Done ABC-1" "$FAKE/calls" \
+    && ! grep -q "^lin state Needs announcement" "$FAKE/calls"'
 unset CLAUDECODE
 rm "$_df"
 wt_ y rp

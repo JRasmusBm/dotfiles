@@ -170,12 +170,53 @@ _check "filter: a Linear team prefix picks its tickets, any case" \
     && test "$(_ls gone --tsv | cut -f2)" = gone-1'
 _check "filter: kinds narrow (status and repo)" \
   'test "$(_ls r idle --tsv | cut -f2)" = x-11'
-_wc="working 1  (r 1);warm    0;idle    1  (r 1);  why  no turn yet 1;"
+_wc="working 1 [slot 1]  (r 1 [slot 1]);warm    0;idle    1  (r 1);  why  no turn yet 1;"
 _wc="${_wc}dormant 2  (r 2);stale   2  (r 2);unstarted 0;"
 _check "wc: --by repo is one count line per status, per repo, its why" \
   'test "$(_ls --wc --by repo | grep -v "^#" | tr "\n" ";")" = "$_wc"'
 _check "wc: a filter narrows what is counted" \
   'test "$(_ls --wc idle --by repo | grep -c " 0$")" -eq 5'
+# x-11 holds a pool stack lease and a docker-slot check-in, waits
+# for a heavy job; x-12's check-in expired.
+mkdir -p "$LOCAL_CONFIG/pool" "$LOCAL_CONFIG/docker-slot/in"
+# Pool's reap would drop x-12's idle lease and dead heavy job.
+printf '{"holders": [{"kind": "stack", "owner": "x-11", "units": 4,
+"since": %s, "seen": %s}, {"kind": "browser", "owner": "x-12",
+"since": 0, "seen": 0}, {"kind": "heavy", "owner": "x-12", "pid": 1999999,
+"since": 0}], "queue": [{"kind": "heavy", "owner": "x-11",
+"units": 4, "at": 0, "waiter": %s}]}' "$(( $(date +%s) - 3 * 86400 ))" \
+  "$(date +%s)" "$$" > "$LOCAL_CONFIG/pool/state.json"
+echo "$(( $(date +%s) + 600 ))" > "$LOCAL_CONFIG/docker-slot/in/x-11"
+echo "$(( $(date +%s) - 600 ))" > "$LOCAL_CONFIG/docker-slot/in/x-12"
+_check "highlight: a unit marks the slots it holds and waits for" \
+  '_ls x-11 | grep -q "  slot:pool:stack 3d,docker  queued:pool:heavy  " \
+    && ! _ls x-12 | grep -q "slot:"'
+_check "highlight: wc marks the entries with such units, no own lines" \
+  '_ls --wc idle | grep -qx \
+    "idle    1 \[slot 1, queued 1\]  (r 1 \[slot 1, queued 1\])" \
+    && _ls --wc | grep -qx \
+      "  board  IN PROGRESS 1 \[slot 1, queued 1\]" \
+    && _ls --wc dormant | grep -qx "  board  IN PROGRESS 1, SHIPPING 1" \
+    && ! _ls --wc | grep -q "^slot\|^queued" \
+    && _ls --wc --tsv | grep -qx "idle	board	IN PROGRESS	1	1	1"'
+_check "filter: a highlight picks its units, narrowing an entry" \
+  'test "$(_ls slot --tsv | cut -f2 | tr "\n" " ")" = "x-10 x-11 " \
+    && test "$(_ls ip queued --tsv | cut -f2)" = x-11 \
+    && test "$(_ls slot -queued --tsv | cut -f2)" = x-10'
+_tty() { script -q /dev/null wt-ls --offline "$@" 2>&1 </dev/null \
+  | tr -d "\r"; }
+_esc="$(printf "\033")"
+_check "highlight: color and a legend on a tty only, never piped" \
+  '_tty --wc | head -1 | grep -q "# legend: ${_esc}\[36mslot" \
+    && _tty --wc | grep -q "IN PROGRESS 1 \[${_esc}\[36mslot 1${_esc}" \
+    && test -z "$(_tty --wc | sed "s/${_esc}\[[0-9;]*m//g" \
+      | grep -v "# " | grep -E "^.{81}")" \
+    && _tty x-11 | grep -q "${_esc}\[33mqueued:pool:heavy" \
+    && ! _ls --wc | grep -q "legend\|$_esc" \
+    && ! _ls x-11 | grep -q "legend\|$_esc" \
+    && ! _ls --wc --tsv | grep -q "$_esc" \
+    && ! NO_COLOR=1 _tty --wc | grep -q "legend\\|$_esc"'
+rm -rf "$LOCAL_CONFIG/pool" "$LOCAL_CONFIG/docker-slot"
 _check "wc: --by rejects an unknown dimension" \
   '! _ls --wc --by repo,nope >/dev/null'
 
@@ -246,10 +287,10 @@ _check "wc: --by picks the breakdowns" \
   'test "$(_ls --wc dormant --by=topic | grep -A1 "^dormant" | tr "\n" ";")" = \
     "dormant 2;  topic  Second with no 1, Ship it 1;"'
 _check "wc: --tsv is status dim value count" \
-  '_ls --wc --tsv | grep -qx "dormant	repo	r	2" \
-    && _ls --wc --tsv | grep -qx "dormant	board	IN PROGRESS	1" \
-    && _ls --wc --tsv | grep -qx "stale	topic	other	2" \
-    && _ls --wc --tsv | grep -qx "idle	why	no turn yet	1" \
+  '_ls --wc --tsv | grep -qx "dormant	repo	r	2	0	0" \
+    && _ls --wc --tsv | grep -qx "dormant	board	IN PROGRESS	1	0	0" \
+    && _ls --wc --tsv | grep -qx "stale	topic	other	2	0	0" \
+    && _ls --wc --tsv | grep -qx "idle	why	no turn yet	1	0	0" \
     && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 5'
 
 _check "filter: board:value, any case, - or _ for space" \
@@ -583,7 +624,7 @@ _check "unstarted: filters by state, team, and -unstarted drops them" \
 _check "unstarted: wc counts them, per team and board" \
   '_ls --wc unstarted | grep -qx "unstarted 3  (RAS 2, EXP 1)" \
     && _ls --wc unstarted | grep -qx "  board  Backlog 2, Todo 1" \
-    && _ls --wc unstarted --tsv | grep -qx "unstarted	team	EXP	1"'
+    && _ls --wc unstarted --tsv | grep -qx "unstarted	team	EXP	1	0	0"'
 _ref="$(wt-ls --offline --refs unstarted todo)"
 _check "unstarted: wt ref skips one, naming wd start; --unstarted keeps it" \
   'test "$_ref" = wt1:linear/ras-7-do-the-thing \

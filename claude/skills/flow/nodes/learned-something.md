@@ -1,4 +1,4 @@
-# I learned something
+# Learned something worth remembering
 
 A rule, a follow-up, a better instruction. Before asking Rasmus
 "should I add this?", consider the following.

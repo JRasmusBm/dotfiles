@@ -1,4 +1,4 @@
-# Starting new work
+# Starting new work or a follow-up, briefing an agent
 
 - Is there a ticket, claimed where teammates see it (the repo's own
   claim step), and one worktree per ticket id?

@@ -3003,11 +3003,16 @@ write its draft (flow announce), wt ra"
   rp) _wt_park 'PROD REVIEW' 'Needs live verification' ;;
   deployed) shift; _wt_deployed "$@" ;;
   ra) _require_worktree
-    _live_gate "$(git branch --show-current)" \
-      "$(git rev-parse --show-toplevel)" || exit 1
     _ra_root="$(git rev-parse --show-toplevel)"
-    if ! _ra_why="$(wd-tm --has \
-      "$(tmux-session-name-from-path "$_ra_root")")"; then
+    _ra_session="$(tmux-session-name-from-path "$_ra_root")"
+    if wd-tm --no-post "$_ra_session"; then
+      echo "wt: its draft says no post, so this is wt done" >&2
+      _WT_STATE=Done
+      _wt_evict .
+      exit
+    fi
+    _live_gate "$(git branch --show-current)" "$_ra_root" || exit 1
+    if ! _ra_why="$(wd-tm --has "$_ra_session")"; then
       if test -n "${CLAUDECODE:-}"; then
         echo "wt: not parked: $_ra_why. Write the draft there, or" \
           "\`no post: <why>\` (flow announce), then wt ra." >&2

@@ -29,12 +29,15 @@ itself, so no move takes it out (its children move as usual).
 Where work *runs*: `wt ls` (`--tsv` for scripts), every unit by
 status (working, warm, idle, dormant, stale) with its board
 row, head and PR (warm: idle under run-slot's close age, closes at a
-time; idle: past it, a keep reason holds it, e.g. a w8), then
+time; idle: past it, a keep reason holds it, e.g. a timer), then
 unstarted: Linear Backlog/Todo tickets, mine or RAS's, no unit yet
 (repo `linear`, shown and counted as its team, EXP or RAS, and
 filtered by it: `wls unstarted exp`; board its state; `wls unstarted
 | wd start` starts them, other wd subcommands skip them); `wt wc [filter] [--by repo,board,topic,linear]` only counts
-them, per status, then per repo, board section and topic. Topics
+them, per status, then per repo, board section and topic; on a
+terminal, highlights (`slot`: holds a run-slot, pool or docker-slot
+slot; `queued`: waits for one) mark rows and wc's entries (`STALLED 3
+[queued 2]`), under a legend; `wls stalled queued` lists them. Topics
 are `topic`'s (`topic` lists them; `mv`, `link` to a Linear project,
 label or parent); `wt settopic T` moves the pane's unit, another's
 via `wd wt settopic T -- REF`. How my tickets moved (started,
@@ -119,7 +122,10 @@ session: never `kill-server` it, and a test's tmux gets its own
   Asked (flow skill, The doc); refused when it can't, or its
   autoland conflicts, naming the fix; one opted out, `wt parent off "<why>"`, parks as is),
   `wt sh` shipping (the word given), `wt rp` prod review, `wt ra` to
-  announce, `wt ip` back in progress.
+  announce, `wt ip` back in progress. A head child reworked in OWNER
+  REVIEW (a builder dispatched, edits, new commits) moves itself to
+  IN PROGRESS and back once the rework lands on head (`head-status
+  rework`): no `wt ip`/`wt rd` of your own for it.
 - PR merged: you get told; run what `jrb-hook merged-hint` says.
   A deploy or rollout tell that says it is handled already: one line
   saying so, stop. Where

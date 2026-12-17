@@ -1,4 +1,4 @@
-# Telling another agent
+# Handing off, or another agent should know something
 
 A handoff, a finding, a correction, a brief for a session that
 already runs.

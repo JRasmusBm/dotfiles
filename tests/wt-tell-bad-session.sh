@@ -36,7 +36,7 @@ check() { if eval "$2"; then ok "$1"; else no "$1"; fi; }
 _sid=bbbbbbbb-0000-0000-0000-000000000000
 cat > "$FAKE/claude-pane" <<EOF
 #!/bin/sh
-case "\$1" in of) echo $_sid ;; *) exit 1 ;; esac
+case "\$1" in of) echo $_sid ;; runs) ;; *) exit 1 ;; esac
 EOF
 printf '#!/bin/sh\nexit 1\n' > "$FAKE/claude-rc-dialog"
 cat > "$FAKE/run-slot" <<'EOF'
@@ -139,5 +139,14 @@ check "pinged me, naming the chat" \
   'grep -q "ping k5: not delivered: .*chat $_sid" "$FAKE/pinged"'
 tell k5
 check "once" 'test "$(grep -c . "$FAKE/pinged")" = 1'
+
+echo "== 6. it refuses, started a minute ago: pends, no ping"
+fresh; printf \
+  '{"pid":%s,"sessionId":"%s","status":"busy","startedAt":%s000,"messagingSocketPath":"%s"}' \
+  "$_cpid" "$_sid" "$(($(date +%s) - 60))" "$_t/nothing.sock" \
+  > "$CLAUDE_CONFIG_DIR/sessions/$_cpid.json"
+tell k6
+check "pends" 'grep -q "^pend tell:w:k6 -- " "$FAKE/slot"'
+check "no ping, not sent" 'test ! -s "$FAKE/pinged" && ! sent k6'
 
 exit "$_fail"

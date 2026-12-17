@@ -23,10 +23,10 @@ head.
                                  keeps the text in a pipe
   head-status sync               per head: write `--full all` to its
                                  M-w cache, run the children hook,
-                                 autoland, restack --auto, the restack
+                                 autoland, restack --auto (the restack
                                  first when its hourly catch-up with
                                  base is due: the check after a landing
-                                 would put it off (launchd
+                                 would put it off), then rework (launchd
                                  com.jrasmusbm.head-status-sync, every
                                  minute). A render past
                                  HEAD_STATUS_RENDER_WAIT seconds (50) is
@@ -183,6 +183,27 @@ head.
                                  named as the clash). -n: say, change
                                  nothing
   head-status unbroken <sel>     clear it: the next autoland lands it
+  head-status rework             sync's last step: an OWNER REVIEW child
+                                 reworked (uncommitted changes to
+                                 tracked files, new commits not on
+                                 head, or new commits while its agent
+                                 works; a rebase or merge of base alone
+                                 is none) goes `wt ip`, its doc's Now
+                                 line saying so; once its tip landed,
+                                 clean, its agent idle, `wt rd` puts it
+                                 back and the Now line it had returns
+                                 (unless its agent rewrote it). Only
+                                 the moves it made: a hand `wt ip`
+                                 stays; moved elsewhere meanwhile (rd,
+                                 ship, done), it is let go. SHIPPING
+                                 never moves: commits after the word
+                                 are the ship flow's. State:
+                                 .rework-<head>.json
+  head-status rework start --hook
+                                 the Agent tool's PreToolUse hook: a
+                                 builder (any agent type but the read-
+                                 only ones) dispatched from an OWNER
+                                 REVIEW child moves it at once
   head-status restack [--auto]   fetch base, drop the in-base commits
                                  and the orphans (a commit not in base
                                  naming no ticket, or a ticket with no
@@ -311,9 +332,13 @@ agent's next turn) and told once per error set or conflict (wt-tell,
 which revives its chat) a work order: rebase on base with rerere, fix
 these errors, run the tests, push; its push is the answer: autoland
 lands its moved tip as any other (and parks it again if it still
-breaks head). Unmoved after HEAD_STATUS_RETELL seconds (900), it is
-told once more. HEAD_STATUS_GATE_WAIT=1 runs a check in the
-foreground, as `check` does. Nothing pings: the overview's RESTACK
+breaks head). One past its ship word (its PR ready) can't rebase or
+force: its work order resolves the conflict where head has it as
+refs/land-fix/<sha>, and a fix pinned after the park is the answer
+too: autoland retries the same tip with it, once per fix. Unmoved
+after HEAD_STATUS_RETELL seconds (900), it is told once more.
+HEAD_STATUS_GATE_WAIT=1 runs a check in the foreground, as `check`
+does. Nothing pings: the overview's RESTACK
 and AUTOLAND lines say how the check after a move went (checking,
 unchecked, reverted or kept, and why), OFF HEAD who left head. Sync's
 log (launchd's) stamps each line with the time.
@@ -1463,7 +1488,7 @@ def sync_one(root, slug):
     steps = [['autoland'], ['restack', '--auto']]
     if catch_up_due(repo, slug):
         steps.reverse()
-    for step in steps:
+    for step in steps + [['rework']]:
         p = subprocess.run([sys.executable, os.path.abspath(__file__),
                             *step],
                            cwd=os.path.join(root, '.worktrees', slug),
@@ -2126,7 +2151,8 @@ def land(root, repo, head, base, kids):
         r = rec.get(slug, {})
         if not cur or r.get('tip') == cur or git_op(path) or \
                 r.get('broken') and r.get('bad') == cur or \
-                r.get('parked') and r.get('bad') == cur or \
+                r.get('parked') and r.get('bad') == cur and \
+                not land_fix(hpath, r) or \
                 r.get('noload') and r.get('bad') == cur and \
                 r.get('head_tip') == old:
             continue
@@ -2159,12 +2185,17 @@ def land(root, repo, head, base, kids):
     for slug, (cur, bad) in bads.items():
         r = rec.get(slug, {})
         if r.get('parked'):
+            fix = land_fix(hpath, r) if r.get('bad') == cur else ''
             rec[slug] = park_rec(r, cur, {
                 'why': f'conflict on {base} in {bad["short"]} '
                        f'"{cut(bad["subj"], 60)}": '
                        f'{" ".join(bad.get("files") or [])}',
                 'conflict': {k: bad.get(k) for k in
                              ('sha', 'short', 'subj', 'files', 'on')}}, base)
+            if fix:
+                rec[slug]['tried'] = fix
+                if rec[slug]['key'] == r.get('key'):
+                    rec[slug].pop('told', None)
             continue
         rec[slug] = {'tip': r.get('tip') or r.get('held'), 'bad': cur,
                      **{k: v for k, v in (('empty', r.get('empty')), *(
@@ -2229,7 +2260,7 @@ def land_state(root, repo, slug, head):
         out.update(state='noticket', why=f'{slug} names no ticket')
     elif cur and rec.get('bad') == cur and rec.get('parked'):
         out.update({k: rec[k] for k in ('why', 'load', 'files', 'conflict',
-                                         'since', 'told', 'retold')
+                                         'since', 'told', 'retold', 'tried')
                     if k in rec},
                    state='parked', child_tip=cur)
     elif cur and rec.get('bad') == cur and rec.get('broken'):
@@ -2272,7 +2303,8 @@ def note_text(root, repo, slug, head, st):
                           st.get('stuck', '')) + \
             ' (queued for your next turn)'
     if st['state'] == 'parked':
-        return park_msg(head, base, st) + ' (queued for your next turn)'
+        return park_msg(head, base, st, worded(root, slug)) + \
+            ' (queued for your next turn)'
     if st['state'] == 'noload':
         return noload_msg(head, base, repo, st.get('load') or [st['why']],
                           'head-status autoland (queued for your next '
@@ -2283,6 +2315,182 @@ def note_text(root, repo, slug, head, st):
            'files': st['files'], **{k: st.get(k) for k in LAND_KEYS}}
     return resolve_msg(head, base, bad, 'head-status autoland (queued for '
                        'your next turn, nothing woke you for it)')
+
+
+# --- rework -----------------------------------------------------------
+
+# Agent types that only read: dispatching one is no rework.
+READ_ONLY_AGENTS = {'Explore', 'Plan', 'claude-code-guide', 'web-fetch',
+                    'statusline-setup'}
+REWORK_NOW = ('Now: reworking after your review ({why}); back in owner '
+              'review once it is on head.')
+
+
+def dirty(path):
+    """Uncommitted changes to tracked files (untracked ones are often
+    tooling's: they would hold it in progress for good)."""
+    return bool(sh('git', '-C', path, 'status', '--porcelain',
+                   '-uno').strip())
+
+
+def doc_now(path, line=None):
+    """The child doc's `Now:` line ('' none); given line, it replaces
+    it (no Now line: left as is). Returns the line it held."""
+    fn = os.path.join(path, '.jrb', 'doc.md')
+    try:
+        lines = open(fn).read().split('\n')
+    except OSError:
+        return ''
+    i = next((i for i, ln in enumerate(lines[:12])
+              if ln.startswith('Now:')), None)
+    if i is None:
+        return ''
+    old = lines[i]
+    if line is not None and line != old:
+        lines[i] = line
+        write(fn, '\n'.join(lines))
+    return old
+
+
+def same_patches(path, base, a, b):
+    """Do tips a and b carry the same patches past base (a rebase or a
+    merge of base, nothing new)?"""
+    return pids(path, log_of(path, f'{base}..{a}')) == \
+        pids(path, log_of(path, f'{base}..{b}'))
+
+
+def wt_park(path, cmd):
+    """`wt <cmd>` run from the child's worktree, as by hand (no agent
+    gate: the doc passed it at its first `wt rd`)."""
+    env = {k: v for k, v in os.environ.items() if k != 'CLAUDECODE'}
+    try:
+        p = subprocess.run(['wt', cmd], cwd=path, env=env, text=True,
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False, ['timed out']
+    return p.returncode == 0, (p.stderr.strip() or p.stdout.strip()
+                               ).splitlines()[-1:] or ['']
+
+
+def rework_begin(path, slug, rec, why):
+    """Back to IN PROGRESS, its doc's Now line saying why; rec keeps
+    the line it replaced, for the return."""
+    ok, said = wt_park(path, 'ip')
+    if not ok:
+        print(f'head-status rework: {slug}: wt ip failed: {said[0]}',
+              file=sys.stderr)
+        return
+    now = REWORK_NOW.format(why=why)
+    rec[slug] = {'rework': True, 'why': why, 'at': int(time.time()),
+                 'now': doc_now(path, now), 'said': now,
+                 'tip': child_tip(path)}
+    print(f'head-status rework: {slug}: in progress ({why})',
+          file=sys.stderr)
+
+
+def rework(args):
+    """`head-status rework`: sync's step after autoland. An OWNER
+    REVIEW child reworked (uncommitted changes, new commits not on
+    head, or new commits while its agent works) goes IN PROGRESS; one
+    moved so goes back to OWNER REVIEW once its tip landed on head,
+    clean, its agent idle. Only the moves it made: a hand `wt ip`
+    stays, a row moved elsewhere meanwhile (rd, ship, done) is let
+    go. SHIPPING never moves: commits after the word are the ship
+    flow's. `rework start --hook`: the Agent tool's PreToolUse hook,
+    a builder dispatched from an OWNER REVIEW child moves it at once."""
+    if args[:2] == ['start', '--hook']:
+        return rework_hook()
+    if args:
+        sys.exit('usage: head-status rework [start --hook]')
+    root, repo, head, base, kids = locate()
+    units = {os.path.basename(f[10]): f[0] for f in (
+        ln.split('\t') for ln in sh('wt', 'ls', f'repo:{repo}',
+                                    '--tsv').splitlines())
+        if len(f) > 10 and f[10] != '-'}
+    bd, off = board(repo), opted_out(repo)
+    landed = landings(repo, head)
+    fn = cache_path(repo, f'.rework-{head}.json')
+    with flock_at(fn + '.lock', 30) as ok:
+        if not ok:
+            return
+        try:
+            rec = json.loads(read(fn) or '{}')
+        except ValueError:
+            rec = {}
+        for slug in list(rec):
+            if slug not in kids:
+                del rec[slug]
+        for slug in kids:
+            path = os.path.join(root, '.worktrees', slug)
+            sec = bd.get(slug, ('', ''))[0]
+            r = rec.get(slug) or {}
+            if slug in off or not os.path.isdir(path):
+                rec.pop(slug, None)
+                continue
+            tip = child_tip(path)
+            was = (landed.get(slug) or {}).get('tip')
+            on = bool(tip) and was == tip
+            working = units.get(slug) == 'working'
+            if r.get('rework'):
+                if sec not in ('IN PROGRESS', 'STALLED'):
+                    rec[slug] = {'tip': tip}
+                elif on and not working and not dirty(path):
+                    ok, said = wt_park(path, 'rd')
+                    if ok:
+                        if doc_now(path) == r.get('said'):
+                            doc_now(path, r.get('now') or '')
+                        rec[slug] = {'tip': tip}
+                        print(f'head-status rework: {slug}: back in owner '
+                              'review, on head', file=sys.stderr)
+                    elif r.get('refused') != tip:
+                        r['refused'] = tip
+                        print(f'head-status rework: {slug}: wt rd refused:'
+                              f' {said[0]}', file=sys.stderr)
+                continue
+            if sec != 'OWNER REVIEW':
+                rec.pop(slug, None)
+                continue
+            seen = r.get('tip')
+            why = 'uncommitted changes' if dirty(path) else \
+                'new commits not on head' if was and tip and not on \
+                and not same_patches(path, base, was, tip) else \
+                'new commits' if working and seen and tip != seen \
+                and not same_patches(path, base, seen, tip) else ''
+            if why:
+                rework_begin(path, slug, rec, why)
+            else:
+                rec[slug] = {'tip': tip}
+        write(fn, json.dumps(rec))
+
+
+def rework_hook():
+    """PreToolUse on Agent: stdin is the hook's JSON. Silent, exit 0."""
+    try:
+        d = json.loads(sys.stdin.read() or '{}')
+    except ValueError:
+        return
+    kind = (d.get('tool_input') or {}).get('subagent_type') or ''
+    cwd = d.get('cwd') or ''
+    if kind in READ_ONLY_AGENTS or not cwd or not os.path.isdir(cwd):
+        return
+    top = sh('git', '-C', cwd, 'rev-parse', '--show-toplevel').strip()
+    at = child_at(top) if top else None
+    if not at:
+        return
+    root, repo, slug, head = at
+    if board(repo).get(slug, ('', ''))[0] != 'OWNER REVIEW':
+        return
+    fn = cache_path(repo, f'.rework-{head}.json')
+    with flock_at(fn + '.lock', 10) as ok:
+        if not ok:
+            return
+        try:
+            rec = json.loads(read(fn) or '{}')
+        except ValueError:
+            rec = {}
+        rework_begin(top, slug, rec, 'a builder was dispatched')
+        write(fn, json.dumps(rec))
 
 
 def note(args):
@@ -3140,10 +3348,47 @@ def unowned_why(unowned):
                if names else '; no head commit explains them'))
 
 
-def park_msg(head, base, r):
-    """A parked child's work order."""
-    if r.get('conflict'):
-        c = r['conflict']
+def land_fix(hpath, r):
+    """The refs/land-fix/<sha> of parked r's conflicting commit when
+    it was pinned since the park and not tried yet, else ''."""
+    sha = (r.get('conflict') or {}).get('sha')
+    out = sha and sh('git', '-C', hpath, 'for-each-ref',
+                     '--format=%(objectname) %(committerdate:unix)',
+                     f'refs/land-fix/{sha}').split()
+    if not out or int(out[1]) < r.get('since', 0) or \
+            out[0] == r.get('tried'):
+        return ''
+    return out[0]
+
+
+def worded(root, slug):
+    """Whether the child is past its ship word: its PR (kept by sync)
+    is ready. It may then only merge base in, never rebase or force."""
+    br = sh('git', '-C', os.path.join(root, '.worktrees', slug), 'branch',
+            '--show-current').strip()
+    return bool(br) and any(
+        p.get('headRefName') == br and p.get('state') == 'OPEN'
+        and not p.get('isDraft') for p in cached_prs(root))
+
+
+def park_msg(head, base, r, ready=False):
+    """A parked child's work order; ready: past its ship word, so it
+    neither rebases nor pushes, its land-fix refs land it."""
+    c = r.get('conflict')
+    if ready and c:
+        tried = (f' Your refs/land-fix/{c["sha"]} still conflicts on head: '
+                 'pin it again.' if r.get('tried') else '')
+        return (f'head-status: your commits are off head {head}: '
+                f'{r["why"]}.{tried} Head moved on to base\'s tip without '
+                'them. Past your ship word: no rebase, no force-push, nothing '
+                'to push. Work order: 1. Resolve '
+                f'{c["short"]} "{c["subj"]}" where head has it: '
+                f'{pick_steps(dict(c, on=c.get("on") or base))}. 2. Run '
+                'the tests of the files you touched. Nobody reads a reply: '
+                'the ref is the answer. Autoland retries your same tip '
+                'with it within a minute; a commit of yours that conflicts '
+                'next is told the same way.')
+    if c:
         fix = (f'resolve the conflict of your {c["short"]} "{c["subj"]}" '
                f'in {" ".join(c.get("files") or [])} as you rebase (rerere '
                'records it, so head replays it the same way)')
@@ -3172,7 +3417,9 @@ def tell_park(root, head, base, slug, r, again=False):
     r['told'] = int(NOW)
     r['told_tip'] = child_tip(os.path.join(root, '.worktrees', slug))
     tell_child(root, slug, f'park:{head}:{slug}:{key}'
-               + (':again' if again else ''), park_msg(head, base, r))
+               + (f':{r["tried"][:9]}' if r.get('tried') else '')
+               + (':again' if again else ''),
+               park_msg(head, base, r, worded(root, slug)))
 
 
 def park_rec(prev, cur, p, base):
@@ -3188,7 +3435,7 @@ def park_rec(prev, cur, p, base):
     else:
         r['key'] = errs_key(r['load'])
     if prev.get('parked') and prev.get('key') == r['key']:
-        for k in ('told', 'told_tip', 'retold'):
+        for k in ('told', 'told_tip', 'retold', 'tried'):
             if k in prev:
                 r[k] = prev[k]
     return r
@@ -4696,6 +4943,9 @@ def main():
         return
     if args == ['dim']:
         dim()
+        return
+    if args[:1] == ['rework']:
+        rework(args[1:])
         return
     if args[:1] == ['conflict'] and len(args) <= 2:
         conflict(args[1:])
