@@ -26,8 +26,10 @@ echo "wt $* @$(basename "$PWD")" >> "$LOG"
 row() {
   _b='TO ANNOUNCE'
   ! grep -qx "$1" "$T/moved" 2>/dev/null || _b='IN PROGRESS'
-  printf '%s\tidle\t%s\tr\tfix/%s\t-\t-\t%s\t-\t-\t-\t%s\n' "$1" \
-    "${1#wt1:r/}" "${1#wt1:r/}" "$_b" "$T/r/.worktrees/${1#wt1:r/}"
+  _l='In Progress'
+  ! grep -qx "$1" "$T/done" 2>/dev/null || _l=Done
+  printf '%s\tidle\t%s\tr\tfix/%s\t-\t-\t%s\t-\t-\t-\t%s\t-\t-\t-\t-\t%s\n' \
+    "$1" "${1#wt1:r/}" "${1#wt1:r/}" "$_b" "$T/r/.worktrees/${1#wt1:r/}" "$_l"
 }
 case "$1 $2" in
   "ls --refs")
