@@ -303,18 +303,18 @@ done
 echo abc-1-head > "$_w/app.head"
 check 'sync runs the children hook for the head' \
   'test "$(cat "$FAKE/hook")" = "$_r children abc-1-head"'
-check 'sync hands the hook each child, its group as a selector last' \
+check 'sync hands the hook each child, its group as a selector, then held and why it is not ready to try' \
   'grep -qx "ABC-3	W9	$_r/.worktrees/abc-3-ready	the ready one	\
-waiting-on-you	-" "$FAKE/hook.in" &&
-   grep -q "^ABC-5	-	.*	prod-review	-$" "$FAKE/hook.in" &&
-   grep -q "^ABC-6	-	.*	in-progress	-$" "$FAKE/hook.in" &&
-   grep -q "^ABC-10	-	.*	shipping	-$" "$FAKE/hook.in"'
+waiting-on-you	-	moved" "$FAKE/hook.in" &&
+   grep -q "^ABC-5	-	.*	prod-review	-	[a-z]*$" "$FAKE/hook.in" &&
+   grep -q "^ABC-6	-	.*	in-progress	-	[a-z]*$" "$FAKE/hook.in" &&
+   grep -q "^ABC-10	-	.*	shipping	-	[a-z]*$" "$FAKE/hook.in"'
 check 'a child with no commit, PR or doc: not-started' \
-  'grep -q "^ABC-20	-	.*	not-started	-$" "$FAKE/hook.in"'
+  'grep -q "^ABC-20	-	.*	not-started	-	[a-z]*$" "$FAKE/hook.in"'
 check 'a blocked child: what it is blocked on, last' \
-  'grep -q "^ABC-21	-	.*	blocked	XYZ-9$" "$FAKE/hook.in"'
+  'grep -q "^ABC-21	-	.*	blocked	XYZ-9	[a-z]*$" "$FAKE/hook.in"'
 check 'and a closed child: done' \
-  'grep -qx "ABC-7	-	$_r/.worktrees/abc-7-done	-	done	-" "$FAKE/hook.in"'
+  'grep -qx "ABC-7	-	$_r/.worktrees/abc-7-done	-	done	-	-" "$FAKE/hook.in"'
 check 'the hook'"'"'s output and errors go to the sync log, by head' \
   'grep -qx "head-status children abc-1-head: said .* children abc-1-head" \
      "$_t/sync.err" &&
