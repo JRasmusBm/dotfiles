@@ -2928,6 +2928,8 @@ _wt_clean() {
 
 _usage() {
   echo "Usage: wt [.|:|ls|quiet|open|wc|moved|ref|add|fix|feat|review|id|doc|head|parent|child|pin|unpin|rb|fx|sz|w8|wake|ip|rt|rd|sh|rp|rm|done|cancel|clean|resume|forget|dedup|move|settopic|e]" >&2
+  echo "  ip/rt/rd/sh/rp park this unit (sh = shipping, not show);" \
+    "wt ls looks" >&2
 }
 
 # An agent's `wt add|fix|feat <free text>` makes a worktree with no
@@ -2994,7 +2996,18 @@ case "${1:-}" in
   rt) _wt_park 'TEAM REVIEW' 'Team review' ;;
   rd) _require_worktree; _require_review_ask; _require_on_head
     _wt_park 'OWNER REVIEW' 'Ready to deploy' ;;
-  sh) _wt_park 'SHIPPING' 'Ready to deploy' ;;
+  sh)
+    # Read as "show", it would move a unit past shipping back to
+    # Ready to deploy (RAS-315): refuse that backward move.
+    _sh_sec="$(_board_section "$(git branch --show-current)" \
+      "$(basename "$(git rev-parse --show-toplevel)")")"
+    case "$_sh_sec" in
+      DEPLOYING|'PROD REVIEW'|'TO ANNOUNCE')
+        echo "wt: not parked: it is under # $_sh_sec, past shipping;" \
+          "wt sh parks it back to SHIPPING. To look, wt ls." >&2
+        exit 1 ;;
+    esac
+    _wt_park 'SHIPPING' 'Ready to deploy' ;;
   merged)
     # Merged, or accepted by the repo's ship queue (its hook says so):
     # on its way to production, nothing waits on me but checking it

@@ -124,7 +124,8 @@ session: never `kill-server` it, and a test's tmux gets its own
   first; an agent's is refused until the doc holds Your review and
   Asked (flow skill, The doc); refused when it can't, or its
   autoland conflicts, naming the fix; one opted out, `wt parent off "<why>"`, parks as is),
-  `wt sh` shipping (the word given), `wt rp` prod review, `wt ra` to
+  `wt sh` shipping (the word given; not "show": it moves the row,
+  refused past shipping; look with `wt ls`), `wt rp` prod review, `wt ra` to
   announce, `wt ip` back in progress. A head child reworked in OWNER
   REVIEW (a builder dispatched, edits, new commits) moves itself to
   IN PROGRESS and back once the rework lands on head (`head-status

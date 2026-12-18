@@ -122,6 +122,14 @@ wt_ x w8 done
 check 'row under PROD REVIEW' 'insec "PROD REVIEW" fix/jrb/x'
 check 'wait ended' 'test -z "$(waits x)"'
 
+echo '# wt sh past shipping (read as "show"): refused, row stays'
+: > "$FAKE/calls"
+wt_ x sh && _rc=0 || _rc=$?
+check 'sh refused' 'test "$_rc" != 0'
+check 'row stays under PROD REVIEW' 'insec "PROD REVIEW" fix/jrb/x'
+check 'ticket untouched' '! grep -q "^lin state" "$FAKE/calls"'
+check 'says how to look' 'tail -1 "$_t/err" | grep -q "wt ls"'
+
 echo '# merged, nothing deploys it: SHIPPING'
 rm "$FAKE/ship"
 wt_ y merged
