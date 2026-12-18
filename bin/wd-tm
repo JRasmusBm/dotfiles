@@ -62,6 +62,8 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from importlib.machinery import SourceFileLoader
 
@@ -404,39 +406,52 @@ def unitmap(name):
     return out
 
 
-def finish(us, keys, dry):
-    for k in keys:
+def board(us):
+    """Each unit's `wt ref --keyed` row by ref: one call for them all."""
+    p = run(["wt", "ref", "--keyed"] + [u["ref"] for u in us]) \
+        if us else None
+    rows = [ln.split("\t") for ln in p.stdout.splitlines()] if p else []
+    return {c[0]: c for c in rows}
+
+
+def finish(us, keys, dry, rows):
+    """`wt done` each key's unit, all at once; Done ones are skipped."""
+    def one(k):
         u = us.get(k)
         if not u:
-            say(f"{k}: no unit recorded; wt done it yourself")
-            continue
+            return [f"{k}: no unit recorded; wt done it yourself"]
         if dry:
             print(f"would wt done {k} ({u['path']})")
-            continue
-        st = run(["wt", "ref", "--field", "linear", u["ref"]]).stdout
-        if st.strip() == "Done":
-            say(f"{k}: Done already")
+            return []
+        row = rows.get(u["ref"], [])
+        if len(row) > 16 and row[16] == "Done":
+            out = [f"{k}: Done already"]
         else:
             p = run(["wt", "done"], cwd=u["path"]) \
                 if os.path.isdir(u["path"]) else None
             if p is None or p.returncode:
-                say(f"{k}: wt done failed: "
-                    f"{p.stderr.strip() if p else 'no worktree'}")
-                continue
-            say(f"{k}: wt done")
+                return [f"{k}: wt done failed: "
+                        f"{p.stderr.strip() if p else 'no worktree'}"]
+            out = [f"{k}: wt done"]
         src = os.path.join(A, u["session"] + ".md")
         if os.path.exists(src):
             os.makedirs(SENT, exist_ok=True)
             shutil.move(src, os.path.join(SENT, u["session"] + ".md"))
+        return out
+    if dry:
+        for k in keys:
+            one(k)
+        return
+    with ThreadPoolExecutor(max(len(keys), 1)) as ex:
+        for msgs in ex.map(one, keys):
+            for m in msgs:
+                say(m)
 
 
-def announcing(us):
-    """Those of us whose board row is in TO ANNOUNCE now."""
-    p = run(["wt", "ref", "--keyed"] + [u["ref"] for u in us]) \
-        if us else None
-    rows = [ln.split("\t") for ln in p.stdout.splitlines()] if p else []
-    at = {c[0] for c in rows if len(c) > 7 and c[7] == "TO ANNOUNCE"}
-    return [u for u in us if u["ref"] in at]
+def announcing(us, rows):
+    """Those of us whose board row is in TO ANNOUNCE."""
+    return [u for u in us if len(rows.get(u["ref"], [])) > 7
+            and rows[u["ref"]][7] == "TO ANNOUNCE"]
 
 
 def why_left(u, blocks, listed):
@@ -485,49 +500,72 @@ def send(name, dry):
         say(f"nothing sent; fix or delete those in {doc_path(name)}")
         return 1
     us = unitmap(name)
-    sent_keys, rc = [], 0
     log = os.path.join(SENT, f"{name}-{date.today()}.md")
-    while blocks:
-        t, th, ks, body = blocks[0]
-        target = th if th != "-" else t
-        text = mrkdwn(body)
-        note = " ".join([f"tm:{name}"] + [us[k]["ref"] for k in ks
-                                          if k in us])
+    with ThreadPoolExecutor(8) as ex:
+        rows = ex.submit(board, list(us.values()))
         if dry:
-            print(f"--- {target}  (sources: {' '.join(ks)})\n{text}\n")
-            sent_keys += ks
-            blocks = blocks[1:]
-            continue
-        p = run(["slack-post", "--own", "--ping", note, target, text])
-        if p.returncode:
-            say(f"send to {target} failed: {p.stderr.strip()}; "
-                f"{len(blocks)} block(s) left in {doc_path(name)}")
-            rc = 1
-            break
-        link = p.stdout.strip().splitlines()[-1] if p.stdout.strip() \
-            else "-"
-        say(f"sent to {target}: {link}")
-        os.makedirs(SENT, exist_ok=True)
-        with open(log, "a") as f:
-            f.write(block(t, th, ks, f"sent: {link}\n{body}") + "\n")
-        sent_keys += ks
-        blocks = blocks[1:]
-        write(name, blocks, tail)
-    left = {k for b in blocks for k in b[2]}
+            for t, th, ks, body in blocks:
+                target = th if th != "-" else t
+                print(f"--- {target}  (sources: {' '.join(ks)})\n"
+                      f"{mrkdwn(body)}\n")
+            sent, rc = set(range(len(blocks))), 0
+        else:
+            sent, rc = post_all(name, blocks, tail, us, log, ex)
+        rows = rows.result()
+    left_blocks = [b for i, b in enumerate(blocks) if i not in sent]
+    sent_keys = [k for i, b in enumerate(blocks) if i in sent for k in b[2]]
+    left = {k for b in left_blocks for k in b[2]}
     done = [k for k in dict.fromkeys(sent_keys) if k not in left]
-    finish(us, done, dry)
-    rest = announcing([u for k, u in us.items() if k not in done])
-    if not rc:
-        none = [u["key"] for u in rest if not no_post(u["session"])
-                and listed.get(u["key"], "").startswith("no post:")]
-        finish(us, none, dry)
-        rest = [u for u in rest if u["key"] not in none]
-        if not dry:
-            write(name, [], tail)
+    rest = announcing([u for k, u in us.items() if k not in done], rows)
+    none = [] if rc else [
+        u["key"] for u in rest if not no_post(u["session"])
+        and listed.get(u["key"], "").startswith("no post:")]
+    finish(us, done + none, dry, rows)
+    if not rc and not dry:
+        write(name, [], tail)
     for u in rest:
-        say(f"{u['key']}: still in TO ANNOUNCE: "
-            f"{why_left(u, blocks, listed)}")
+        if u["key"] not in none:
+            say(f"{u['key']}: still in TO ANNOUNCE: "
+                f"{why_left(u, left_blocks, listed)}")
     return rc
+
+
+def post_all(name, blocks, tail, us, log, ex):
+    """Post every block with slack-post: one target's blocks in order,
+    the targets at once. A failed post stops its target; the doc keeps
+    what has not gone. Returns (indexes sent, rc)."""
+    by = {}
+    for i, (t, th, _, _) in enumerate(blocks):
+        by.setdefault(th if th != "-" else t, []).append(i)
+    sent, lock, rc = set(), threading.Lock(), [0]
+
+    def target(dest, idx):
+        for n, i in enumerate(idx):
+            t, th, ks, body = blocks[i]
+            note = " ".join([f"tm:{name}"] + [us[k]["ref"] for k in ks
+                                              if k in us])
+            p = run(["slack-post", "--own", "--ping", note, dest,
+                     mrkdwn(body)])
+            with lock:
+                if p.returncode:
+                    rc[0] = 1
+                    say(f"send to {dest} failed: {p.stderr.strip()}; "
+                        f"{len(idx) - n} block(s) left in "
+                        f"{doc_path(name)}")
+                    return
+                out = p.stdout.strip()
+                link = out.splitlines()[-1] if out else "-"
+                say(f"sent to {dest}: {link}")
+                os.makedirs(SENT, exist_ok=True)
+                with open(log, "a") as f:
+                    f.write(block(t, th, ks, f"sent: {link}\n{body}") + "\n")
+                sent.add(i)
+                write(name, [b for j, b in enumerate(blocks)
+                             if j not in sent], tail)
+
+    for f in [ex.submit(target, d, idx) for d, idx in by.items()]:
+        f.result()
+    return sent, rc[0]
 
 
 def main(argv):
