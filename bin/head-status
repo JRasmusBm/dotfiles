@@ -393,14 +393,16 @@ iskeyword+=- a `*` on an overview ID lands on its card. The head's
 sync then runs the repo's `jrb-hook <root> children <head>`, so the
 repo can mirror each child where it tracks work. Its stdin has one
 line per child with a worktree, `<ticket> TAB <workstream> TAB
-<worktree> TAB <title> TAB <state> TAB <held>`: the workstream id its doc
-header's `Workstream:` line names (`-`: none); the state is its group
-as a selector names it (waiting-on-you, shipping, in-progress,
+<worktree> TAB <title> TAB <state> TAB <held> TAB <try>`: the
+workstream id its doc header's `Workstream:` line names (`-`: none);
+the state is its group as a selector names it (waiting-on-you, shipping, in-progress,
 prod-review, to-announce, blocked, snoozed, paused), not-started for
 one in progress with no commit, PR or doc; held, what a `wt rb` child
-is blocked on (its .blocked worktree, PR or ticket; `-`: none); then
-one line per child `wt done`/`wt cancel` closed, `<ticket> TAB - TAB
-<worktree> TAB - TAB done|canceled TAB -`. The hook's output and
+is blocked on (its .blocked worktree, PR or ticket; `-`: none); try,
+`ready` when it is ready to try (the overview's list), else why not
+(working, moved, conflict, noload, broken, live); then one line per
+child `wt done`/`wt cancel` closed, `<ticket> TAB - TAB <worktree> TAB
+- TAB done|canceled TAB - TAB -`. The hook's output and
 errors go to sync's stderr (the launchd job's log), each line
 `head-status children <head>: ...`.
 """
@@ -4985,10 +4987,11 @@ def main():
         write(cache_path(st['repo'], f'.children-{st["head"]}'),
               ''.join(f'{t}\t{c["workstream"] or "-"}\t{c["path"]}\t'
                       f'{" ".join(what_of(c).split())}\t{phase(c)}\t'
-                      f'{" ".join(c["held"].split()) or "-"}\n'
+                      f'{" ".join(c["held"].split()) or "-"}\t'
+                      f'{stale_on(c) or "ready"}\n'
                       for t, c in sorted(st['chs'].items())
                       if c['disk'])
-              + ''.join(f'{t}\t-\t{p}\t-\t{how}\t-\n'
+              + ''.join(f'{t}\t-\t{p}\t-\t{how}\t-\t-\n'
                         for t, (p, how) in sorted(st['ended'].items())))
     if full or not args:
         overview(st, every or full)
