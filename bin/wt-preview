@@ -35,7 +35,8 @@ _slug="${_wt##*/}"
 jrb-hook "$_wt" preview "$_slug" 2>/dev/null
 _bf="${LOCAL_CONFIG:-$HOME/.local-config}/worktrees/${_root##*/}.blocked"
 if test -f "$_bf"; then
-  awk -F '\t' -v s="$_slug" '$1 == s && $3 != "" { print "blocked by  " $3 }
+  awk -F '\t' -v s="$_slug" '$1 == s && $3 != "" { print "blocked by  " $3 \
+    ($5 ~ /^done/ ? " (until done, not merged)" : "") }
     $1 == s && $3 == "" { print "blocked:    " $4 }' "$_bf"
 fi
 _nf="${LOCAL_CONFIG:-$HOME/.local-config}/worktrees/${_root##*/}.needsfocus"

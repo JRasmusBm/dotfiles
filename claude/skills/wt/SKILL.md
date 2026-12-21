@@ -95,7 +95,12 @@ session: never `kill-server` it, and a test's tmux gets its own
 - Which wait: the flow skill's waiting node. `wt rb
   <worktree|ticket|#pr>` (never free text: nothing lifts it; a PR or
   a worktree's PR lifts it when it merges, closes or another PR
-  carries it), `wt w8 --on ci|cr|merge|deploy:#N` (my PR's event,
+  carries it; `wt rb --done <worktree|ticket>` when the work needs
+  the blocker finished, not merged (its rollout, gates, soak, live
+  check): only `wt done`/`cancel` or its ticket completed in Linear
+  lifts it, a ticket with no worktree too; a blocker canceled,
+  through wt or in Linear, lifts every wait on it with a tell saying
+  canceled: rethink, it didn't ship), `wt w8 --on ci|cr|merge|deploy:#N` (my PR's event,
   only while shipping: `ci`/`cr` only on an OWNER REVIEW or
   SHIPPING row, refused elsewhere as nothing tells them there;
   wt-pr-watch's tell on CI green or a CodeRabbit review with no new

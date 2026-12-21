@@ -614,6 +614,13 @@ def judge(b, it, st, seen=()):
                 it.update(state='STALLED', now=True,
                           why=f"couldn't read #{n}")
             return
+        if blk[2] and not ref and blk[4:5] and blk[4].startswith('done'):
+            # `wt rb --done` on a ticket with no row: wt pr-gone lifts
+            # it once Linear says done or canceled.
+            it.update(state='WAITING',
+                      why=f'until {blk[2][:30]} is done (Linear)')
+            s['moved'] = NOW
+            return
         if blk[2] and not ref:
             it.update(state='STALLED', now=True,
                       why=f'blocker {blk[2][:40]} is gone: wt ip')

@@ -12,6 +12,8 @@
 #   lin block BLOCKER [ID]
 #                    mark the ticket as blocked by BLOCKER
 #   lin title [ID]   print the ticket's title
+#   lin status [ID]  print its state's type and name, tab-separated
+#                    (completed<TAB>Done, canceled<TAB>Canceled, ...)
 #
 # With no id, the identifier is read from the current branch
 # (e.g. fix/jrb/abc-123-slug). Opening requires
@@ -175,6 +177,13 @@ _lin_title() {
     --arg id "$_id" | jq -r '.data.issue.title // empty'
 }
 
+_lin_status() {
+  _id="$(_id "$1")" || exit 1
+  _gql 'query($id: String!) { issue(id: $id) { state { type name } } }' \
+    --arg id "$_id" \
+    | jq -er '.data.issue.state | select(.) | .type + "\t" + .name'
+}
+
 _usage() {
   sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2
 }
@@ -185,6 +194,7 @@ case "${1:-o}" in
   state) _lin_state "$2" "$3" ;;
   block) _lin_block "$2" "$3" ;;
   title) _lin_title "$2" ;;
+  status) _lin_status "$2" ;;
   -h|--help|help) _usage ;;
   [A-Za-z]*-[0-9]*) _lin_open "$1" ;;
   *) _usage; exit 1 ;;

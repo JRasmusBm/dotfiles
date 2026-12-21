@@ -29,7 +29,10 @@ Then:
   second wait?
 - Waiting on another ticket or PR? Check its status, then `wt rb
   <ticket|#pr>`: I get told when it ships, closes, or another PR
-  carries it.
+  carries it. Does my work need it merged, or done (rolled out, its
+  gates held, verified live)? Done: `wt rb --done <ticket>`, so its
+  merge doesn't wake me early. Told it was canceled: rethink the
+  plan, don't carry on as if it shipped.
 - Did what I asked already answer? A bot or person may have replied
   "won't do that" to my request: read the reply before waiting on
   it, and never repeat a request it already declined.

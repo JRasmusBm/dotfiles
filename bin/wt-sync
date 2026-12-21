@@ -7,7 +7,8 @@
 #     about merged PRs, deploys and ship queues (pr-merged-tell, wt-tell),
 #     killed at 120 s; the 3rd kill in a row runs its `stalled` event;
 #   - every 5th minute `wt pr-gone` lifts a `wt rb` whose PR merged,
-#     closed or got carried by another PR.
+#     closed or got carried by another PR, or whose blocker's ticket
+#     Linear calls done or canceled.
 # wt-sync --pr-watch (com.jrasmusbm.wt-pr-watch, every minute): only
 # wt-pr-watch in each repo, which tells the agent of a worktree whose
 # open PR has failing CI (types or lint at once) or a new review, and
@@ -191,7 +192,7 @@ for _repo in $_repos; do
   launchctl print "gui/$(id -u)/com.jrasmusbm.wt-pr-watch" >/dev/null 2>&1 \
     || wt-pr-watch "$_repo"
   # Every 5th minute: `wt rb` waits whose PR merged, closed or got
-  # carried.
+  # carried, or whose blocker's ticket is done or canceled.
   if test "$(( $(date +%-M) % 5 ))" = 0; then
     gtimeout -k 10 120 wt pr-gone >/dev/null 2>&1
   fi
