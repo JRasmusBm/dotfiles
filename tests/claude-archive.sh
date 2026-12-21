@@ -117,4 +117,44 @@ check "the shim restores on --resume SID" \
      "$_root/shims/claude" --resume aaaa1111 \
      | grep -q "real claude --resume aaaa1111" && test -f "$_a.jsonl"'
 
+shim() { CLAUDE_EXTRA_SETTINGS= CLAUDE_REAL="$_t/fake/claude" \
+  "$_root/shims/claude" "$@"; }
+_u=abcdef12-0000-0000-0000-000000000000
+chat "$_u" "$_old"
+claude-archive --only abcdef12 >/dev/null
+check "the shim restores a SID prefix and passes the full SID" \
+  'shim -r abcdef12 | grep -q "real claude -r $_u$" && test -f "$_p/$_u.jsonl"'
+check "the shim expands a plain chat's prefix too" \
+  'shim --resume=abcdef12-0 | grep -q "real claude --resume=$_u$"'
+check "an unknown or short value passes as typed (a picker search)" \
+  'shim --resume zzzzzzzz | grep -q "real claude --resume zzzzzzzz$" &&
+   shim --resume abcdef | grep -q "real claude --resume abcdef$"'
+cp "$_p/$_u.jsonl" "$_p/abcdef12-1.jsonl"
+check "an ambiguous prefix passes as typed" \
+  'shim --resume abcdef12 | grep -q "real claude --resume abcdef12$"'
+rm "$_p/abcdef12-1.jsonl"
+
+# A worktree whose latest chat (ffff) and an older one (eeee) are
+# archived: coming back restores ffff only.
+mkdir -p "$_t/wt"
+_w="$(cd "$_t/wt" && pwd -P)"
+_p="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$_w" | tr -c 'A-Za-z0-9' -)"
+chat eeee5555 202601010000
+chat ffff6666 202601020000
+claude-archive >/dev/null
+check "claude-fresh resume - finds an archived latest chat" \
+  'test "$(claude-fresh resume - "$_w")" = "--resume ffff6666"'
+check "unarchive . restores the latest chat only" \
+  '(cd "$_w" && claude-unarchive . >/dev/null) && test -f "$_p/ffff6666.jsonl" &&
+   test -f "$_p/eeee5555.jsonl.gz"'
+claude-archive >/dev/null
+check "the shim restores the latest chat only on --continue" \
+  '(cd "$_w" && shim --continue | grep -q "real claude --continue") &&
+   test -f "$_p/ffff6666.jsonl" && test -f "$_p/eeee5555.jsonl.gz"'
+claude-archive --only ffff >/dev/null
+chat 99990000 202601030000
+check "unarchive . leaves archived chats when the latest is plain" \
+  '(cd "$_w" && ! claude-unarchive . 2>/dev/null) &&
+   test -f "$_p/ffff6666.jsonl.gz"'
+
 exit $_fail

@@ -20,8 +20,9 @@ month, keeping every session (cleanupPeriodDays keeps them for years).
   claude-archive restore SID|:|.
         Gunzip a session back to .jsonl so `claude --resume` sees it
         (what was stripped stays stripped). SID or a prefix, `:` fuzzy
-        pick, `.` this directory's latest archived session. The claude
-        shim runs it on `--resume SID`.
+        pick, `.` this directory's latest session when it is archived
+        (the one `claude --continue` would pick; nothing else). The
+        claude shim runs it on `--resume SID|PREFIX` and `--continue`.
 
 Readers of transcripts open <sid>.jsonl.gz too (gzip -cdf, gzip.open).
 Tests: CLAUDE_CONFIG_DIR.
@@ -329,8 +330,10 @@ def pick(arg):
     if arg == '.':
         d = os.path.join(ROOT, re.sub('[^A-Za-z0-9]', '-',
                                       os.path.realpath('.')))
-        fs = [p for p in archived() if os.path.dirname(p) == d]
-        return fs[0] if fs else None
+        fs = glob.glob(os.path.join(glob.escape(d), '*.jsonl')) \
+            + glob.glob(os.path.join(glob.escape(d), '*.jsonl.gz'))
+        top = max(fs, key=os.path.getmtime, default='')
+        return top if top.endswith('.gz') else None
     fs = glob.glob(os.path.join(ROOT, '*', glob.escape(arg) + '*.jsonl.gz'))
     if len({os.path.basename(p) for p in fs}) > 1:
         sys.exit(f'claude-unarchive: {arg} matches {len(fs)} sessions')

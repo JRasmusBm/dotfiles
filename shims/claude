@@ -9,8 +9,10 @@
 #   servers, permissions) layered on ~/.claude/settings.json. Missing
 #   them, a session revived by `cr` ran with none of the overlay's
 #   hooks.
-# - `--resume SID` of a session claude-archive gzipped gunzips it first
-#   (claude-unarchive): --resume only finds .jsonl.
+# - Resuming a chat claude-archive gzipped gunzips that one chat first
+#   (claude-unarchive), since claude only finds .jsonl: `--resume SID`
+#   or a unique SID prefix of 8+ chars (passed on as the full SID), and
+#   `--continue` when this directory's latest chat is archived.
 #
 # The extra settings merge into the first --settings (JSON or file)
 # when there is one: a second --settings flag isn't documented to
@@ -32,17 +34,23 @@ case "${1:-}" in
   --version|-v|--help|-h) exec "$real" "$@" ;;
 esac
 
+unarchive="${0:A:h}/../bin/claude-unarchive"
+projects="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 for (( i = 1; i <= $#; i++ )); do
-  case "${@[i]}" in
-    -r|--resume) sid="${@[i+1]:-}" ;;
-    --resume=*) sid="${@[i]#--resume=}" ;;
+  case "${argv[i]}" in
+    -r|--resume) j=$(( i + 1 )) ;;
+    --resume=*) j=$i ;;
+    -c|--continue) "$unarchive" . >/dev/null 2>&1; continue ;;
     *) continue ;;
   esac
-  [[ -n "$sid" && "$sid" != -* ]] || continue
-  gz=(
-    "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$sid".jsonl.gz(N)
-  )
-  (( $#gz )) && "${0:A:h}/../bin/claude-unarchive" "$sid" >/dev/null
+  sid="${${argv[j]:-}#--resume=}"
+  # Shorter values may be a picker search term (`--resume cafe`).
+  (( ${#sid} >= 8 )) && [[ "$sid" != -* ]] || continue
+  hits=( "$projects"/*/"$sid"*.jsonl(|.gz)(N.) )
+  sids=( ${(u)${${hits:t}%.gz}%.jsonl} )
+  (( $#sids == 1 )) || continue
+  (( ${hits[(I)*.gz]} )) && "$unarchive" "$sids[1]" >/dev/null
+  [[ $j == $i ]] && argv[j]="--resume=$sids[1]" || argv[j]="$sids[1]"
 done
 
 extra='{}'

@@ -48,6 +48,7 @@ Tests: CLAUDE_CONFIG_DIR, LOCAL_CONFIG, CLAUDE_FRESH_POLL and
 CLAUDE_FRESH_EXIT (seconds).
 """
 import glob
+import gzip
 import json
 import os
 import re
@@ -76,7 +77,11 @@ def sh(*args):
 
 
 def transcript(sid):
-    f = glob.glob(os.path.join(CLAUDE, 'projects', '*', sid + '.jsonl'))
+    """sid's transcript, plain or archived (claude-archive gzips a
+    month-old one; the claude shim restores it on --resume)."""
+    f = glob.glob(os.path.join(CLAUDE, 'projects', '*', sid + '.jsonl')) \
+        or glob.glob(os.path.join(CLAUDE, 'projects', '*',
+                                  sid + '.jsonl.gz'))
     return f[0] if f else None
 
 
@@ -95,17 +100,19 @@ def running(sid):
 
 
 def latest(d):
-    """DIR's most recent top-level chat, as `claude --continue` picks."""
-    real = os.path.realpath(d)
-    fs = glob.glob(os.path.join(CLAUDE, 'projects',
-                                re.sub('[^A-Za-z0-9]', '-', real), '*.jsonl'))
+    """DIR's most recent top-level chat, as `claude --continue` picks,
+    archived too (claude-archive keeps its mtime)."""
+    fs = glob.glob(os.path.join(project(d), '*.jsonl')) \
+        + glob.glob(os.path.join(project(d), '*.jsonl.gz'))
     if not fs:
         return None
-    return os.path.basename(max(fs, key=os.path.getmtime))[:-6]
+    return re.sub(r'\.jsonl(\.gz)?$', '',
+                  os.path.basename(max(fs, key=os.path.getmtime)))
 
 
 def records(path):
-    with open(path, encoding='utf-8', errors='replace') as f:
+    op = gzip.open if path.endswith('.gz') else open
+    with op(path, 'rt', encoding='utf-8', errors='replace') as f:
         for ln in f:
             try:
                 yield json.loads(ln)
@@ -384,8 +391,8 @@ def relocate(sid, d):
     if not src or os.path.dirname(src) == dst:
         return
     os.makedirs(dst, exist_ok=True)
-    os.rename(src, os.path.join(dst, sid + '.jsonl'))
-    side = src[:-len('.jsonl')]
+    os.rename(src, os.path.join(dst, os.path.basename(src)))
+    side = re.sub(r'\.jsonl(\.gz)?$', '', src)
     if os.path.isdir(side) and not os.path.exists(os.path.join(dst, sid)):
         os.rename(side, os.path.join(dst, sid))
 
