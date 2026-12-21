@@ -1,0 +1,37 @@
+#!/bin/sh
+#
+# music — ncspot's home: the tmux session `music`.
+#
+#   music          switch to the `music` session, starting it (or
+#                  ncspot in it) when missing
+#   music <cmd>    send an ncspot command (playpause, next, previous,
+#                  ...) over its IPC socket; exits 1 when ncspot
+#                  isn't running
+#
+# Hammerspoon's Music spoon sends the media keys through `music
+# <cmd>`, and Ctrl-0 runs `music`.
+
+set -u
+
+_session=music
+_sock="${NCSPOT_SOCK:-/tmp/ncspot-$(id -u)/ncspot.sock}"
+
+if test $# -gt 0; then
+  test -S "$_sock" || exit 1
+  printf '%s\n' "$*" | nc -U "$_sock" >/dev/null 2>&1
+  exit
+fi
+
+if ! tmux has-session -t "=$_session" 2>/dev/null; then
+  tmux new-session -d -s "$_session" ncspot
+elif ! tmux list-panes -s -t "=$_session" -F '#{pane_current_command}' \
+    | grep -qx ncspot; then
+  tmux new-window -t "=$_session:" ncspot
+fi
+
+if test -n "${TMUX:-}"; then
+  tmux switch-client -t "=$_session"
+else
+  tmux switch-client -t "=$_session" 2>/dev/null \
+    || exec tmux attach -t "=$_session"
+fi

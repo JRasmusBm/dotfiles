@@ -9,8 +9,16 @@ local ctrl_apps = {
   [6] = "gimp",
   [8] = "obs",
   [9] = "kdenlive",
-  [0] = "spotify",
 }
+
+-- Ctrl-0 (and Ctrl-Shift-0): ncspot's tmux session `music`, started
+-- when missing, in place of the Spotify app.
+for _, mods in ipairs({ { "ctrl" }, { "ctrl", "shift" } }) do
+  spoon.GameMode:register(hs.hotkey.bind(mods, "0", function()
+    hs.application.launchOrFocus "alacritty"
+    hs.task.new("/bin/zsh", nil, { "-lc", "music" }):start()
+  end))
+end
 
 local cmd_apps = {
   e = "finder",
