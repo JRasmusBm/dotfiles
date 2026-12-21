@@ -99,7 +99,9 @@ _repo_hook() {
 }
 
 # Who blocks whom: slug<TAB>branch<TAB>blocker-slug, one row
-# per blocked worktree.
+# per blocked worktree; a free-text block has no blocker but a reason
+# in column 4; `wt rb --done` adds column 5, `done[ TICKET-ID]`: only
+# the blocker being done or canceled lifts it, not its merge.
 _blocked_file() {
   echo "$LOCAL_CONFIG/worktrees/$(_repo_name).blocked"
 }
@@ -304,17 +306,19 @@ _linear() {
 # tell; $4 = keep leaves the blocker's own rb): send what it
 # blocked back to # IN PROGRESS and tell its agent (wt-tell: idle
 # Claude, a session that isn't running is started; else wt-sync
-# retries).
+# retries). A `wt rb --done` row stays unless _UD_DONE=1 (the
+# blocker is done or canceled, not just merged or removed).
 _unblock_dependents() {
   _ud_why="${2:-is gone}"
   _ud_name="${3:-$1}"
   _bf="$(_blocked_file)"
   test -f "$_bf" || return 0
   _board_lock
-  _ud_rows="$(awk -F '\t' -v b="$1" '$3 == b { print $1 "\t" $2 }' \
-    "$_bf")"
-  awk -F '\t' -v b="$1" -v k="${4:-}" '$3 != b && (k == "keep" || $1 != b)' \
-    "$_bf" | sponge "$_bf"
+  _ud_lift='$3 == b && (d == 1 || $5 !~ /^done/)'
+  _ud_rows="$(awk -F '\t' -v b="$1" -v d="${_UD_DONE:-}" \
+    "$_ud_lift { print \$1 \"\\t\" \$2 }" "$_bf")"
+  awk -F '\t' -v b="$1" -v k="${4:-}" -v d="${_UD_DONE:-}" \
+    "!($_ud_lift) && (k == \"keep\" || \$1 != b)" "$_bf" | sponge "$_bf"
   printf '%s\n' "$_ud_rows" \
     | while IFS="$(printf '\t')" read -r _ud_slug _ud_branch; do
       test -n "$_ud_slug" || continue
@@ -408,6 +412,57 @@ _wt_pr_gone() {
     _unblock_dependents "$_pb" "$_pb_why" "$_pb_name" keep || continue
     printf '%s\n' "$_pb_key" >> "$_pgd"
   done
+  _wt_ticket_gone
+}
+
+# The Linear ticket of each blocker (a `wt rb --done` row's, else a
+# worktree blocker's branch's), once it is completed or canceled in
+# Linear: lift what waits on it, `--done` rows too. Catches a blocker
+# finished or canceled without wt: a teammate's ticket, no worktree.
+# Each blocker and state once (wt-pr-gone), like _wt_pr_gone.
+_wt_ticket_gone() {
+  _bf="$(_blocked_file)"
+  test -s "$_bf" || return 0
+  _pgd="${LOCAL_CONFIG:?}/wt-pr-gone"
+  awk -F '\t' '$3 != "" && $3 !~ /^(#|https:)/ { print $3 "\t" $5 }' \
+    "$_bf" | sort -u | while IFS="$(printf '\t')" read -r _tg _tg_u; do
+    _tg_id="${_tg_u#done}"
+    _tg_id="${_tg_id# }"
+    if test -z "$_tg_id"; then
+      _tg_m="$(_wt_match "$_tg")"
+      test -n "$_tg_m" || continue
+      _tg_id="$(lin id "${_tg_m#*$(printf '\t')}" 2>/dev/null)" \
+        || continue
+    fi
+    _tg_st="$(lin status "$_tg_id" 2>/dev/null)" || continue
+    case "${_tg_st%%$(printf '\t')*}" in
+      completed) _tg_why="is done (Linear: ${_tg_st#*$(printf '\t')})" ;;
+      canceled) _tg_why="$(_canceled_why) (Linear)" ;;
+      *) continue ;;
+    esac
+    _tg_key="$(_main_root)	$_tg	$_tg_why"
+    grep -qxF "$_tg_key" "$_pgd" 2>/dev/null && continue
+    _tg_name="$_tg"
+    test "$_tg_id" = "$_tg" || _tg_name="$_tg ($_tg_id)"
+    _UD_DONE=1 _unblock_dependents "$_tg" "$_tg_why" "$_tg_name" keep \
+      || continue
+    printf '%s\n' "$_tg_key" >> "$_pgd"
+  done
+}
+
+# How a tell words a canceled blocker: the plan built on it is void.
+_canceled_why() {
+  echo "was canceled, not shipped: rethink the plan that counted on it"
+}
+
+# How a blocker that left the board ($1: Done, Canceled, ...) reads in
+# the tell; only done or canceled lift a `wt rb --done` (_UD_DONE).
+_ended_unblock() {
+  case "$2" in
+    Done) _UD_DONE=1 _unblock_dependents "$1" "is done" ;;
+    Canceled) _UD_DONE=1 _unblock_dependents "$1" "$(_canceled_why)" ;;
+    *) _unblock_dependents "$1" ;;
+  esac
 }
 
 # A snoozed worktree whose date or time has arrived goes back to the
@@ -1813,7 +1868,7 @@ _wt_evict() {
     || _session=''
 
   _board_drop "$_of" "$_key" "$_wt_name"
-  _unblock_dependents "$_slug"
+  _ended_unblock "$_slug" "$_left"
   _snooze_drop "$_slug"
   _w8_drop "$_slug"
   _nf_drop "$_slug"
@@ -1886,7 +1941,7 @@ _wt_retire() {
   _rt_name="$(basename "${_rt_path:-$1}")"
   _of="$(_order_file)"
   _board_drop "$_of" "$1" "$_rt_name"
-  _unblock_dependents "$_rt_name"
+  _ended_unblock "$_rt_name" "$2"
   _snooze_drop "$_rt_name"
   _w8_drop "$_rt_name"
   _nf_drop "$_rt_name"
@@ -2046,12 +2101,22 @@ _wt_focus() {
 # Park the current worktree under # BLOCKED until the blocker
 # (a branch or dir; `:`/none = fzf; or a PR: #N, N or its URL) is
 # removed, merged or closed (`wt pr-gone`), which sends it back to
-# # IN PROGRESS.
+# # IN PROGRESS. `--done`: until the blocker (a worktree, or a
+# Linear ticket with none) is done or canceled, `wt done`/`cancel`
+# or its ticket's state; its merge doesn't lift it.
 _wt_block() {
   _require_worktree
   _self="$(basename "$(git rev-parse --show-toplevel)")"
   _branch="$(git branch --show-current)"
-  _arg="${1:-:}"
+  _done=''
+  _arg=''
+  for _a; do
+    case "$_a" in
+      --done) _done=1 ;;
+      *) _arg="$_arg${_arg:+ }$_a" ;;
+    esac
+  done
+  _arg="${_arg:-:}"
   if test "$_arg" = ':'; then
     _arg="$(_wt_worktrees | cut -f1 | xargs -n1 basename \
       | $_grep -vxF "$_self" \
@@ -2065,6 +2130,10 @@ _wt_block() {
   # merges, closes or another PR carries it.
   _pr_n="${_arg#\#}"
   case "$_pr_n" in *[!0-9]*|'') _pr_n="" ;; esac
+  if test -n "$_done"; then
+    _wt_block_done "$_m"
+    return
+  fi
   case "$_m:$_arg:$_pr_n" in
     :*:?*|:https://github.com/*/pull/[0-9]*:)
       _pr_ref="${_arg#\#}"
@@ -2110,6 +2179,46 @@ _wt_block() {
   echo "wt: blocked by $_blocker" >&2
   _linear Blocked "$_branch" || true
   _bl_id="$(lin id "${_m#*$(printf '\t')}" 2>/dev/null)" || return 0
+  _self_id="$(lin id "$_branch" 2>/dev/null)" || return 0
+  lin block "$_bl_id" "$_self_id" || echo "wt: Linear not updated" >&2
+}
+
+# `wt rb --done`: block on $_arg until it is done (_wt_block). $1 is
+# its worktree match, if any; with none, $_arg must be a Linear id or
+# URL. The row's column 5 keeps the ticket id for _wt_ticket_gone.
+_wt_block_done() {
+  _bd_m="$1"
+  # A ticket id names its worktree when it has one (abc-12-slug).
+  test -n "$_bd_m" || ! _bd_p="$(_wt_resolve "$_arg" 2>/dev/null)" \
+    || _bd_m="$(_wt_match "$_bd_p")"
+  if test -n "$_bd_m"; then
+    _blocker="$(basename "${_bd_m%%$(printf '\t')*}")"
+    _bl_id="$(lin id "${_bd_m#*$(printf '\t')}" 2>/dev/null || true)"
+  else
+    _bl_id="$(printf '%s' "$_arg" | sed -nE \
+      -e 's#.*linear\.app/.*/issue/([A-Za-z]+-[0-9]+).*#\1#p' \
+      -e 's#^([A-Za-z]+-[0-9]+)$#\1#p' | head -1 \
+      | tr '[:lower:]' '[:upper:]')"
+    if test -z "$_bl_id"; then
+      echo "wt: rb --done needs a worktree or a Linear ticket," \
+        "not '$_arg'" >&2
+      exit 1
+    fi
+    _blocker="$_bl_id"
+  fi
+  if test "$_blocker" = "$_self"; then
+    echo "wt: a worktree can't block itself" >&2
+    exit 1
+  fi
+  _block_drop "$_self"
+  printf '%s\t%s\t%s\t\t%s\n' "$_self" "$_branch" "$_blocker" \
+    "done${_bl_id:+ $_bl_id}" | _board_append "$(_blocked_file)"
+  _board_move "$_branch" "$_self" 'BLOCKED'
+  _notif_clear "$(git rev-parse --show-toplevel)"
+  echo "wt: blocked by $_blocker until it is done (wt done, or its" \
+    "ticket Done in Linear); canceled lifts it too, merged doesn't" >&2
+  _linear Blocked "$_branch" || true
+  test -n "$_bl_id" || return 0
   _self_id="$(lin id "$_branch" 2>/dev/null)" || return 0
   lin block "$_bl_id" "$_self_id" || echo "wt: Linear not updated" >&2
 }
