@@ -119,13 +119,20 @@ check "the shim restores on --resume SID" \
 
 shim() { CLAUDE_EXTRA_SETTINGS= CLAUDE_REAL="$_t/fake/claude" \
   "$_root/shims/claude" "$@"; }
-claude-archive --only aaaa >/dev/null
+_u=abcdef12-0000-0000-0000-000000000000
+chat "$_u" "$_old"
+claude-archive --only abcdef12 >/dev/null
 check "the shim restores a SID prefix and passes the full SID" \
-  'shim -r aaaa | grep -q "real claude -r aaaa1111$" && test -f "$_a.jsonl"'
+  'shim -r abcdef12 | grep -q "real claude -r $_u$" && test -f "$_p/$_u.jsonl"'
 check "the shim expands a plain chat's prefix too" \
-  'shim --resume=aaaa | grep -q "real claude --resume=aaaa1111$"'
-check "an ambiguous or unknown prefix passes as typed" \
-  'shim --resume zzzz | grep -q "real claude --resume zzzz$"'
+  'shim --resume=abcdef12-0 | grep -q "real claude --resume=$_u$"'
+check "an unknown or short value passes as typed (a picker search)" \
+  'shim --resume zzzzzzzz | grep -q "real claude --resume zzzzzzzz$" &&
+   shim --resume abcdef | grep -q "real claude --resume abcdef$"'
+cp "$_p/$_u.jsonl" "$_p/abcdef12-1.jsonl"
+check "an ambiguous prefix passes as typed" \
+  'shim --resume abcdef12 | grep -q "real claude --resume abcdef12$"'
+rm "$_p/abcdef12-1.jsonl"
 
 # A worktree whose latest chat (ffff) and an older one (eeee) are
 # archived: coming back restores ffff only.
