@@ -32,13 +32,16 @@ local function add(root, keys, target)
 end
 
 local function split(line)
-  return line:match "^([^%s%u]+)\t+(%S.-)%s*$"
+  local keys, target = line:match "^([!-~]+)\t+(%S.-)%s*$"
+  if keys and not keys:match "%u" then
+    return keys, target
+  end
 end
 
 function M.parse(lines)
   local root, errors = { next = {} }, {}
   for line in lines do
-    if line:match "%S" and not line:match "^#%s" then
+    if line:match "%S" and not line:match "^#" then
       local keys, target = split(line)
       if not keys then
         table.insert(errors, "not keys<TAB>target: " .. line)
@@ -55,10 +58,13 @@ function M.parse(lines)
 end
 
 function M.record(text, keys, target)
+  if keys:match "^#" then
+    return nil, "# starts a comment"
+  end
   local out, at = {}, nil
   for line in (text .. "\n"):gmatch "(.-)\n" do
     local _, old = split(line)
-    if old == target then
+    if old and old:lower() == target:lower() then
       at = #out + 1
     else
       table.insert(out, line)

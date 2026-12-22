@@ -13,7 +13,7 @@ local apps = dofile(hs.spoons.resourcePath "apps.lua")
 local PATH = hs.fs.pathToAbsolute(hs.spoons.resourcePath "keys.tsv")
 local IDLE_SECS = 3
 
-local root, node, typed, idle, tap
+local root, node, typed, held, idle, tap
 
 local function say(text)
   spoon.Hud.show { nil, text }
@@ -41,8 +41,13 @@ local function start()
     say "keys blocked: a password field has the keyboard"
     return
   end
-  node, typed = root, ""
+  node, typed, held = root, "", nil
   tap:start()
+  idle:start()
+end
+
+local function finish(code)
+  held = code
   idle:start()
 end
 
@@ -154,26 +159,36 @@ end
 
 local function onKey(event)
   local props = hs.eventtap.event.properties
+  local code = event:getKeyCode()
+  if event:getType() == hs.eventtap.event.types.keyUp then
+    if code == held then
+      stop()
+    end
+    return false
+  end
   if event:getProperty(props.keyboardEventAutorepeat) ~= 0 then
     return true
   end
-  local code = event:getKeyCode()
+  if held then
+    stop()
+    return false
+  end
   if code == hs.keycodes.map.space then
     start()
     return true
   end
   if code == hs.keycodes.map.escape then
-    stop()
+    finish(code)
     return true
   end
   local key = event:getCharacters(true):lower()
   typed = typed .. key
   node = node.next[key]
   if not node then
-    stop()
+    finish(code)
     say(typed .. "?")
   elseif node.target then
-    stop()
+    finish(code)
     local keys, target = typed, node.target
     M.after = hs.timer.doAfter(0, function()
       open(keys, target)
@@ -184,7 +199,8 @@ local function onKey(event)
   return true
 end
 
-tap = hs.eventtap.new({ hs.eventtap.event.types.keyDown }, onKey)
+local types = hs.eventtap.event.types
+tap = hs.eventtap.new({ types.keyDown, types.keyUp }, onKey)
 idle = hs.timer.delayed.new(IDLE_SECS, stop)
 
 load()

@@ -25,7 +25,7 @@ is(errs "abc\tX\na\tY", "a (Y) clashes with abc (X)")
 is(parse("ad\tX\na\tY").next.a.next.d.target, "X")
 is(parse("a\tX\nad\tY").next.a.target, "X")
 is(errs "# note\nad\tX", "")
-is(errs "#a\tX\n#\tY", "")
+is(errs "å\tX", "not keys<TAB>target: å\tX")
 is(errs "ad X", "not keys<TAB>target: ad X")
 is(errs "aD\tX", "not keys<TAB>target: aD\tX")
 
@@ -39,6 +39,9 @@ is(Tree.record(text, ",b", "x:bt"),
 is(select(2, Tree.record(text, "m", "Zoom")),
   "m (Zoom) clashes with ma (Mail)")
 is(Tree.record(text, "m", "Zoom"), nil)
+is(Tree.record(text, "#", "Mail"), nil)
+is(Tree.record(text, "å", "Mail"), nil)
+is(Tree.record("ma\tmail\n", "ma", "Mail"), "ma\tMail\n")
 is(Tree.record(text, "", "Zoom"), nil)
 is(Tree.record(text, "Z", "Zoom"), nil)
 
