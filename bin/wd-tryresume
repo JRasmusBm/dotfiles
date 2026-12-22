@@ -10,10 +10,11 @@
 # resumes it. Each one gets a tell, as a snooze wake does: it was
 # stopped with nothing resuming it, under its board section; check
 # what changed (ticket, PR, worktree, another session or fork doing
-# the work), then cancel it (`wt cancel`, saying why) or carry on
-# with what its section calls for, recording any wait so it isn't
-# left unowned again. wt-tell revives the chat (`claude --continue`
-# or its successor) and waits its turn in run-slot, like any tell.
+# the work), then cancel it (`wt cancel`, saying why) or carry on,
+# following flow, never stopping in IN PROGRESS: it moves to OWNER
+# REVIEW or NEEDS FOCUS, or records its wait. wt-tell revives the
+# chat (`claude --continue` or its successor) and waits its turn in
+# run-slot, like any tell.
 # Skipped, one stdout line each: a working or idle agent (it is
 # there already) and a main checkout (no worktree chat to revive).
 #
@@ -67,9 +68,10 @@ resume you. Rasmus woke you with \`wd tryresume\` on $(date '+%F %H:%M'). \
 First check what changed since you stopped: the ticket, the PR, this \
 worktree, and whether another session or fork already did or is doing \
 this work. Then decide: cancel (\`wt cancel\`, with one line why), or \
-carry on with what $board calls for (the flow skill's node for this \
-step). If carrying on means waiting, record that wait (\`wt rb\`, \
-\`wt w8\`, \`wt sz\`, \`wt fx\`) so this isn't left unowned again."
+carry on, following flow. IN PROGRESS only holds while you're \
+actively progressing: before you stop there, for any reason, move to \
+OWNER REVIEW (\`wt rd\`) or NEEDS FOCUS (\`wt fx\`), or record what \
+you're waiting on (\`wt rb\`, \`wt w8\`, \`wt sz\`)."
 if test -n "$WD_DRY"; then
   printf '%s\t%s\n%s\n\n' "$ref" "$path" "$msg"
   exit 0
