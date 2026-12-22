@@ -1,6 +1,7 @@
 -- cmd-shift-f, then a key sequence from keys.tsv, e.g. mt: opens its target
 -- on the last key. Escape, a key with no binding or 3 idle seconds cancel.
--- Saving keys.tsv applies it, and says which line
+-- The Hud shows the keys typed so far while it listens, and turns red when
+-- they lead nowhere. Saving keys.tsv applies it, and says which line
 -- was refused. Targets of its own:
 --   leader:apps            search the apps, open one
 --   leader:record-app      search the apps, save new keys for one
@@ -17,6 +18,16 @@ local root, node, typed, held, idle, tap
 
 local function say(text)
   spoon.Hud.show { nil, text }
+end
+
+local function fail(text)
+  spoon.Hud.show { nil, text, failed = true }
+end
+
+local function showTyped()
+  if not held then
+    spoon.Hud.show { nil, "▸ " .. typed, hold = true }
+  end
 end
 
 local function load()
@@ -38,17 +49,19 @@ end
 
 local function start()
   if hs.eventtap.isSecureInputEnabled() then
-    say "keys blocked: a password field has the keyboard"
+    fail "keys blocked: a password field has the keyboard"
     return
   end
   node, typed, held = root, "", nil
   tap:start()
   idle:start()
+  showTyped()
 end
 
 local function finish(code)
   held = code
   idle:start()
+  spoon.Hud.hide()
 end
 
 local function keysOf(at, keys, out)
@@ -151,9 +164,13 @@ local function open(keys, target)
   if actions[target] then
     actions[target]()
   elseif target:find ":" then
-    hs.task.new("/usr/bin/open", nil, { target }):start()
+    hs.task.new("/usr/bin/open", function(code)
+      if code ~= 0 then
+        fail(keys .. ": can't open " .. target)
+      end
+    end, { target }):start()
   elseif not hs.application.launchOrFocus(target) then
-    say(keys .. ": no app " .. target)
+    fail(keys .. ": no app " .. target)
   end
 end
 
@@ -182,7 +199,7 @@ local function onKey(event)
   node = node.next[key]
   if not node then
     finish(code)
-    say(typed .. "?")
+    fail(typed .. ": no such keys")
   elseif node.target then
     finish(code)
     local keys, target = typed, node.target
@@ -191,13 +208,19 @@ local function onKey(event)
     end)
   else
     idle:start()
+    M.draw = hs.timer.doAfter(0, showTyped)
   end
   return true
 end
 
 local types = hs.eventtap.event.types
 tap = hs.eventtap.new({ types.keyDown, types.keyUp }, onKey)
-idle = hs.timer.delayed.new(IDLE_SECS, stop)
+idle = hs.timer.delayed.new(IDLE_SECS, function()
+  stop()
+  if not held then
+    spoon.Hud.hide()
+  end
+end)
 
 load()
 M.watcher = hs.pathwatcher.new(PATH:match "^(.*)/", load):start()

@@ -3,12 +3,14 @@
 -- never takes focus. Each call replaces the last one. Scripts send it
 -- with
 --   hs -c 'spoon.Hud.show(_cli.args)' -- "2/3"
+-- From Lua, hold = true keeps it up until hide() or the next show, and
+-- failed = true makes it red.
 local M = {}
 
 local PAD, LIFT, INSET, SECS = 10, 56, 14, 1
 local hud, fade, gone
 
-local function clear()
+function M.hide()
   if fade then fade:stop() end
   if gone then gone:stop() end
   if hud then hud:delete() end
@@ -23,13 +25,14 @@ end
 
 function M.show(a)
   local text = a[2] or ""
-  clear()
+  M.hide()
   hud = hs.canvas.new({ x = 0, y = 0, w = 10, h = 10 })
   hud:level(hs.canvas.windowLevels.overlay)
   hud:behavior({ "canJoinAllSpaces", "transient" })
   hud[1] = {
     type = "rectangle",
-    fillColor = { white = 0.1, alpha = 0.85 },
+    fillColor = a.failed and { red = 0.7, alpha = 0.9 }
+      or { white = 0.1, alpha = 0.85 },
     roundedRectRadii = { xRadius = 8, yRadius = 8 },
   }
   hud[2] = {
@@ -44,10 +47,12 @@ function M.show(a)
   hud:frame(frame(w, h))
   hud[2].frame = { x = PAD, y = PAD / 2, w = size.w, h = size.h }
   hud:show()
-  fade = hs.timer.doAfter(SECS, function()
-    hud:hide(0.3)
-    gone = hs.timer.doAfter(0.4, clear)
-  end)
+  if not a.hold then
+    fade = hs.timer.doAfter(SECS, function()
+      hud:hide(0.3)
+      gone = hs.timer.doAfter(0.4, M.hide)
+    end)
+  end
   return "ok"
 end
 
