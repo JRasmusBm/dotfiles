@@ -6,14 +6,6 @@ if test "$(uname)" = 'Darwin'; then
   defaults write -g ApplePressAndHoldEnabled -bool false
   defaults write -g KeyRepeat -int 1
   defaults write -g InitialKeyRepeat -int 10
-  _spotlight='<dict><key>enabled</key><false/><key>value</key><dict>
-    <key>type</key><string>standard</string><key>parameters</key><array>
-    <integer>32</integer><integer>49</integer><integer>1048576</integer>
-    </array></dict></dict>'
-  defaults write com.apple.symbolichotkeys AppleSymbolicHotKeys \
-    -dict-add 64 "$_spotlight"
-  _fw=/System/Library/PrivateFrameworks/SystemAdministration.framework
-  "$_fw/Resources/activateSettings" -u
 else
   map-lang
   map-esc

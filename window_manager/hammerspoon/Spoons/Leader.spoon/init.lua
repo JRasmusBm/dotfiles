@@ -1,6 +1,6 @@
--- cmd-space, then a key sequence from keys.tsv, e.g. mt: opens its target
--- on the last key. Escape, a key with no binding or 3 idle seconds cancel;
--- cmd-space starts over. Saving keys.tsv applies it, and says which line
+-- alt-f, then a key sequence from keys.tsv, e.g. mt: opens its target
+-- on the last key. Escape, a key with no binding or 3 idle seconds cancel.
+-- Saving keys.tsv applies it, and says which line
 -- was refused. Targets of its own:
 --   leader:apps            search the apps, open one
 --   leader:record-app      search the apps, save new keys for one
@@ -173,10 +173,6 @@ local function onKey(event)
     stop()
     return false
   end
-  if code == hs.keycodes.map.space then
-    start()
-    return true
-  end
   if code == hs.keycodes.map.escape then
     finish(code)
     return true
@@ -205,6 +201,6 @@ idle = hs.timer.delayed.new(IDLE_SECS, stop)
 
 load()
 M.watcher = hs.pathwatcher.new(PATH:match "^(.*)/", load):start()
-spoon.GameMode:register(hs.hotkey.bind({ "cmd" }, "space", start))
+spoon.GameMode:register(hs.hotkey.bind({ "alt" }, "f", start))
 
 return M
