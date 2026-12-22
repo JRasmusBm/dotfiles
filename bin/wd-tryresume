@@ -11,9 +11,12 @@
 # stopped with nothing resuming it, under its board section; check
 # what changed (ticket, PR, worktree, another session or fork doing
 # the work), then cancel it (`wt cancel`, saying why) or carry on
-# with what its section calls for, recording any wait so it isn't
-# left unowned again. wt-tell revives the chat (`claude --continue`
-# or its successor) and waits its turn in run-slot, like any tell.
+# with what its section calls for, by the flow skill. IN PROGRESS
+# means actively progressing: before it stops, for any reason, it
+# moves the unit to OWNER REVIEW or NEEDS FOCUS, or records an
+# outside wait; one past review isn't parked back there. wt-tell
+# revives the chat (`claude --continue` or its successor) and waits
+# its turn in run-slot, like any tell.
 # Skipped, one stdout line each: a working or idle agent (it is
 # there already) and a main checkout (no worktree chat to revive).
 #
@@ -67,9 +70,14 @@ resume you. Rasmus woke you with \`wd tryresume\` on $(date '+%F %H:%M'). \
 First check what changed since you stopped: the ticket, the PR, this \
 worktree, and whether another session or fork already did or is doing \
 this work. Then decide: cancel (\`wt cancel\`, with one line why), or \
-carry on with what $board calls for (the flow skill's node for this \
-step). If carrying on means waiting, record that wait (\`wt rb\`, \
-\`wt w8\`, \`wt sz\`, \`wt fx\`) so this isn't left unowned again."
+carry on with what $board calls for, following the flow skill node by \
+node. IN PROGRESS means you are actively progressing. If you stop, for \
+any reason, it no longer holds: move this unit first, to OWNER REVIEW \
+(\`wt rd\`: built, tested, only Rasmus's ship word left) or NEEDS FOCUS \
+(\`wt fx \"<what Rasmus must do>\"\`: you can't get further without \
+them). Only a real outside wait goes elsewhere: \`wt rb\`, \`wt sz\` or \
+\`wt w8\`. Already past review (SHIPPING or later)? Keep it moving \
+forward, never back to OWNER REVIEW just to park it."
 if test -n "$WD_DRY"; then
   printf '%s\t%s\n%s\n\n' "$ref" "$path" "$msg"
   exit 0
