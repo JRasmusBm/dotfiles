@@ -1,0 +1,52 @@
+About	macos version serial name	com.apple.SystemProfiler.AboutExtension
+Accessibility	zoom voiceover reduce motion	com.apple.Accessibility-Settings.extension
+AirDrop & Continuity	airplay handoff	com.apple.AirDrop-Handoff-Settings.extension
+Appearance	dark light mode accent scroll bars	com.apple.Appearance-Settings.extension
+Apple Account	icloud apple id	com.apple.systempreferences.AppleIDSettings
+Battery	energy low power sleep	com.apple.Battery-Settings.extension
+Bluetooth	headphones devices	com.apple.BluetoothSettings
+Date & Time	timezone clock	com.apple.Date-Time-Settings.extension
+Desktop & Dock	mission control hot corners stage manager default browser	com.apple.Desktop-Settings.extension
+Device Management	profiles mdm	com.apple.Profiles-Settings.extension
+Displays	monitor resolution night shift brightness	com.apple.Displays-Settings.extension
+Focus	do not disturb	com.apple.Focus-Settings.extension
+Game Center	games	com.apple.Game-Center-Settings.extension
+General		com.apple.systempreferences.GeneralSettings
+Internet Accounts	mail calendar google	com.apple.Internet-Accounts-Settings.extension
+Keyboard	shortcuts input sources key repeat dictation	com.apple.Keyboard-Settings.extension
+Language & Region	locale format	com.apple.Localization-Settings.extension
+Lock Screen	screen saver password display off	com.apple.Lock-Screen-Settings.extension
+Login Items & Extensions	startup background	com.apple.LoginItems-Settings.extension
+Menu Bar	control center	com.apple.ControlCenter-Settings.extension
+Mouse	scroll tracking speed	com.apple.Mouse-Settings.extension
+Network	ethernet dns firewall proxy	com.apple.Network-Settings.extension
+Notifications	alerts badges	com.apple.Notifications-Settings.extension
+Printers & Scanners	print	com.apple.Print-Scan-Settings.extension
+Privacy & Security	filevault gatekeeper permissions	com.apple.settings.PrivacySecurity.extension
+Privacy: Accessibility	permission device control data access	com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility
+Privacy: Automation	permission apple events	com.apple.settings.PrivacySecurity.extension?Privacy_Automation
+Privacy: Calendars	permission	com.apple.settings.PrivacySecurity.extension?Privacy_Calendars
+Privacy: Camera	permission webcam	com.apple.settings.PrivacySecurity.extension?Privacy_Camera
+Privacy: Developer Tools	permission terminal	com.apple.settings.PrivacySecurity.extension?Privacy_DevTools
+Privacy: Files & Folders	permission	com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders
+Privacy: Location Services	permission gps	com.apple.settings.PrivacySecurity.extension?Privacy_LocationServices
+Privacy: Microphone	permission audio	com.apple.settings.PrivacySecurity.extension?Privacy_Microphone
+Privacy: Photos	permission	com.apple.settings.PrivacySecurity.extension?Privacy_Photos
+Privacy: Screen Recording	permission screen capture system audio	com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture
+Screen Time	limits	com.apple.Screen-Time-Settings.extension
+Sharing	remote login ssh screen file hostname	com.apple.Sharing-Settings.extension
+Siri	apple intelligence	com.apple.Siri-Settings.extension
+Software Update	macos upgrade	com.apple.Software-Update-Settings.extension
+Sound	audio input output volume microphone speaker	com.apple.Sound-Settings.extension
+Spotlight	search indexing	com.apple.Spotlight-Settings.extension
+Startup Disk	boot	com.apple.Startup-Disk-Settings.extension
+Storage	disk space	com.apple.settings.Storage
+Time Machine	backup	com.apple.Time-Machine-Settings.extension
+Touch ID & Password	fingerprint login	com.apple.Touch-ID-Settings.extension
+Trackpad	gestures scroll click	com.apple.Trackpad-Settings.extension
+Transfer or Reset	erase	com.apple.Transfer-Reset-Settings.extension
+Users & Groups	accounts login	com.apple.Users-Groups-Settings.extension
+VPN	tunnel	com.apple.NetworkExtensionSettingsUI.NESettingsUIExtension
+Wallet & Apple Pay	cards	com.apple.WalletSettingsExtension
+Wallpaper	background desktop picture	com.apple.Wallpaper-Settings.extension
+Wi-Fi	wireless network	com.apple.wifi-settings-extension

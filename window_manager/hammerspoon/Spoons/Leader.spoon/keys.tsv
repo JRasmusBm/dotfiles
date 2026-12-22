@@ -1,0 +1,58 @@
+# cmd-space, then keys<TAB>an app's name, or anything with a : for `open`
+1p	1Password
+al	Alacritty
+am	Activity Monitor
+br	Brave Browser
+ca	Calendar
+cc	Calculator
+cl	Claude
+cu	Cursor
+di	Discord
+do	Docker
+fi	Finder
+gc	Google Chrome
+gi	GIMP
+gr	Granola
+kd	kdenlive
+ma	Mail
+me	Messages
+mt	Microsoft Teams
+no	Notes
+ob	OBS
+pr	Preview
+sl	Slack
+sp	Spotify
+ss	System Settings
+st	Steam
+ts	Tailscale
+wa	WhatsApp
+zo	zoom.us
+
+# search apps, record keys for an app or a setting, edit this file
+/a	leader:apps
+/ra	leader:record-app
+/rs	leader:record-setting
+?	leader:edit
+
+# System Settings
+,ac	x-apple.systempreferences:com.apple.Accessibility-Settings.extension
+,ap	x-apple.systempreferences:com.apple.Appearance-Settings.extension
+,ba	x-apple.systempreferences:com.apple.Battery-Settings.extension
+,bl	x-apple.systempreferences:com.apple.BluetoothSettings
+,di	x-apple.systempreferences:com.apple.Displays-Settings.extension
+,do	x-apple.systempreferences:com.apple.Desktop-Settings.extension
+,ke	x-apple.systempreferences:com.apple.Keyboard-Settings.extension
+,lo	x-apple.systempreferences:com.apple.LoginItems-Settings.extension
+,ne	x-apple.systempreferences:com.apple.Network-Settings.extension
+,no	x-apple.systempreferences:com.apple.Notifications-Settings.extension
+,pa	x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility
+,pc	x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Camera
+,pm	x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone
+,pp	x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension
+,ps	x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture
+,so	x-apple.systempreferences:com.apple.Sound-Settings.extension
+,st	x-apple.systempreferences:com.apple.settings.Storage
+,tr	x-apple.systempreferences:com.apple.Trackpad-Settings.extension
+,up	x-apple.systempreferences:com.apple.Software-Update-Settings.extension
+,vp	x-apple.systempreferences:com.apple.NetworkExtensionSettingsUI.NESettingsUIExtension
+,wi	x-apple.systempreferences:com.apple.wifi-settings-extension
