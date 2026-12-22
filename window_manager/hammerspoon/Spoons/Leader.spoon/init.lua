@@ -1,4 +1,4 @@
--- cmd-shift-g, then a key sequence from keys.tsv, e.g. mt: opens its target
+-- cmd-shift-f, then a key sequence from keys.tsv, e.g. mt: opens its target
 -- on the last key. Escape, a key with no binding or 3 idle seconds cancel.
 -- Saving keys.tsv applies it, and says which line
 -- was refused. Targets of its own:
@@ -201,6 +201,6 @@ idle = hs.timer.delayed.new(IDLE_SECS, stop)
 
 load()
 M.watcher = hs.pathwatcher.new(PATH:match "^(.*)/", load):start()
-spoon.GameMode:register(hs.hotkey.bind({ "cmd", "shift" }, "g", start))
+spoon.GameMode:register(hs.hotkey.bind({ "cmd", "shift" }, "f", start))
 
 return M

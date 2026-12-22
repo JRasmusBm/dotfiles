@@ -6,6 +6,14 @@ if test "$(uname)" = 'Darwin'; then
   defaults write -g ApplePressAndHoldEnabled -bool false
   defaults write -g KeyRepeat -int 1
   defaults write -g InitialKeyRepeat -int 10
+  _cmd_shift_f='<dict><key>enabled</key><false/><key>value</key><dict>
+    <key>type</key><string>standard</string><key>parameters</key><array>
+    <integer>102</integer><integer>3</integer><integer>1179648</integer>
+    </array></dict></dict>'
+  defaults write com.apple.symbolichotkeys AppleSymbolicHotKeys \
+    -dict-add 157 "$_cmd_shift_f"
+  _fw=/System/Library/PrivateFrameworks/SystemAdministration.framework
+  "$_fw/Resources/activateSettings" -u
 else
   map-lang
   map-esc
