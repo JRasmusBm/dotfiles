@@ -36,8 +36,9 @@ filtered by it: `wls unstarted exp`; board its state; `wls unstarted
 | wd start` starts them, other wd subcommands skip them); `wt wc [filter] [--by repo,board,topic,linear]` only counts
 them, per status, then per repo, board section and topic; on a
 terminal, highlights (`slot`: holds a run-slot, pool or docker-slot
-slot; `queued`: waits for one) mark rows and wc's entries (`STALLED 3
-[queued 2]`), under a legend; `wls stalled queued` lists them. Topics
+slot; `queued`: waits for one; `waiting`: stopped on an open `wt w8`)
+mark rows and wc's entries (`IN PROGRESS 5 [waiting 2]`), under a
+legend; `wls ip waiting` lists them. Topics
 are `topic`'s (`topic` lists them; `mv`, `link` to a Linear project,
 label or parent); `wt settopic T` moves the pane's unit, another's
 via `wd wt settopic T -- REF`. How my tickets moved (started,

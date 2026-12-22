@@ -198,7 +198,7 @@ _check "highlight: wc marks the entries with such units, no own lines" \
       "  board  IN PROGRESS 1 \[slot 1, queued 1\]" \
     && _ls --wc dormant | grep -qx "  board  IN PROGRESS 1, SHIPPING 1" \
     && ! _ls --wc | grep -q "^slot\|^queued" \
-    && _ls --wc --tsv | grep -qx "idle	board	IN PROGRESS	1	1	1"'
+    && _ls --wc --tsv | grep -qx "idle	board	IN PROGRESS	1	1	1	0"'
 _check "filter: a highlight picks its units, narrowing an entry" \
   'test "$(_ls slot --tsv | cut -f2 | tr "\n" " ")" = "x-10 x-11 " \
     && test "$(_ls ip queued --tsv | cut -f2)" = x-11 \
@@ -217,6 +217,38 @@ _check "highlight: color and a legend on a tty only, never piped" \
     && ! _ls --wc --tsv | grep -q "$_esc" \
     && ! NO_COLOR=1 _tty --wc | grep -q "legend\\|$_esc"'
 rm -rf "$LOCAL_CONFIG/pool" "$LOCAL_CONFIG/docker-slot"
+# x-11 (idle) and x-12 (dormant, SHIPPING) on an open w8, x-10 mid-turn
+# with one, x-13 and x-14 past theirs (untold, told).
+_w8="$LOCAL_CONFIG/worktrees/r.waiting"
+{
+  printf 'x-11\tfix/x-11\t2099-01-01T15:40\tci\t1\t%s\n' "$_r"
+  printf 'x-12\tfix/x-12\t\t#6 merged\t1\t%s\tmerge:#6\n' "$_r"
+  printf 'x-10\tfix/x-10\t2099-01-01T15:40\tci\t1\t%s\n' "$_r"
+  printf 'x-13\tfix/x-13\t2000-01-01T00:00\tci\t1\t%s\n' "$_r"
+  printf 'x-14\tfix/x-14\t2000-01-01T00:00\tci\t1\t%s\t\ttold\n' "$_r"
+} > "$_w8"
+_check "waiting: marks a unit stopped on an open w8, with its deadline" \
+  '_ls x-11 | grep -q "  waiting:15:40  " \
+    && _ls x-12 | grep -q "  waiting:merge:#6  "'
+_check "waiting: the filter leaves out mid-turn and overdue ones" \
+  'test "$(_ls waiting --tsv | cut -f2 | tr "\n" " ")" = "x-11 x-12 " \
+    && test "$(_ls ip waiting --tsv | cut -f2)" = x-11'
+_check "waiting: wc counts it on the board section, which stays" \
+  '_ls --wc idle | grep -qx "  board  IN PROGRESS 1 \[waiting 1\]" \
+    && _ls --wc --tsv | grep -qx "idle	board	IN PROGRESS	1	0	0	1"'
+_check "waiting: in color with its legend on a tty" \
+  '_tty --wc | head -1 | grep -q "38;5;74mwaiting"'
+# x-10 mid-turn, its one tool call only waiting: parked.
+_psf="$(grep -l '"sessionId":"sx-10"' "$CLAUDE_CONFIG_DIR"/sessions/*)"
+sh -c 'sh -c "sleep 600; : shell-snapshots/" & wait' & _pk=$!
+mv "$_psf" "$CLAUDE_CONFIG_DIR/sessions/$_pk.json"
+sleep 1
+_check "waiting: not a parked unit, still mid-turn" \
+  '_ls x-10 | grep -q "kept: parked" \
+    && test "$(_ls waiting --tsv | cut -f2 | tr "\n" " ")" = "x-11 x-12 "'
+mv "$CLAUDE_CONFIG_DIR/sessions/$_pk.json" "$_psf"
+pkill -P "$(pgrep -P "$_pk")"; kill "$_pk" 2>/dev/null
+rm -f "$_w8"
 _check "wc: --by rejects an unknown dimension" \
   '! _ls --wc --by repo,nope >/dev/null'
 
@@ -287,10 +319,10 @@ _check "wc: --by picks the breakdowns" \
   'test "$(_ls --wc dormant --by=topic | grep -A1 "^dormant" | tr "\n" ";")" = \
     "dormant 2;  topic  Second with no 1, Ship it 1;"'
 _check "wc: --tsv is status dim value count" \
-  '_ls --wc --tsv | grep -qx "dormant	repo	r	2	0	0" \
-    && _ls --wc --tsv | grep -qx "dormant	board	IN PROGRESS	1	0	0" \
-    && _ls --wc --tsv | grep -qx "stale	topic	other	2	0	0" \
-    && _ls --wc --tsv | grep -qx "idle	why	no turn yet	1	0	0" \
+  '_ls --wc --tsv | grep -qx "dormant	repo	r	2	0	0	0" \
+    && _ls --wc --tsv | grep -qx "dormant	board	IN PROGRESS	1	0	0	0" \
+    && _ls --wc --tsv | grep -qx "stale	topic	other	2	0	0	0" \
+    && _ls --wc --tsv | grep -qx "idle	why	no turn yet	1	0	0	0" \
     && test "$(_ls --wc --tsv --by repo | wc -l)" -eq 5'
 
 _check "filter: board:value, any case, - or _ for space" \
@@ -624,7 +656,7 @@ _check "unstarted: filters by state, team, and -unstarted drops them" \
 _check "unstarted: wc counts them, per team and board" \
   '_ls --wc unstarted | grep -qx "unstarted 3  (RAS 2, EXP 1)" \
     && _ls --wc unstarted | grep -qx "  board  Backlog 2, Todo 1" \
-    && _ls --wc unstarted --tsv | grep -qx "unstarted	team	EXP	1	0	0"'
+    && _ls --wc unstarted --tsv | grep -qx "unstarted	team	EXP	1	0	0	0"'
 _ref="$(wt-ls --offline --refs unstarted todo)"
 _check "unstarted: wt ref skips one, naming wd start; --unstarted keeps it" \
   'test "$_ref" = wt1:linear/ras-7-do-the-thing \
