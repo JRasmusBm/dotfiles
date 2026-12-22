@@ -27,9 +27,9 @@ flag is given; nothing is started at boot (RAS-187).
         breakdowns. Board: the unit's board section, `none` with no
         row. Topic: the unit's topic, `other` when it has none.
         Linear: its ticket's state, `none` with no ticket.
-        --tsv: status dim value count slot queued (how many of count
-        carry each highlight), one row per nonzero count (unstarted:
-        dim team where the others have repo).
+        --tsv: status dim value count slot queued waiting (how many of
+        count carry each highlight), one row per nonzero count
+        (unstarted: dim team where the others have repo).
 
 Highlights mark a row (`slot:run,pool:stack 3d`) and wc's entries
 (`STALLED 3 [slot 1, queued 2]`), colored with a `# legend:` line on
@@ -37,11 +37,12 @@ top on a terminal only (not piped, --tsv or NO_COLOR); each is a
 FILTER to its units (`wls stalled queued`): slot, it holds a slot:
 run-slot's (busy, starting), a pool lease (its kind and age) or a
 docker-slot check-in; queued, it waits for one: run-slot's (queued,
-parked) or
-pool's queue (or behind its session's own heavy job). Pool entries
-its reap would drop (a dead pid, a lease idle past POOL_IDLE) don't
-count. Read from run-slot's state and the pool and
-docker-slot state files, by tmux session.
+parked) or pool's queue (or behind its session's own heavy job);
+waiting, its agent stopped on an open `wt w8` (`waiting:15:40`,
+`waiting:cr:#7 15:40`), not one past its deadline. Pool entries its
+reap would drop (a dead pid, a lease idle past POOL_IDLE) don't
+count. Read from run-slot's state, the pool and docker-slot state
+files and the boards' .waiting, by tmux session.
         Piped (no --tsv/--view): the counted refs, as `wt ls` piped.
         Drill into a count: `wt ls dormant board:SHIPPING` (FILTER)
   wt ls FILTER... --revive [--agents]   bring dormant units back:
@@ -120,9 +121,9 @@ yet); one with none shows nothing (--tsv `-`). The cache
 $LOCAL_CONFIG/wt-ls.linear is fetched with the unstarted one, the
 same way.
 
-FILTER: a status, a highlight (`slot`, `queued`), a repo, a Linear
-team prefix (`ras`, `exp`: its tickets), a session (glob), `all`, or `dim:value`
-for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
+FILTER: a status, a highlight (`slot`, `queued`, `waiting`), a repo, a
+Linear team prefix (`ras`, `exp`: its tickets), a session (glob), `all`,
+or `dim:value` for a wc breakdown: `board:SHIPPING` (`board:none`: no row),
 `topic:Threads`, `repo:dotfiles`, `head:<head>` (it and its
 children), `pr:merged` (open, closed, `none`: no PR, or a number:
 `pr:625`), `linear:done` (a state like a board: `linear:in-r`, `l:b`,
@@ -231,7 +232,7 @@ HOLDS = [("asked me", "asked me"), ("focused", "focused"),
          ("tell on its way", "tell"), ("wakeup", "timer"),
          ("cron", "timer"), ("keep list", "keep"), ("busy", "parked")]
 # Highlights, in this order on a tty: name → (SGR color, meaning, the
-# slot kinds a unit has it for). The legend, the row marks, wc's
+# kinds a unit has it for). The legend, the row marks, wc's
 # entries and the filters of the same name read it.
 HIGHLIGHTS = {
     "slot": ("36", "holds a slot (run-slot, pool, docker-slot)",
@@ -241,6 +242,9 @@ HIGHLIGHTS = {
                lambda u: (["run"] if {"queued", "parked"} & set(u["slot"])
                           else [])
                + u["waits"]),
+    "waiting": ("38;5;74", "stopped on an open wt w8",
+                lambda u: [] if u["status"] == "working"
+                or u["hold"] == "parked" else u["w8"]),
 }
 NOW = time.time()
 NOT_STALE = {"PROD REVIEW", "TO ANNOUNCE", "SHIPPING", "DEPLOYING"}
@@ -576,7 +580,7 @@ def unstarted(units, issues):
             "why": [] if a and a.get("isMe") else
             ["for " + a["name"] if a else "unassigned"],
             "saved": [], "agents": [], "closed": None, "main": False,
-            "touched": t, "slot": [], "holds": [], "waits": [], "hold": "-", "eta": "-", "moves": None,
+            "touched": t, "slot": [], "holds": [], "waits": [], "w8": [], "hold": "-", "eta": "-", "moves": None,
             "url": i.get("url") or "-", "linear": st.get("name") or "?",
             "title": i.get("title") or "",
             "age": ago(t) if t else "-"})
@@ -732,11 +736,21 @@ def hold(chats):
 
 
 def w8s():
-    """Sessions with an open `wt w8`, not one overdue and told
+    """{session: row} of the open `wt w8`s, not one overdue and told
     (wt-sync's 8th column)."""
-    return {r[0] for f in glob.glob(os.path.join(BOARDS, "*.waiting"))
+    return {r[0]: r for f in glob.glob(os.path.join(BOARDS, "*.waiting"))
             for r in rows(f)
             if len(r) > 2 and not (len(r) > 7 and r[7] == "told")}
+
+
+def wait_of(r):
+    """The `wt w8` row R as its highlight shows it, [event and
+    deadline]; [] with no row or once the deadline passed."""
+    if not r or r[2] and r[2] <= time.strftime(
+            "%Y-%m-%dT%H:%M", time.localtime(NOW)):
+        return []
+    ev = r[6] if len(r) > 6 else ""
+    return [f"{ev} {r[2][11:]}".strip() or "w8"]
 
 
 def moves(u, wake, w8):
@@ -861,7 +875,7 @@ def collect(offline, moving=True):
             "status": None, "up": sess in live_panes,
             "saved": saved.get(sess, []), "agents": agents.get(sess, []),
             "closed": closed.get(sess), "main": False, "touched": None,
-            "slot": [], "holds": [], "waits": [], "hold": "-", "eta": "-", "title": ""})
+            "slot": [], "holds": [], "waits": [], "w8": [], "hold": "-", "eta": "-", "title": ""})
 
     for root, repo, wts, bd, (hs, kids), pr, gone in info:
         etas = eta_m.labels(repo)
@@ -910,6 +924,8 @@ def collect(offline, moving=True):
         u["holds"], u["waits"] = held.get(s, []), waiting.get(s, [])
     holds = box.get("hold", {})
     wake, w8 = box.get("wake", {}), w8s()
+    for s, u in units.items():
+        u["w8"] = wait_of(w8.get(s))
     issues, states = linear_cache(offline)
     for u in list(units.values()):
         live = u["agents"]
