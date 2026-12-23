@@ -57,7 +57,7 @@ pycparser==3.12
 pyparsing==3.3.3
 python-dateutil==4.0.0
 pyyaml==6.0.2
-requests==2.32.3
+requests==2.33.0
 ruamel-yaml==0.18.17
 ruamel-yaml-clib==0.2.15
 scikit-learn==1.5.2
