@@ -14,8 +14,8 @@
 #                               unless renewed first (Stop hook)
 #   docker-slot docker ARGS     run docker as OWNER: check in, label
 #                               what `run`/`create` start (the shim)
-#   docker-slot hook            PreToolUse hook for Bash: any command
-#                               renews a checked-in agent's TTL
+#   docker-slot hook            PreToolUse hook for Bash: a docker
+#                               command checks the agent in or renews
 #   docker-slot reap            expire check-ins, stop dead owners'
 #                               containers, prune daily, quit Docker
 #                               after DOCKER_SLOT_GRACE idle (launchd)
@@ -29,10 +29,11 @@
 # agents and the scripts they run all check in. OWNER is the caller's
 # tmux session (a worktree slug), else the worktree in $PWD, else
 # `user`. Agents (CLAUDECODE=1) check in for DOCKER_SLOT_TTL (1800s),
-# renewed by every Bash call they make and cut to DOCKER_SLOT_LINGER
-# (900s) when their turn stops, unless `in --ttl` asked for longer;
-# others for DOCKER_SLOT_TTL_USER (8h). A check-in also ends when its
-# tmux session is gone.
+# renewed by every docker command (work that only talks to a container's
+# port doesn't: `in --ttl` for a long one) and cut to
+# DOCKER_SLOT_LINGER (900s) when their turn stops, unless `in --ttl`
+# asked for longer; others for DOCKER_SLOT_TTL_USER (8h). A check-in
+# also ends when its tmux session is gone.
 #
 # Containers `run`/`create` started are labelled docker-slot.owner;
 # `compose up` records its project; `exec`, `start` and `restart`
@@ -212,6 +213,15 @@ _start() {
   done
   _log start "owner=$_o secs=$(($(_now) - _t0))"
   echo "docker-slot: Docker up in $(($(_now) - _t0))s" >&2
+}
+
+# _renew OWNER UNTIL LEFT: renew without the lock or `docker info`, if
+# over LEFT secs remain and the socket answers.
+_renew() {
+  _u=''
+  test ! -f "$_dir/in/$1" || read -r _u < "$_dir/in/$1" || true
+  test -n "$_u" && test "$_u" -ge $(($(_now) + $3)) && _ping || return 1
+  test "$2" -le "$_u" || _put "$_dir/in/$1" "$2"
 }
 
 # _in OWNER UNTIL: renew, never shorten; log a new check-in.
@@ -528,13 +538,9 @@ _cmd_docker() {
     _csub="${_x%% *}" _cdir="${_x#* }"
   fi
   _t="$(_ttl)"
-  _u=''
-  test ! -f "$_dir/in/$_o" || read -r _u < "$_dir/in/$_o" || true
   _mark "$_o"
-  # Fast path: checked in for over half a TTL still and the socket
-  # answers: no lock, no `docker info`.
-  if test -z "$_u" || test "$_u" -lt $(($(_now) + _t / 2)) || ! _ping
-  then
+  if ! _renew "$_o" "$(($(_now) + _t))" $((_t / 2)); then
+    _u0="$_u"
     if _teardown "$@" && ! _up; then
       echo "docker-slot: Docker is down, nothing runs to stop" >&2
       exit 0
@@ -543,8 +549,8 @@ _cmd_docker() {
     _in "$_o" "$(($(_now) + _t))"
     if ! _start; then
       # Undo only this call's check-in.
-      if test -z "$_u"; then rm -f "$_dir/in/$_o"
-      else _put "$_dir/in/$_o" "$_u"; fi
+      if test -z "$_u0"; then rm -f "$_dir/in/$_o"
+      else _put "$_dir/in/$_o" "$_u0"; fi
       _unlock
       exit 1
     fi
@@ -606,15 +612,12 @@ _cmd_docker() {
   exec "$_docker" "$@"
 }
 
-# Claude Code PreToolUse (Bash): a checked-in agent is still working,
-# so renew it. A command that calls docker checks in and starts Docker
-# here, so it works in sessions started before the shim was on PATH
-# (no rewrite: another hook's updatedInput would race it).
+# Claude Code PreToolUse (Bash): a command that calls docker checks in
+# and starts Docker here, so it works in sessions started before the
+# shim was on PATH (no rewrite: another hook's updatedInput would race
+# it). Any other only shows that the agent still works.
 _cmd_hook() {
   _o="$(_owner)"
-  _f="$_dir/in/$_o"
-  _u=''
-  test ! -f "$_f" || read -r _u < "$_f" || true
   _n=$(($(_now) + _ttl_agent))
   # docker at a command start: after ; & | ( { ` newline or $(, past
   # VAR=x, sudo, exec, time and a path.
@@ -623,20 +626,14 @@ _cmd_hook() {
   if jq -e --arg re "$_re" '(.tool_input.command // "") | test($re)' \
     >/dev/null 2>&1; then
     test "$_o" = user || _mark "$_o" 1
-    # Checked in for over half a TTL still and Docker answers.
-    test -n "$_u" && test "$_u" -ge $((_n - _ttl_agent / 2)) && _ping \
-      && return 0
+    ! _renew "$_o" "$_n" $((_ttl_agent / 2)) || return 0
     _lock
     _in "$_o" "$_n"
     _start >/dev/null 2>&1 || true
     _unlock
-  else
-    # Renew the heartbeat on every call; an agent checked in before
-    # marks existed gets one here.
-    if test -n "$_u" || test -f "$_dir/agent/$_o"; then
-      test "$_o" = user || _mark "$_o" 1
-    fi
-    test -z "$_u" || test "$_n" -le "$_u" || _put "$_f" "$_n"
+  elif test -f "$_dir/in/$_o" || test -f "$_dir/agent/$_o"; then
+    # An agent checked in before marks existed gets one here.
+    test "$_o" = user || _mark "$_o" 1
   fi
 }
 
