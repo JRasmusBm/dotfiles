@@ -1,7 +1,7 @@
 #!/bin/sh
 #
 # tests/docker-slot.sh [SCRIPT] — scenarios for bin/docker-slot's
-# reap, prune, out, linger and shim against fake docker, tmux and
+# reap, prune, out, linger, hook and shim against fake docker, tmux and
 # pgrep. Nothing real is touched: LOCAL_CONFIG is a temp dir, the
 # fakes come first on PATH. macOS only (BSD date, like docker-slot).
 # SCRIPT defaults to this checkout's bin/docker-slot; pass another to
@@ -225,6 +225,30 @@ _is "linger: an agent's check-in cut to 15 min" "$(_left a)" 15
 echo tmux > "$_d/agent/a"
 "$_slot" linger a
 _is "linger: time asked for with --ttl stays" "$(_left a)" 25
+
+# hook, shim: a docker command renews a check-in, no other does.
+_hook() {
+  printf '{"tool_input":{"command":"%s"}}' "$1" \
+    | DOCKER_SLOT_OWNER=a "$_slot" hook 2>/dev/null
+}
+_given; _agent a; _in a 600
+_hook "git status"
+_is "hook: another command doesn't renew" "$(_left a)" 10
+_hook "docker-slot"
+_is "hook: nor does looking at docker-slot" "$(_left a)" 10
+_hook "docker ps"
+_is "hook: a docker command renews" "$(_left a)" 30
+rm "$_d/in/a"; _hook "docker ps"
+_is "hook: a docker command checks in" "$(_left a)" 30
+# The socket answers: the fast path.
+printf '#!/bin/sh\necho OK\n' > "$FAKE/bin/curl"
+_in a 1200; _hook "docker ps"
+_is "hook: renews with over half left too" "$(_left a)" 30
+_in a 1200; CLAUDECODE=1 DOCKER_SLOT_OWNER=a "$_slot" docker ps >/dev/null
+_is "shim: renews with over half left too" "$(_left a)" 30
+_in a 3000; _hook "docker ps"
+_is "hook: never shortens" "$(_left a)" 50
+printf '#!/bin/sh\nexit 1\n' > "$FAKE/bin/curl"
 
 # run -d --rm: --rm dropped, done by stop; a foreground one's stays.
 _ran() {
