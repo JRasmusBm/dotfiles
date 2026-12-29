@@ -30,21 +30,26 @@
 # tmux session (a worktree slug), else the worktree in $PWD, else
 # `user`. Agents (CLAUDECODE=1) check in for DOCKER_SLOT_TTL (1800s),
 # renewed by every Bash call they make and cut to DOCKER_SLOT_LINGER
-# (900s) when their turn stops; others for DOCKER_SLOT_TTL_USER (8h).
-# A check-in also ends when its tmux session is gone.
+# (900s) when their turn stops, unless `in --ttl` asked for longer;
+# others for DOCKER_SLOT_TTL_USER (8h). A check-in also ends when its
+# tmux session is gone.
 #
 # Containers `run`/`create` started are labelled docker-slot.owner;
-# `compose up` records its project. An agent's stay while its tmux
-# session lives, check-in or not (an idle agent's seeded test DB
-# survives its TTL), and keep Docker up meanwhile; anyone else's go
-# when the check-in expires. `out`, `wt rm` and the session ending
-# remove them with their volumes. One with no
-# known owner (Docker Desktop UI, devcontainers) keeps Docker up for
-# DOCKER_SLOT_TTL_USER after it started, then is stopped. Containers
-# from before labels are matched to a session by name (exp721-test-db
-# → exp-721*). With no tmux running (a crash tmux-revive undoes), no
-# session counts as gone: nothing is removed, and Docker quits once
-# nobody is checked in.
+# `compose up` records its project; `exec`, `start` and `restart`
+# record a user of the container (one test DB, many worktrees). Only
+# check-ins keep containers, and Docker, up. When an agent's expires
+# its containers stop, data kept while its tmux session lives (an idle
+# agent's seeded test DB survives; `docker start` brings it back). So
+# `run -d --rm` runs without --rm, and `docker stop` removes it
+# instead. Anyone else's are removed. `out`, `wt rm` and the session
+# ending remove them with their volumes. A shared one runs while any
+# of its owner and users is checked in, and is removed once all are
+# gone. One with no known owner (Docker Desktop UI, devcontainers)
+# keeps Docker up for DOCKER_SLOT_TTL_USER after it started, then is
+# stopped; so is one from before labels, sooner if the session its
+# name points to (exp721-test-db → exp-721*) is gone. With no tmux
+# running (a crash tmux-revive undoes), no session counts as gone:
+# nothing is removed, and Docker quits once nobody is checked in.
 
 set -e
 
@@ -57,10 +62,11 @@ _keep_days="${DOCKER_SLOT_KEEP_DAYS:-7}"
 _cache_days="${DOCKER_SLOT_CACHE_DAYS:-3}"
 _raw="$HOME/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
 _label='docker-slot.owner'
+_label_rm='docker-slot.rm'
 _tab="$(printf '\t')"
 _sep='|' # not whitespace: IFS keeps its empty fields
 mkdir -p "$_dir/in" "$_dir/compose" "$_dir/up" "$_dir/seen" \
-  "$_dir/agent" "$_dir/tmux"
+  "$_dir/agent" "$_dir/tmux" "$_dir/use" "$_dir/ask"
 
 _now() { date +%s; }
 
@@ -121,7 +127,7 @@ _ttl() {
 # doesn't answer, 2 when no tmux process runs at all (a crash, which
 # tmux-revive undoes, looks the same as the last session closing).
 _sessions() {
-  if _sl="$(tmux list-sessions -F '#S' 2>/dev/null)"; then
+  if _sl="$(timeout 5 tmux list-sessions -F '#S' 2>/dev/null)"; then
     echo "${_sl:--}"
     return 0
   fi
@@ -223,8 +229,8 @@ _in() {
   rm -f "$_dir/idle"
 }
 
-# An agent's containers outlive its check-in; `user` is never alive-
-# checked, so it never gets the mark. tmux/OWNER: last seen in its
+# An agent's containers outlive its check-in, stopped; `user` is never
+# alive-checked, so it never gets the mark. tmux/OWNER: last seen in its
 # own tmux session, so it is gone with it; outside tmux, its check-in
 # decides. An owner named from another session's pane is left as is.
 # (A 2nd arg: called from the hook, which only agents run.)
@@ -242,16 +248,17 @@ _mark() {
 
 _cmd_in() {
   _o="$(_owner)"
-  _t="$(_ttl)"
+  _t="$(_ttl)" _a=''
   while test $# -gt 0; do
     case "$1" in
-      --ttl) _t="$2"; shift ;;
+      --ttl) _t="$2" _a=1; shift ;;
       *) _o="$1" ;;
     esac
     shift
   done
   _lock
   _in "$_o" "$(($(_now) + _t))"
+  test -z "$_a" || _put "$_dir/ask/$_o" "$(($(_now) + _t))"
   _start
   _unlock
 }
@@ -270,38 +277,121 @@ _dirkey() {
   printf '%s' "$1" | tr '/' '%'
 }
 
-# Owner of a container row: label, then who ran compose in its
-# project dir, then the worktree that dir is in. Empty: unknown.
+# Owner of a container row: of its creators (label, else who ran
+# compose in its project dir, else the worktree that dir is in) and
+# its users, the one `_cowner` picks. Empty: creator unknown.
 _row_owner() {
-  if test -n "$2"; then echo "$2"; return; fi
-  if test -n "$5" && test -f "$_dir/compose/$(_dirkey "$5")"; then
-    _cowner "$_dir/compose/$(_dirkey "$5")" "${6:-}"
-    return
-  fi
-  _wt_sess "$5" || true
+  _rc="$2"
+  test -n "$_rc" || test -z "$5" \
+    || _rc="$(cat "$_dir/compose/$(_dirkey "$5")" 2>/dev/null \
+      || _wt_sess "$5" || true)"
+  test -n "$_rc" || return 0
+  { echo "$_rc"; cat "$_dir/use/$3" 2>/dev/null || true; } \
+    | _cowner "${6:-}"
 }
 
-# A compose record lists everyone who ran `up` there, one per line;
-# its containers are the first live one's, other than SKIP. None: SKIP
-# if listed (so SKIP's removal takes them), else the first.
+# From owners on stdin, one per line: the first checked in, else the
+# first live one, other than SKIP. None: SKIP if listed (so SKIP's
+# removal takes the container), else the first.
 _cowner() {
   _c1='' _cs='' _cl=''
   while read -r _co; do
     test -n "$_co" || continue
     test -n "$_c1" || _c1="$_co"
-    if test "$_co" = "${2:-}"; then _cs="$_co"; continue; fi
+    if test "$_co" = "${1:-}"; then _cs="$_co"; continue; fi
     _alive "$_co" || continue
-    # One that holds them (checked in, or an agent) beats a live one
-    # that doesn't, so the reap never stops them for the latter.
-    if test -f "$_dir/in/$_co" || test -f "$_dir/agent/$_co"; then
-      echo "$_co"; return
-    fi
+    if test -f "$_dir/in/$_co"; then echo "$_co"; return; fi
+    # `user` has no session to live on in once its check-in is over.
+    test "$_co" != user || continue
     test -n "$_cl" || _cl="$_co"
-  done < "$1"
+  done
   echo "${_cl:-${_cs:-$_c1}}"
 }
 
-# Add OWNER to compose record FILE (once), or drop it (-d).
+# Is a user of container NAME checked in?
+_held() {
+  test -f "$_dir/use/$1" || return 1
+  while read -r _hu; do
+    test -z "$_hu" || test ! -f "$_dir/in/$_hu" || return 0
+  done < "$_dir/use/$1"
+  return 1
+}
+
+# Does this `run` or `exec` flag take the next argument as its value?
+_takes() {
+  case "$1" in
+    *=*|--detach|--interactive|--tty|--privileged|--rm|--init|--help\
+      |--publish-all|--read-only|--no-healthcheck|--oom-kill-disable\
+      |--sig-proxy|--quiet|--disable-content-trust|--use-api-socket)
+      return 1 ;;
+    --*) return 0 ;;
+  esac
+  # -itu root: one letter left after the booleans; more is its value.
+  _tk="$(printf '%s' "${1#-}" | sed 's/^[ditPq]*//')"
+  test "${#_tk}" = 1
+}
+
+# Containers that exec, start, restart, stop or kill ARGS name.
+_targets() {
+  _tv="$1"
+  shift
+  while test $# -gt 0; do
+    case "$1" in
+      -*)
+        case "$_tv $1" in
+          exec*) ! _takes "$1" || test $# = 1 || shift ;;
+          start\ --detach-keys|start\ --checkpoint*[!=]\
+            |*' -t'|*' --time'|*' --timeout'|*' -s'|*' --signal')
+            test $# = 1 || shift ;;
+        esac ;;
+      *)
+        echo "$1"
+        test "$_tv" != exec || return 0 ;;
+    esac
+    shift
+  done
+}
+
+# `run` ARGS → the position of --rm, if detached; else nothing.
+_rm_at() {
+  _rn=0 _ra='' _rd=''
+  while test $# -gt 0; do
+    _rn=$((_rn + 1))
+    case "$1" in
+      --rm) _ra="$_rn" ;;
+      --detach) _rd=1 ;;
+      --*) ;;
+      -*) case "${1%%[!-ditPq]*}" in *d*) _rd=1 ;; esac ;;
+      *) break ;;
+    esac
+    if _takes "$1"; then
+      test $# -gt 1 || break
+      shift
+      _rn=$((_rn + 1))
+    fi
+    shift
+  done
+  test -z "$_rd" || echo "$_ra"
+}
+
+# _use OWNER VERB ARGS: record OWNER as a user of the containers.
+_use() {
+  _uo="$1"
+  shift
+  for _uc in $(_targets "$@"); do
+    ! grep -qxF "$_uo" "$_dir/use/$_uc" 2>/dev/null || continue
+    # By its name, also when given an id.
+    _un="$(_d container inspect -f '{{.Name}}' "$_uc" 2>/dev/null || true)"
+    _un="${_un#/}"
+    test -n "$_un" || continue
+    ! grep -qxF "$_uo" "$_dir/use/$_un" 2>/dev/null || continue
+    _lock
+    _crec "$_dir/use/$_un" "$_uo"
+    _unlock
+  done
+}
+
+# Add OWNER to compose or use record FILE (once), or drop it (-d).
 _crec() {
   if test "$1" = -d; then
     _cl="$(grep -vxF "$3" "$2" || true)"
@@ -313,8 +403,9 @@ $2"
   fi
 }
 
-# Remove OWNER's containers (labelled or its compose projects) with
-# their anonymous volumes. Docker down: the reaper does it later.
+# Remove OWNER's containers (labelled or its compose projects) that
+# nobody else still uses, with their anonymous volumes. Docker down:
+# the reaper does it later.
 _remove_owned() {
   if _up; then
     _ps -a | while IFS="$_sep" read -r _i _l _n _p _w _s _im; do
@@ -326,7 +417,7 @@ _remove_owned() {
     done
   fi
   # Even with Docker down: a stale entry would claim the dir later.
-  for _f in "$_dir"/compose/*; do
+  for _f in "$_dir"/compose/* "$_dir"/use/*; do
     test ! -f "$_f" || _crec -d "$_f" "$1"
   done
 }
@@ -337,13 +428,12 @@ _out() {
     rm -f "$_dir/in/$1"
     _log out "owner=$1 why=$2"
   fi
-  rm -f "$_dir/agent/$1" "$_dir/tmux/$1"
+  rm -f "$_dir/agent/$1" "$_dir/tmux/$1" "$_dir/ask/$1"
   _remove_owned "$1"
 }
 
-# _expire OWNER: the check-in ran out. An agent's containers stay
-# while its session lives (the reap keeps them, and Docker, up);
-# anyone else's go now.
+# _expire OWNER: the check-in ran out. The reap stops an agent's
+# containers, data kept while its session lives; anyone else's go now.
 _expire() {
   if test -f "$_dir/agent/$1"; then
     rm -f "$_dir/in/$1"
@@ -355,18 +445,24 @@ _expire() {
 
 _cmd_out() {
   _o="${1:-$(_owner)}"
+  _sess="$(_sessions)" || _sess=''
   _lock
   _out "$_o" "${2:-out}"
   _unlock
 }
 
 # Only an agent's own check-in: a human's 8h one (or `user`'s, shared
-# with any agent outside tmux and a worktree) isn't the agent's to cut.
+# with any agent outside tmux and a worktree) isn't the agent's to cut,
+# nor is the time asked for with `in --ttl`.
 _cmd_linger() {
   _o="${1:-$(_owner)}"
   test -f "$_dir/in/$_o" && test -f "$_dir/agent/$_o" || return 0
+  _u=$(($(_now) + _linger))
+  _a=''
+  test ! -f "$_dir/ask/$_o" || read -r _a < "$_dir/ask/$_o" || true
+  test "${_a:-0}" -le "$_u" || _u="$_a"
   _lock
-  test ! -f "$_dir/in/$_o" || _put "$_dir/in/$_o" "$(($(_now) + _linger))"
+  test ! -f "$_dir/in/$_o" || _put "$_dir/in/$_o" "$_u"
   _unlock
 }
 
@@ -418,7 +514,8 @@ _teardown() {
   return 1
 }
 
-# The shim: check in, label new containers, record compose projects.
+# The shim: check in, label new containers, record compose projects
+# and the users of a container.
 _cmd_docker() {
   case "${1:-}" in
     ''|desktop|context|help|version|login|logout|-v|--version|-h|--help)
@@ -453,26 +550,57 @@ _cmd_docker() {
     fi
     _unlock
   fi
+  case "$1 ${2:-}" in
+    'container run'|'container create'|'container exec'\
+      |'container start'|'container restart'|'container stop'\
+      |'container kill') shift ;;
+  esac
   case "$1" in
-    run|create) _v="$1"; shift; set -- "$_v" --label "$_label=$_o" "$@" ;;
-    container)
-      case "${2:-}" in
-        run|create) _v="$2"; shift 2
-          set -- container "$_v" --label "$_label=$_o" "$@" ;;
-      esac ;;
+    create) shift; set -- create --label "$_label=$_o" "$@" ;;
+    run)
+      shift
+      _at="$(_rm_at "$@")"
+      if test -n "$_at"; then
+        _k=0
+        for _x in "$@"; do
+          shift
+          _k=$((_k + 1))
+          test "$_k" = "$_at" || set -- "$@" "$_x"
+        done
+        set -- --label "$_label_rm=1" "$@"
+      fi
+      set -- run --label "$_label=$_o" "$@" ;;
+    exec|start|restart) _use "$_o" "$@" ;;
+    stop|kill)
+      _r=0
+      "$_docker" "$@" || _r=$?
+      # What --rm would have done.
+      for _x in $(_targets "$@"); do
+        test "$(_d container inspect -f \
+          "{{index .Config.Labels \"$_label_rm\"}}" "$_x" 2>/dev/null \
+          || true)" = 1 || continue
+        ! timeout 10 "$_docker" wait "$_x" >/dev/null 2>&1 \
+          || _d rm -v "$_x" >/dev/null 2>&1 || true
+      done
+      exit "$_r" ;;
     compose)
       # Recorded before it starts, so a reap mid-`up` already knows
-      # the owner.
+      # the owner. exec and restart only join a known project: they
+      # don't make one theirs to remove.
+      _f="$_dir/compose/$(_dirkey "$_cdir")"
       case "$_csub" in
-        up|run|create|start)
-          _lock
-          _crec "$_dir/compose/$(_dirkey "$_cdir")" "$_o"
-          _unlock ;;
-      esac ;;
+        up|run|create|start) _x=1 ;;
+        exec|restart) _x=''; test ! -f "$_f" || _x=1 ;;
+        *) _x='' ;;
+      esac
+      if test -n "$_x" && ! grep -qxF "$_o" "$_f" 2>/dev/null; then
+        _lock
+        _crec "$_f" "$_o"
+        _unlock
+      fi ;;
   esac
   case "$1 ${2:-}" in
-    run*|create*|pull*|build*|compose*|'container run'|'container create'\
-      |'image pull'|'image build')
+    run*|create*|pull*|build*|compose*|'image pull'|'image build')
       printf '%s\t%s\t%s\n' "$(date +%F)" "$_o" "$*" >> "$_dir/uses" ;;
   esac
   exec "$_docker" "$@"
@@ -650,43 +778,57 @@ _cmd_prune() {
   _d volume prune -f >/dev/null 2>&1 || true
   _d builder prune -f --filter "until=$((_cache_days * 24))h" \
     >/dev/null 2>&1 || true
-  _d network prune -f >/dev/null 2>&1 || true
+  # Not `network prune`: it takes a stopped container's network, and
+  # that container then never starts again.
+  _inuse="$(_d ps -a --no-trunc --format '{{.Networks}}' | tr ',' '\n')"
+  _d network ls --filter type=custom --format '{{.Name}}' 2>/dev/null \
+    | grep -vxF "$_inuse" | while read -r _n; do
+      _d network rm "$_n" >/dev/null 2>&1 || true
+    done
   find "$_dir/seen" -type f -mtime +"$_keep_days" -delete 2>/dev/null \
     || true
   _now > "$_dir/last-prune"
   _log prune "before: ${_df0}raw_mb=$_raw0 after: $(_df)raw_mb=$(_raw_mb)"
 }
 
+# Is OWNER gone for good? `user`, always alive, is without a check-in.
+_gone() {
+  if test "$1" = user && test -n "$_sess"; then
+    test ! -f "$_dir/in/user"
+  else
+    ! _alive "$1"
+  fi
+}
+
 # Container rows (-a) → "busy NAME" or "stop NAME [OWNER]" (with an
-# OWNER: remove with its volumes). Running: keep an owner's while it
-# is checked in, or while an agent's session lives; stop the rest.
+# OWNER: remove with its volumes). Running: keep it while its owner
+# or a user is checked in; else stop it, or remove a gone owner's.
 # Stopped: remove a gone owner's.
 _classify() {
   while IFS="$_sep" read -r _i _l _n _p _w _s _im; do
     test -n "$_i" || continue
     _ow="$(_row_owner "$_i" "$_l" "$_n" "$_p" "$_w")"
     if test "$_s" != running; then
-      test -z "$_ow" || _alive "$_ow" || echo "stop $_n $_ow"
+      test -z "$_ow" || ! _gone "$_ow" || echo "stop $_n $_ow"
       continue
     fi
-    if test -n "$_ow"; then
+    if _held "$_n"; then echo "busy $_n"
+    elif test -n "$_ow"; then
       if test -f "$_dir/in/$_ow"; then echo "busy $_n"
-      elif ! _alive "$_ow"; then echo "stop $_n $_ow"
-      elif test -f "$_dir/agent/$_ow"; then echo "busy $_n"
+      elif _gone "$_ow"; then echo "stop $_n $_ow"
+      # tmux doesn't answer: can't tell, keep.
+      elif test -z "$_sess"; then echo "busy $_n"
       # Pre-label compose in a live worktree: whose, unknown.
       elif test -z "$_l" && ! test -f "$_dir/compose/$(_dirkey "$_w")"
-      then echo "busy $_n"
-      else echo "stop $_n $_ow"
+      then _unknown "$_i" "$_n"
+      else echo "stop $_n"
       fi
-      continue
+    else
+      _r=0
+      _name_alive "$_n" || _r=$?
+      if test "$_r" = 1; then echo "stop $_n"
+      else _unknown "$_i" "$_n"; fi
     fi
-    _r=0
-    _name_alive "$_n" || _r=$?
-    case "$_r" in
-      0) echo "busy $_n" ;;
-      1) echo "stop $_n" ;;
-      *) _unknown "$_i" "$_n" ;;
-    esac
   done
 }
 
@@ -735,8 +877,8 @@ _cmd_reap() {
   # only a check-in keeps Docker up. Quitting stops them, data kept.
   _rows=''
   test "$_st" = 2 || _rows="$(printf '%s\n' "$_all" | _classify)"
-  # Ours (labelled or compose we saw) go with their volumes; one
-  # matched by name only is stopped, its data kept for the prune.
+  # A gone owner's go with their volumes; one whose owner is live
+  # without a check-in, or unknown, is stopped, its data kept.
   printf '%s\n' "$_rows" | while read -r _a _n _ow; do
     test "$_a" = stop || continue
     if test -n "$_ow"; then
@@ -744,7 +886,7 @@ _cmd_reap() {
         _log rm "owner=$_ow container=$_n why=owner-out"
       fi
     elif _d stop "$_n" >/dev/null 2>&1; then
-      _log stop "container=$_n why=no-live-owner"
+      _log stop "container=$_n why=no-check-in"
     fi
   done
   # Records of gone owners.
@@ -752,7 +894,7 @@ _cmd_reap() {
     for _f in "$_dir"/agent/* "$_dir"/tmux/*; do
       test ! -f "$_f" || _alive "${_f##*/}" || rm -f "$_f"
     done
-    for _f in "$_dir"/compose/*; do
+    for _f in "$_dir"/compose/* "$_dir"/use/*; do
       test -f "$_f" || continue
       for _ow in $(cat "$_f"); do
         _alive "$_ow" || _crec -d "$_f" "$_ow"
@@ -819,7 +961,6 @@ _cmd_ls() {
         _r=0
         _name_alive "$_n" || _r=$?
         case "$_r" in
-          0) _ow='(by name, live session)' ;;
           1) _ow='(by name, session gone)' ;;
           *) _ow='(unknown owner, kept 8h from start)' ;;
         esac
