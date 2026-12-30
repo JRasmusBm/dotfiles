@@ -35,8 +35,8 @@ zo	zoom.us
 ?	leader:edit
 
 # dictation language
-/en	dictate:en
-/sv	dictate:sv
+dle	dictate:en
+dls	dictate:sv
 
 # System Settings
 ,ac	x-apple.systempreferences:com.apple.Accessibility-Settings.extension
