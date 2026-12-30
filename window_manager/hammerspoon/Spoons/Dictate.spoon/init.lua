@@ -1,11 +1,12 @@
--- Cmd+Shift+D starts recording; Esc submits (transcribes and pastes);
--- Cmd+Shift+D again aborts. Transcription runs locally with whisper.cpp,
--- its VAD drops silence, so a recording with no speech aborts too.
+-- Cmd+Shift+D starts recording in English, Cmd+Shift+S in Swedish; Esc
+-- submits (transcribes and pastes); either key again aborts.
+-- Transcription runs locally with whisper.cpp, its VAD drops silence, so
+-- a recording with no speech aborts too.
 -- While recording, ffmpeg also cuts CHUNK_SECONDS chunks; the newest
--- finished chunk is transcribed with PREVIEW_MODEL into a live preview
--- panel, and chunks it fell behind on show as "…". The pasted text
--- comes from one MODEL pass over the whole recording: chunk cuts split
--- words.
+-- finished chunk is transcribed with the language's preview model into a
+-- live preview panel, and chunks it fell behind on show as "…". The
+-- pasted text comes from one MODEL pass over the whole recording: chunk
+-- cuts split words.
 -- Voice: wakeword/listen.py (openWakeWord, local) runs while unmuted.
 -- Saying "Skalman" acts like Cmd+Shift+D, "Kör hårt" like Esc (its
 -- audio is cut off before transcribing), "Avbryt" aborts.
@@ -19,12 +20,15 @@ local FFMPEG = "/opt/homebrew/bin/ffmpeg"
 local WHISPER = "/opt/homebrew/bin/whisper-cli"
 local MODELS = os.getenv("HOME") .. "/.local/share/whisper/"
 local MODEL = MODELS .. "ggml-large-v3-turbo-q5_0.bin"
-local PREVIEW_MODEL = MODELS .. "ggml-small.en-q5_1.bin"
+local LANGUAGES = {
+  en = { label = "EN", preview = MODELS .. "ggml-small.en-q5_1.bin" },
+  sv = { label = "SV", preview = MODELS .. "ggml-small-q5_1.bin" },
+}
 local VAD_MODEL = MODELS .. "ggml-silero-v5.1.2.bin"
 local DIR = (os.getenv("TMPDIR") or "/tmp/") .. "dictation/"
 local WAV = DIR .. "full.wav"
 local CUT_WAV = DIR .. "cut.wav"
--- A chunk takes ~0.6s on PREVIEW_MODEL (~1.2s on MODEL), so 2s chunks
+-- A chunk takes ~0.6s on a preview model (~1.2s on MODEL), so 2s chunks
 -- keep up even under load. Don't shrink Whisper's audio window (-ac)
 -- to speed it up: chunks then repeat and garble.
 local CHUNK_SECONDS = 2
@@ -124,11 +128,16 @@ local function trim(s)
   return ((s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+-- The last n bytes, never starting inside a UTF-8 character.
+local function tail(s, n)
+  return (s:sub(-n):gsub("^[\128-\191]+", ""))
+end
+
 -- Greedy decoding (-bs 1 -bo 1): beam search costs ~0.5s per call.
-local function whisper(model, file, prompt, callback)
+local function whisper(model, language, file, prompt, callback)
   local args = {
     "-m", model, "--vad", "-vm", VAD_MODEL, "-bs", "1", "-bo", "1",
-    "-l", "en", "-nt", "-np", "-f", file,
+    "-l", language, "-nt", "-np", "-f", file,
   }
   if prompt ~= "" then
     hs.fnutils.concat(args, { "--prompt", prompt })
@@ -176,7 +185,7 @@ local function showPanel(status, text)
     panel:show()
   end
   if #text > PREVIEW_CHARS then
-    text = "…" .. text:sub(-PREVIEW_CHARS)
+    text = "…" .. tail(text, PREVIEW_CHARS)
   end
   panel[2].text = status
   panel[3].text = text
@@ -193,9 +202,13 @@ end
 
 -- state: nil (idle), "recording" or "transcribing"
 local state, recorder, finalTask, chunkTask, poller
-local preview, nextChunk, voiceSubmit
+local preview, nextChunk, voiceSubmit, language
 local escape
-local RECORDING = "🎙 Recording…  Esc submits, ⌘⇧D aborts"
+
+local function showRecording()
+  showPanel(string.format("🎙 %s  Recording…  Esc submits, ⌘⇧D aborts",
+    LANGUAGES[language].label), preview)
+end
 
 local function chunkPath(i)
   return string.format("%sc%04d.wav", DIR, i)
@@ -249,26 +262,27 @@ local function pollChunks()
   end
   if newest > nextChunk then
     preview = trim(preview .. " …")
-    showPanel(RECORDING, preview)
+    showRecording()
   end
   local file = chunkPath(newest)
   nextChunk = newest + 1
-  local prompt = preview:gsub(" ?…", ""):sub(-200)
-  chunkTask = whisper(PREVIEW_MODEL, file, prompt, function(code, text)
-    chunkTask = nil
-    if state ~= "recording" then
-      return
-    end
-    if code == 0 and text ~= "" then
-      preview = trim(preview .. " " .. text)
-      showPanel(RECORDING, preview)
-    end
-    pollChunks()
-  end)
+  local prompt = tail(preview:gsub(" ?…", ""), 200)
+  chunkTask = whisper(LANGUAGES[language].preview, language, file, prompt,
+    function(code, text)
+      chunkTask = nil
+      if state ~= "recording" then
+        return
+      end
+      if code == 0 and text ~= "" then
+        preview = trim(preview .. " " .. text)
+        showRecording()
+      end
+      pollChunks()
+    end)
 end
 
 local function transcribe(file)
-  finalTask = whisper(MODEL, file, "", function(code, text)
+  finalTask = whisper(MODEL, language, file, "", function(code, text)
     if state ~= "transcribing" then
       return
     end
@@ -323,8 +337,9 @@ local function submit()
   end
 end
 
-local function start()
+local function start(lang)
   clearDir()
+  language = lang
   preview, nextChunk = "", 0
   local fmt = { "-ac", "1", "-ar", "16000" }
   local args = {
@@ -351,7 +366,7 @@ local function start()
   hs.sound.getByName("Tink"):play()
   escape:enable()
   poller = hs.timer.doEvery(POLL_SECONDS, pollChunks)
-  showPanel(RECORDING, "")
+  showRecording()
 end
 
 local function abort()
@@ -368,20 +383,22 @@ end
 
 escape = hs.hotkey.new({}, "escape", stopRecording)
 
-hs.hotkey.bind({ "cmd", "shift" }, "d", function()
-  if state then
-    abort()
-  else
-    start()
-  end
-end)
+for key, lang in pairs({ d = "en", s = "sv" }) do
+  hs.hotkey.bind({ "cmd", "shift" }, key, function()
+    if state then
+      abort()
+    else
+      start(lang)
+    end
+  end)
+end
 
 -- Each returns whether it acted: a phrase only counts in its state.
 function M.start()
   if state then
     return false
   end
-  start()
+  start("en")
   return true
 end
 
