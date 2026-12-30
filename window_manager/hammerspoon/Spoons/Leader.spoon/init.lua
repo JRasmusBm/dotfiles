@@ -7,6 +7,7 @@
 --   leader:record-app      search the apps, save new keys for one
 --   leader:record-setting  the same for the panes in settings.tsv
 --   leader:edit            keys.tsv in nvim
+--   dictate:en, dictate:sv  dictate in English or Swedish from now on
 local M = {}
 
 local Tree = dofile(hs.spoons.resourcePath "tree.lua")
@@ -153,6 +154,12 @@ local actions = {
   end,
   ["leader:record-setting"] = function()
     search("New keys for setting", settingRows(), record)
+  end,
+  ["dictate:en"] = function()
+    spoon.Dictate.setLanguage "en"
+  end,
+  ["dictate:sv"] = function()
+    spoon.Dictate.setLanguage "sv"
   end,
   ["leader:edit"] = function()
     hs.task.new("/usr/bin/open", nil, { "-na", "Alacritty", "--args",

@@ -1,7 +1,7 @@
 #!/bin/sh
 #
-# Dictate.spoon: each key records in its own language, for the preview
-# and the pasted text, and a long preview never splits an å, ä or ö.
+# Dictate.spoon: it records in the language last set, English at first, for
+# the preview and the pasted text, and a long preview never splits an å, ä or ö.
 
 set -eu
 cd "$(dirname "$0")/../window_manager/hammerspoon/Spoons/Dictate.spoon"
@@ -10,6 +10,8 @@ luajit - <<'LUA'
 local noop = function() end
 local any = setmetatable({}, { __index = function() return noop end })
 local keys, tasks, files, poll, panel, pasted = {}, {}, {}, nil, nil, nil
+local settings = {}
+spoon = { Hud = { show = noop } }
 
 hs = {
   hotkey = {
@@ -45,8 +47,12 @@ hs = {
   alert = { show = noop },
   application = { get = noop },
   execute = noop,
+  settings = {
+    get = function(key) return settings[key] end,
+    set = function(key, value) settings[key] = value end,
+  },
 }
-dofile "init.lua"
+local Dictate = dofile "init.lua"
 
 local function flag(task, name)
   for i, v in ipairs(task.args) do
@@ -57,9 +63,10 @@ local function is(got, want)
   assert(got == want, ("got %s, want %s"):format(tostring(got), tostring(want)))
 end
 
-local function dictate(key, lang, label, model)
+local function dictate(lang, label, model)
   tasks, files = {}, { ["c0001.wav"] = true }
-  keys["cmd+shift+" .. key]()
+  keys["cmd+shift+d"]()
+  Dictate.setLanguage(lang == "en" and "sv" or "en")
   assert(panel[2].text:find(label, 1, true), panel[2].text)
   poll()
   is(flag(tasks[2], "-l"), lang)
@@ -81,7 +88,9 @@ local function dictate(key, lang, label, model)
   is(pasted, "Hej på dig")
 end
 
-dictate("s", "sv", " SV ", "ggml-small-q5_1.bin")
-dictate("d", "en", " EN ", "ggml-small.en-q5_1.bin")
+dictate("en", " EN ", "ggml-small.en-q5_1.bin")
+is(keys["cmd+shift+s"], nil)
+Dictate = dofile "init.lua"
+dictate("sv", " SV ", "ggml-small-q5_1.bin")
 print "ok"
 LUA

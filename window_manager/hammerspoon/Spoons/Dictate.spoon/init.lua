@@ -1,5 +1,6 @@
--- Cmd+Shift+D starts recording in English, Cmd+Shift+S in Swedish; Esc
--- submits (transcribes and pastes); either key again aborts.
+-- Cmd+Shift+D starts recording; Esc submits (transcribes and pastes);
+-- Cmd+Shift+D again aborts. M.setLanguage picks the spoken language, kept
+-- across reloads; Leader's keys.tsv has a key for each.
 -- Transcription runs locally with whisper.cpp, its VAD drops silence, so
 -- a recording with no speech aborts too.
 -- While recording, ffmpeg also cuts CHUNK_SECONDS chunks; the newest
@@ -21,9 +22,18 @@ local WHISPER = "/opt/homebrew/bin/whisper-cli"
 local MODELS = os.getenv("HOME") .. "/.local/share/whisper/"
 local MODEL = MODELS .. "ggml-large-v3-turbo-q5_0.bin"
 local LANGUAGES = {
-  en = { label = "EN", preview = MODELS .. "ggml-small.en-q5_1.bin" },
-  sv = { label = "SV", preview = MODELS .. "ggml-small-q5_1.bin" },
+  en = {
+    name = "English",
+    label = "EN",
+    preview = MODELS .. "ggml-small.en-q5_1.bin",
+  },
+  sv = {
+    name = "Swedish",
+    label = "SV",
+    preview = MODELS .. "ggml-small-q5_1.bin",
+  },
 }
+local LANGUAGE_KEY = "dictate.language"
 local VAD_MODEL = MODELS .. "ggml-silero-v5.1.2.bin"
 local DIR = (os.getenv("TMPDIR") or "/tmp/") .. "dictation/"
 local WAV = DIR .. "full.wav"
@@ -337,9 +347,9 @@ local function submit()
   end
 end
 
-local function start(lang)
+local function start()
   clearDir()
-  language = lang
+  language = hs.settings.get(LANGUAGE_KEY) or "en"
   preview, nextChunk = "", 0
   local fmt = { "-ac", "1", "-ar", "16000" }
   local args = {
@@ -383,14 +393,18 @@ end
 
 escape = hs.hotkey.new({}, "escape", stopRecording)
 
-for key, lang in pairs({ d = "en", s = "sv" }) do
-  hs.hotkey.bind({ "cmd", "shift" }, key, function()
-    if state then
-      abort()
-    else
-      start(lang)
-    end
-  end)
+hs.hotkey.bind({ "cmd", "shift" }, "d", function()
+  if state then
+    abort()
+  else
+    start()
+  end
+end)
+
+-- A recording under way keeps the language it started in.
+function M.setLanguage(lang)
+  hs.settings.set(LANGUAGE_KEY, lang)
+  spoon.Hud.show { nil, "Dictation: " .. LANGUAGES[lang].name }
 end
 
 -- Each returns whether it acted: a phrase only counts in its state.
@@ -398,7 +412,7 @@ function M.start()
   if state then
     return false
   end
-  start("en")
+  start()
   return true
 end
 

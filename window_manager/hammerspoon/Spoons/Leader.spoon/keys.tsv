@@ -34,6 +34,10 @@ zo	zoom.us
 /rs	leader:record-setting
 ?	leader:edit
 
+# dictation language
+/en	dictate:en
+/sv	dictate:sv
+
 # System Settings
 ,ac	x-apple.systempreferences:com.apple.Accessibility-Settings.extension
 ,ap	x-apple.systempreferences:com.apple.Appearance-Settings.extension
