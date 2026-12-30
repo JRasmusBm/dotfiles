@@ -35,7 +35,10 @@ zo	zoom.us
 ?	leader:edit
 
 # dictation language
+dld	dictate:de
 dle	dictate:en
+dlf	dictate:fr
+dln	dictate:nl
 dls	dictate:sv
 
 # System Settings

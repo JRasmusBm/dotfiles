@@ -21,6 +21,7 @@ local FFMPEG = "/opt/homebrew/bin/ffmpeg"
 local WHISPER = "/opt/homebrew/bin/whisper-cli"
 local MODELS = os.getenv("HOME") .. "/.local/share/whisper/"
 local MODEL = MODELS .. "ggml-large-v3-turbo-q5_0.bin"
+local MULTILINGUAL_PREVIEW = MODELS .. "ggml-small-q5_1.bin"
 local LANGUAGES = {
   en = {
     name = "English",
@@ -30,7 +31,22 @@ local LANGUAGES = {
   sv = {
     name = "Swedish",
     label = "SV",
-    preview = MODELS .. "ggml-small-q5_1.bin",
+    preview = MULTILINGUAL_PREVIEW,
+  },
+  nl = {
+    name = "Nederlands",
+    label = "NL",
+    preview = MULTILINGUAL_PREVIEW,
+  },
+  de = {
+    name = "Deutsch",
+    label = "DE",
+    preview = MULTILINGUAL_PREVIEW,
+  },
+  fr = {
+    name = "Français",
+    label = "FR",
+    preview = MULTILINGUAL_PREVIEW,
   },
 }
 local LANGUAGE_KEY = "dictate.language"

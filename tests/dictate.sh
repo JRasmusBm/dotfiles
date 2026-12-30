@@ -65,6 +65,7 @@ end
 
 local function dictate(lang, label, model)
   tasks, files = {}, { ["c0001.wav"] = true }
+  panel = nil
   keys["cmd+shift+d"]()
   Dictate.setLanguage(lang == "en" and "sv" or "en")
   assert(panel[2].text:find(label, 1, true), panel[2].text)
@@ -92,5 +93,16 @@ dictate("en", " EN ", "ggml-small.en-q5_1.bin")
 is(keys["cmd+shift+s"], nil)
 Dictate = dofile "init.lua"
 dictate("sv", " SV ", "ggml-small-q5_1.bin")
+
+local bound = 0
+for line in io.lines "../Leader.spoon/keys.tsv" do
+  local lang = line:match "\tdictate:(.+)$"
+  if lang and lang ~= "en" then
+    Dictate.setLanguage(lang)
+    dictate(lang, " " .. lang:upper() .. " ", "ggml-small-q5_1.bin")
+    bound = bound + 1
+  end
+end
+is(bound, 4)
 print "ok"
 LUA
