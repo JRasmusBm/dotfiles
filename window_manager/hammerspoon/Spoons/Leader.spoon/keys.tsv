@@ -45,7 +45,7 @@ dls	dictate:sv
 ,ac	x-apple.systempreferences:com.apple.Accessibility-Settings.extension
 ,ap	x-apple.systempreferences:com.apple.Appearance-Settings.extension
 ,ba	x-apple.systempreferences:com.apple.Battery-Settings.extension
-,bl	x-apple.systempreferences:com.apple.BluetoothSettings
+bt	x-apple.systempreferences:com.apple.BluetoothSettings
 ,di	x-apple.systempreferences:com.apple.Displays-Settings.extension
 ,do	x-apple.systempreferences:com.apple.Desktop-Settings.extension
 ,ke	x-apple.systempreferences:com.apple.Keyboard-Settings.extension
